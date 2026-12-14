@@ -2,7 +2,38 @@ import Foundation
 
 public enum MinitabProjectWriting {
     public static func validateExport(_ project: SigmaProject) throws {
-        _ = try savedCommandMetadata(project)
+        _ = try savedCommandMetadata(projectForExport(project))
+    }
+
+    private static func projectForExport(_ original: SigmaProject) throws -> SigmaProject {
+        for report in original.reports where report.items.contains(where: {
+            if case .output(_, .figure, _) = $0.content { return true }
+            return false
+        }) {
+            throw SigmaError.invalid("Отдельный график в отчёте «\(report.title)» пока нельзя сохранить в MPX. Сохраните проект в формате Craft SigmaTab.")
+        }
+        var project = original
+        for runIndex in project.runs.indices {
+            let run = project.runs[runIndex]
+            guard var tables = run.minitabTables else { continue }
+            for index in tables.indices {
+                guard let data = project.dialogSettings?[FittedHistogram.barsSettingKey(runID: run.id, index: index)],
+                      let bars = try? JSONDecoder().decode(Bool.self, from: data),
+                      let plot = FittedHistogram(table: tables[index]), bars != plot.showsBars else { continue }
+                guard run.minitabGraphCommand == nil else {
+                    throw SigmaError.invalid("Изменённый вид сохранённой гистограммы пока нельзя записать в MPX. Сохраните проект в формате Craft SigmaTab.")
+                }
+                let table = tables[index]
+                let rows = table.rows.map { row in
+                    var changed = row
+                    changed[7] = .number(bars ? 1 : 0)
+                    return changed
+                }
+                tables[index] = MinitabProjectTable(section: table.section, title: table.title, headers: table.headers, rows: rows)
+                project.runs[runIndex].minitabTables = tables
+            }
+        }
+        return project
     }
 
     private static func savedCommandMetadata(_ project: SigmaProject) throws
@@ -64,7 +95,8 @@ public enum MinitabProjectWriting {
         return (commands, models)
     }
 
-    public static func encode(_ project: SigmaProject) throws -> Data {
+    public static func encode(_ original: SigmaProject) throws -> Data {
+        let project = try projectForExport(original)
         let savedMetadata = try savedCommandMetadata(project)
         let metadata = savedMetadata.commands
         let sheets = project.workbook.sheets
@@ -141,7 +173,12 @@ public enum MinitabProjectWriting {
                     throw SigmaError.invalid("Экспорт превышает общий предел сохранённых деревьев.")
                 }
                 commands.append(info)
-                members += saved.members.keys.sorted().map { ("/" + $0, saved.members[$0]!) }
+                for path in saved.members.keys.sorted() {
+                    let bytes = saved.members[path]!
+                    let ordered = path == saved.tableGroupPath
+                        ? try MinitabWorksheetWriting.orderedRecognizedTableGroup(bytes) ?? bytes : bytes
+                    members.append(("/" + path, ordered))
+                }
                 for (path, bytes) in saved.blobs ?? [:] {
                     guard graphBlobs[path].map({ $0 == bytes }) != false else { throw WorkbookReading.archiveError }
                     graphBlobs[path] = bytes
@@ -169,24 +206,37 @@ public enum MinitabProjectWriting {
             if let chart = run.gageRunChart, !tables.contains(where: GageRunChart.isExportSummary) {
                 tables.append(chart.exportSummary)
             }
+            let rareEventCharts = run.controlCharts?.filter { $0.kind == .g || $0.kind == .t } ?? []
             let tSettings = TTestReport.exportSettings(run)
             let metricHeaders = ["Показатель", "Значение"]
-            if !run.metrics.isEmpty, reportTables == nil || (tSettings != nil && !tables.contains(where: {
+            let needsMetricTable = tSettings != nil || rareEventCharts.contains { $0.kind == .t }
+            if !run.metrics.isEmpty, reportTables == nil || (needsMetricTable && !tables.contains(where: {
                 $0.section == nil && $0.title == nil && $0.headers == metricHeaders
             })) {
                 tables.append(.init(section: nil, title: nil, headers: metricHeaders,
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] }))
             }
-            let rareEventCharts = run.controlCharts?.filter { $0.kind == .g || $0.kind == .t } ?? []
             if !rareEventCharts.isEmpty {
-                tables.removeAll(where: ControlChartTables.isRareEventPointTable)
+                tables.removeAll {
+                    ControlChartTables.isRareEventPointTable($0) || ControlChartTables.isRareEventDisplayTable($0)
+                        || ControlChartTables.isStageLabelTable($0) || ControlChartTables.isObservationLimitTable($0)
+                        || ControlChartTables.isSplitTable($0)
+                }
                 tables += rareEventCharts.map(ControlChartTables.table)
+                tables += rareEventCharts.compactMap(ControlChartTables.displayTable)
+                tables += rareEventCharts.compactMap(ControlChartTables.stageLabelTable)
+                tables += rareEventCharts.compactMap(ControlChartTables.observationLimitTable)
+                tables += rareEventCharts.compactMap(ControlChartTables.splitTable)
             }
             if let settings = TwoProportions.exportSettings(run) { tables.append(settings) }
+            if let settings = OneProportion.exportSettings(run) { tables.append(settings) }
+            if let settings = OneVariance.exportSettings(run) { tables.append(settings) }
+            if let settings = TwoVariances.exportSettings(run) { tables.append(settings) }
             if let tSettings { tables.append(tSettings) }
             let stratifiedSeries = run.timeSeriesPlot.flatMap { MinitabTimeSeriesWriting.usesSnapshot($0) ? $0 : nil }
             if let stratifiedSeries, stratifiedSeries.options.categoricalLinePlot != true,
-               stratifiedSeries.options.area == nil, run.minitabTables == nil {
+               stratifiedSeries.options.area == nil, !MinitabTimeSeriesWriting.usesSubsetSnapshot(stratifiedSeries),
+               run.minitabTables == nil {
                 try stratifiedSeries.validate()
                 tables.append(MinitabTimeSeriesWriting.strataTable(stratifiedSeries))
             }
@@ -268,7 +318,9 @@ public enum MinitabProjectWriting {
             }
             var graphDocuments: [MinitabGraphWriting.Documents] = []
             var individualPlotRows: [String: MinitabProjectGraph.IndividualValuePlot.SourceRows] = [:]
-            if let plot = run.timeSeriesPlot, stratifiedSeries == nil {
+            if let plot = run.timeSeriesPlot,
+               stratifiedSeries == nil || (MinitabTimeSeriesWriting.usesSubsetSnapshot(plot)
+                                            && MinitabTimeSeriesWriting.supportsNative(plot)) {
                 let activeSource = outdated ? nil : sheets.first { $0.id == run.worksheetID }
                 for series in plot.series {
                     var columnPath: String?
@@ -406,7 +458,8 @@ public enum MinitabProjectWriting {
             if !snapshots.isEmpty { output["ExtraInformation"] = snapshots }
             if snapshots.isEmpty, let saved = run.minitabGraphCommand,
                let path = saved.tableGroupPath, let bytes = saved.members[path] {
-                members.append((group + ".json", bytes))
+                let ordered = try MinitabWorksheetWriting.orderedRecognizedTableGroup(bytes) ?? bytes
+                members.append((group + ".json", ordered))
             } else if graphNodes.isEmpty {
                 documents.append((group + ".json", output))
             } else {
@@ -459,6 +512,9 @@ public enum MinitabProjectWriting {
             let reports = try MinitabReportArchive.write(project.reports, outputs: outputIDs)
             reportLinks = reports.links
             documents += reports.documents
+            if !reports.singleSelections.isEmpty {
+                extraInformation["CraftSigmaTab.ReportSingleSelections"] = reports.singleSelections
+            }
         }
         let root: [String: Any] = [
             "Version": MinitabWorksheetWriting.version,

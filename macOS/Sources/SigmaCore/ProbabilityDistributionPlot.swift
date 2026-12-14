@@ -3,7 +3,7 @@ import Foundation
 public struct ProbabilityDistributionPlot {
     public static let title = "График распределения вероятностей"
 
-    public enum Region: Int, CaseIterable {
+    public enum Region: Int, CaseIterable, Codable {
         case right = 1, left, both, middle
 
         public var title: String {

@@ -28,6 +28,7 @@ enum CategoryPlots {
         var categoryAxis: String?
         var valueAxis: String?
         var dot = DotPlot.Options()
+        var dotVariablesLast = false
         var filterRows: Set<Int>?
         var excludeRows = false
     }
@@ -40,6 +41,7 @@ enum CategoryPlots {
     private struct Sample {
         let response: Column
         let by: [Cell]
+        let factorValues: [Cell]
         let factorLabel: String
         let observations: [Double]
         let observationRows: [Int]
@@ -105,6 +107,7 @@ enum CategoryPlots {
             guard !groups.isEmpty else { throw SigmaError.invalid("В столбце «\(response.name)» нет наблюдений для графика.") }
             return groups.keys.sorted(by: precedes).map { levels in
                 Sample(response: response, by: Array(levels.prefix(by.count)),
+                       factorValues: Array(levels.dropFirst(by.count)),
                        factorLabel: label(Array(levels.dropFirst(by.count)), factors), observations: groups[levels]!,
                        observationRows: observationRows[levels] ?? [])
             }
@@ -191,21 +194,29 @@ enum CategoryPlots {
                 grid.columns = columns
                 grid.rows = grid.rows ?? (orderedPanels.count + columns - 1) / columns
                 let showGrid = (orderedPanels.count > 1 || layout != nil) && grid.isValid(for: orderedPanels.count)
+                var dotOptions = options.dot
+                dotOptions.explicitTitle = options.title?.isEmpty == false
                 for (panelIndex, panel) in orderedPanels.enumerated() {
                     guard let positions = groupsByPanel[panel], let first = positions.first else { continue }
+                    let orderedPositions = options.dotVariablesLast ? positions.sorted { left, right in
+                        let a = samples[indices[left]], b = samples[indices[right]]
+                        if a.factorValues == b.factorValues { return left < right }
+                        return precedes(a.by + a.factorValues, b.by + b.factorValues)
+                    } : positions
                     let panelTitle = [options.title ?? (hasModelPanels ? samples[indices[first]].response.name : value),
                                       label(options.splitBy ? key.by : panel.by, by)]
                         .filter { !$0.isEmpty }.joined(separator: " · ")
-                    let groups = positions.map { index in
+                    let groups = orderedPositions.map { index in
                         let sample = samples[indices[index]]
                         let name = sample.factorLabel.isEmpty ? sample.response.name
-                            : (options.layout == .overlay && multiple ? sample.response.name + " · " + sample.factorLabel : sample.factorLabel)
+                            : (options.dotVariablesLast ? sample.factorLabel + " · " + sample.response.name
+                               : (options.layout == .overlay && multiple ? sample.response.name + " · " + sample.factorLabel : sample.factorLabel))
                         return (label: name, values: sample.observations)
                     }
                     tables.append(try DotPlot.table(title: panelTitle, axis: value, category: category, date: date,
-                                                    groups: groups, edges: edges, options: options.dot, panelIndex: panelIndex,
+                                                    groups: groups, edges: edges, options: dotOptions, panelIndex: panelIndex,
                                                     panelLayout: showGrid ? grid : nil,
-                                                    observationRows: positions.map { samples[indices[$0]].observationRows },
+                                                    observationRows: orderedPositions.map { samples[indices[$0]].observationRows },
                                                     cancellation: cancellation))
                 }
                 continue

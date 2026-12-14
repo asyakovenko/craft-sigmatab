@@ -49,6 +49,12 @@ open 'dist/macOS/Craft SigmaTab.app'
 
 Сборка создаёт приложение с локальной подписью; это не подписанный Apple Developer ID и не нотариально заверенный установщик. Проверки можно запустить командой `swift test --package-path macOS`. Часть проверок сравнивает результаты с внешними образцами Minitab и пропускается без них; сами образцы и учебные материалы в репозиторий не включены. Подробный пример настройки переменных для таких проверок приведён ниже.
 
+Для проверок импорта временных рядов используются локальные файлы `TimeSeriesRowsRange.mpx`, `TimeSeriesGapsExclude.mpx` и `TimeSeriesGapsChanged.mpx` в каталоге `macOS/Tests/Fixtures`. При отсутствии соответствующего файла тест явно пропускается; другие проверки продолжают выполняться. Эти файлы в публичный репозиторий не входят.
+
+Для дополнительных эталонов экспорта задайте соответствующие каталоги через `MINITAB_LINEPLOT_SAMPLES`, `MINITAB_TSPLOT_SAMPLES`, `MINITAB_AREA_SAMPLES`, `MINITAB_FISHBONE_SAMPLES`, `MINITAB_MULTIVARI_SAMPLES`, `MINITAB_SYMMETRY_SAMPLES` или `MINITAB_PARALLEL_SAMPLES`. Без заданного каталога соответствующий тест пропускается.
+
+Для проверки расчётов достаточно Swift-тестов. Если проверке нужен графический интерфейс, создайте отдельный временный каталог для этого прогона и передайте его в `macOS/build-app.sh --output-dir "$test_dir"`. Скрипт выведет путь к `Craft SigmaTab.app` внутри этого каталога. Перед очисткой сохраните результаты и убедитесь, что тестовое приложение завершилось.
+
 Некоторые ссылки в документации ведут на локальные материалы автора и недоступны в другом окружении. Публичные источники указаны рядом с ними там, где они использовались.
 
 Нативное приложение на SwiftUI и AppKit открывает листы MWX и MTW, табличные данные MPX и MPJ, книги XLSX, CSV, TSV и проекты `.sigmatab`. В таблице можно менять ячейки двойным щелчком. Меню «Правка листа» управляет строками, столбцами и листами. Попарные средние, разности и наклоны сохраняются в выбранные столбцы или на отдельный лист. В приложении доступны описательная статистика, гистограмма, три варианта t-теста, критерии Манна–Уитни, Краскела–Уоллиса и Фридмана, медианный тест Муда, критерий знаков, одновыборочный критерий Уилкоксона и критерий серий, однофакторная и полностью вложенная ANOVA, линейная регрессия, общая линейная модель с фиксированными, в том числе вложенными, факторами, смешанная линейная модель с одиночным и пакетным прогнозом, нормальная пригодность процесса, контрольные карты I–MR, X̄–R, X̄–S, P, NP, C, U, карты Лейни P′ и U′, карты редких событий G и T и диагностика разброса для карт P и U. Линейная регрессия и общая линейная модель поддерживают веса наблюдений. В панели «Команды сессии» можно выполнить непараметрические команды и вернуться к их истории. Калькулятор и команда `LET` работают с числами, текстом, датами и временем. Результат можно сохранить в столбце, ячейке или константе активного листа. Формулы столбцов и констант можно сохранять в проекте и пересчитывать автоматически или вручную. Результаты сохраняются вместе с данными и параметрами, а после правки входного листа прежний расчёт получает отметку.
@@ -206,6 +212,7 @@ MINITAB_NONLINEAR_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-comp
 MINITAB_PLS_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/partial-least-squares" \
 MINITAB_MARS_PROJECT="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mars-regression/InjectionProcessMultipleResponses.MPX" \
 MINITAB_CART_CLASSIFICATION_PROJECT="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/cart-classification/HeartDiseaseBinary-ModelOps.MPX" \
+MINITAB_CART_CLASSIFICATION_MWX="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/cart-classification/HeartDiseaseBinary.MWX" \
 MINITAB_STABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/stability-study" \
 MINITAB_REGRESSION_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/linear-regression" \
 MINITAB_FITTED_LINE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/fitted-line" \
@@ -291,6 +298,15 @@ MINITAB_ONE_Z_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-componen
   swift test --package-path macOS
 ```
 
+Чтобы включить проверки ODBC и ссылки на лист Excel, перед этим прогоном задайте пути к локальным тестовым данным и установленному тестовому драйверу ODBC.
+
+```bash
+odbc_fixture="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/odbc-import"
+export ODBCSYSINI="$odbc_fixture" ODBCINI="$odbc_fixture/odbc.ini"
+export CRAFT_ODBC_FIXTURE=1 CRAFT_ODBC_FILE_DSN="$odbc_fixture/fixture.dsn"
+export SIGMATAB_EXCEL_CLIPBOARD_FIXTURE="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/paste-link/unicode"
+```
+
 [Архитектура, оценка интерфейса и границы проверки](docs/craft-sigmatab-macos.md) · [Подключение локального MCP](docs/craft-sigmatab-macos.md#локальный-mcp) · [Индекс команд Minitab](docs/minitab-command-index.tsv)
 
 ## Параметры и профили
@@ -305,7 +321,7 @@ MINITAB_ONE_Z_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-componen
 
 ## Открытие из хранилища
 
-В меню «Файл → Открыть из хранилища» выберите «Проект» или «Лист», затем укажите файл в системном окне macOS. Для OneDrive используется источник, подключённый в Finder. Проекты MPX, MPJ и SigmaTab открываются как рабочие копии. Сохранение такой копии запрашивает путь. Листы MWX, MTW, Excel XLSX и текстовые данные добавляются в открытый проект. Добавление листов можно отменить.
+В меню «Файл → Открыть из хранилища» выберите «Проект» или «Лист», затем укажите файл в системном окне macOS. Проекты MPX, MPJ и SigmaTab открываются как рабочие копии. Сохранение такой копии запрашивает путь. Листы MWX, MTW, Excel XLSX и текстовые данные добавляются в открытый проект. Добавление листов можно отменить.
 
 ## Защита проекта паролем
 

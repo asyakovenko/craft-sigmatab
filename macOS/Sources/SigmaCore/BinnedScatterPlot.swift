@@ -6,6 +6,7 @@ public struct BinnedScatterPlot {
     private static let binsSection = "NPLOT · Интервалы"
     private static let axisHeaders = ["Название", "Минимум", "Шаг", "Интервалы", "Основание"]
     private static let binHeaders = ["Интервал X", "Интервал Y", "Частота", "Цвет"]
+    static let minimumPanelCells = axisHeaders.count * 3 + binHeaders.count
 
     public typealias Gradient = GraphColorGradient
 
@@ -94,6 +95,14 @@ public struct BinnedScatterPlot {
             guard let plot = Self(axes: pair.0, bins: pair.1) else { return nil }
             return (index, plot)
         }
+    }
+
+    public static func safeForExport(_ tables: [MinitabProjectTable]) -> Bool {
+        let panels = plots(in: tables)
+        guard !panels.isEmpty, panels.count * 2 == tables.count,
+              panels.enumerated().allSatisfy({ $0.element.index == $0.offset * 2 }),
+              tables.allSatisfy({ (try? $0.validate()) != nil }) else { return false }
+        return panels.allSatisfy { tables[$0.index].rows[2][4] == .missing }
     }
 
     private init?(axes: MinitabProjectTable, bins table: MinitabProjectTable) {

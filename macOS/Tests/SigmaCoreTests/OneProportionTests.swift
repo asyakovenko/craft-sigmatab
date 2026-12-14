@@ -19,7 +19,19 @@ final class OneProportionTests: XCTestCase {
         let mpx = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
         defer { try? FileManager.default.removeItem(at: mpx) }
         try MinitabProjectWriting.encode(project).write(to: mpx)
-        XCTAssertEqual(try WorkbookReading.openProject(mpx).runs.first?.minitabTables, report.minitabTables)
+        let reopenedProject = try WorkbookReading.openProject(mpx)
+        let reopened = try XCTUnwrap(reopenedProject.runs.first)
+        XCTAssertEqual(reopened.title, report.title)
+        XCTAssertEqual(reopened.minitabTables, report.minitabTables)
+        XCTAssertEqual(reopened.inputs, report.inputs)
+        XCTAssertEqual(reopened.parameters, report.parameters)
+        XCTAssertTrue(project.isOutdated(report))
+        XCTAssertTrue(reopenedProject.isOutdated(reopened))
+        try MinitabProjectWriting.encode(reopenedProject).write(to: mpx)
+        let twice = try WorkbookReading.openProject(mpx)
+        XCTAssertEqual(twice.runs.first?.title, report.title)
+        XCTAssertEqual(twice.runs.first?.parameters, report.parameters)
+        XCTAssertTrue(twice.isOutdated(try XCTUnwrap(twice.runs.first)))
     }
 
     func testPublishedSmallSampleMethods() throws {

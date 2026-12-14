@@ -14,15 +14,22 @@ public enum TwoProportions {
 
     static func savedDetails(in tables: [MinitabProjectTable])
     -> (inputs: [String], parameters: [String], settings: MinitabProjectTable?)? {
-        guard let samples = tables.first(where: {
+        let candidates = tables.filter {
             $0.section == title && $0.title == samplesTitle && $0.headers == sampleHeaders
-        }), samples.rows.count == 2 else { return nil }
+        }
+        guard candidates.count == 1, let samples = candidates.first,
+              (try? samples.validate()) != nil, samples.rows.count == 2 else { return nil }
         let inputs = samples.rows.compactMap { row -> String? in
             if case .text(let label) = row.first { return label }
             return nil
         }
         guard inputs.count == 2 else { return nil }
-        let settings = tables.first { $0.section == title && $0.title == settingsTitle && $0.headers == ["Параметр"] }
+        let matches = tables.filter { $0.section == title && $0.title == settingsTitle && $0.headers == ["Параметр"] }
+        guard matches.count <= 1 else { return nil }
+        let settings = matches.first
+        guard settings.map({ (try? $0.validate()) != nil && !$0.rows.isEmpty && $0.rows.allSatisfy {
+            if case .text = $0[0] { return true }; return false
+        } }) ?? true else { return nil }
         let parameters = settings?.rows.compactMap { row -> String? in
             if case .text(let text) = row.first { return text }
             return nil

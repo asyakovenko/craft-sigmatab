@@ -5,6 +5,7 @@ final class GeneralFactorialDesignTests: XCTestCase {
     func testPublishedMixedLevelsWithReplicatesAndStorage() throws {
         var book = Workbook(name: "DOE", sheets: [])
         let id = try book.addSheet(name: "Design")
+        let previousRevision = try XCTUnwrap(book.sheets.first).dataRevision
         let result = try SessionCommands.execute("""
             FDESIGN 4 3 2;
               REPS 2;
@@ -16,6 +17,8 @@ final class GeneralFactorialDesignTests: XCTestCase {
             """, workbook: book, sheetID: id)
         XCTAssertNil(result.issue)
         let sheet = result.worksheet
+        XCTAssertNotEqual(sheet.dataRevision, previousRevision, "Creating a design changes worksheet data")
+        XCTAssertEqual(try XCTUnwrap(result.reports.first).worksheetRevision, sheet.dataRevision)
         XCTAssertEqual(sheet.id, id)
         XCTAssertEqual(sheet.rowCount, 48)
         XCTAssertEqual(sheet.columns.map(\.name), ["StdOrder", "RunOrder", "PtType", "Blocks", "Time", "Product", "Setting"])

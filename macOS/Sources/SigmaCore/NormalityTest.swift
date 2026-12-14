@@ -20,7 +20,7 @@ public struct NormalityTest: Equatable, Sendable {
         }
     }
 
-    public enum Scale: String, CaseIterable, Sendable {
+    public enum Scale: String, CaseIterable, Codable, Sendable {
         case percent = "PERCENT", probability = "PROBABILITY", scores = "SCORES"
 
         public var label: String {

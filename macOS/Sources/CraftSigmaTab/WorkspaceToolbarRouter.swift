@@ -1,4 +1,5 @@
 import SwiftUI
+import SigmaCore
 
 @MainActor
 struct WorkspaceToolbarRouter {
@@ -32,6 +33,13 @@ struct WorkspaceToolbarRouter {
             workspace.worksheetToolbarRequest = .init(projectID: workspace.projectID, sheetID: sheetID, command: command)
         case .analysis(let method):
             guard let sheetID = workspace.activeSheetID, workspace.commitEditing() else { return }
+            if let parameters = try? JSONEncoder().encode(method.rawValue) {
+                let dialog = SigmaProject.Dialog(identifier: "analysis-inspector", worksheetID: sheetID, parameters: parameters)
+                if workspace.project?.lastDialog != dialog {
+                    workspace.project?.lastDialog = dialog
+                    workspace.dirty = true
+                }
+            }
             workspace.analysisRequest = .init(sheetID: sheetID, method: method)
             workspace.analysisVisible = true
         case .dialog(let identifier, _):

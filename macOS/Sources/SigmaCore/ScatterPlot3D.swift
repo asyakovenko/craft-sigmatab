@@ -76,6 +76,8 @@ public struct ScatterPlot3D: Sendable {
         public var dataRegion: SIMD4<Double>?
         public var color: Int?
         public var symbol: Int?
+        public var groupColors: [Int]?
+        public var groupSymbols: [Int]?
         public var symbolSize: Double?
         public var projectionColor: Int?
         public var projectionWidth: Double?
@@ -103,6 +105,8 @@ public struct ScatterPlot3D: Sendable {
                   [jitter.x, jitter.y, jitter.z].allSatisfy({ (0...1).contains($0) }),
                   color.map(BubblePlot.validColor) ?? true, projectionColor.map(BubblePlot.validColor) ?? true,
                   symbol.map({ (0...40).contains($0) }) ?? true,
+                  groupColors.map({ !$0.isEmpty && $0.count <= 4096 && $0.allSatisfy(BubblePlot.validColor) }) ?? true,
+                  groupSymbols.map({ !$0.isEmpty && $0.count <= 4096 && $0.allSatisfy { (0...40).contains($0) } }) ?? true,
                   symbolSize.map({ (0.01...100).contains($0) }) ?? true,
                   projectionWidth.map({ (0.01...100).contains($0) }) ?? true,
                   bases.count <= WorkbookReading.maxCells, bases.allSatisfy(\.isFinite) else { return false }
@@ -190,6 +194,9 @@ public struct ScatterPlot3D: Sendable {
             return Point(row: ordinal, values: SIMD3(x, y, z), group: group, base: base)
         }
         guard points.count == observations.rows.count else { return nil }
+        let groupCount = Set(points.map(\.group)).count
+        guard meta.settings.groupColors.map({ $0.count == groupCount }) ?? true,
+              meta.settings.groupSymbols.map({ $0.count == groupCount }) ?? true else { return nil }
         self.init(settings: meta.settings, groups: meta.groups, points: points, mesh: mesh)
     }
 
@@ -223,6 +230,9 @@ public struct ScatterPlot3D: Sendable {
             samples.append(Point(row: row + 1, values: SIMD3(x, y, z), group: levels, base: nil))
         }
         guard !samples.isEmpty else { throw SigmaError.invalid("Для \(requested.command) нужны числовые X, Y и Z.") }
+        let groupCount = Set(samples.map(\.group)).count
+        guard settings.groupColors.map({ $0.count == groupCount }) ?? true,
+              settings.groupSymbols.map({ $0.count == groupCount }) ?? true else { throw invalid }
         let mesh: FittedGraphMesh?
         if let fit {
             let input = samples.map { ContourPlot.Sample(row: $0.row, x: $0.values.x, y: $0.values.y, z: $0.values.z) }

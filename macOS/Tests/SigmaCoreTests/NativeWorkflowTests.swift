@@ -3,6 +3,369 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
+    func testImportedMarginalPlotIncludesSavedScatterAndBothHistograms() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let graph = try XCTUnwrap(project.runs.flatMap { $0.minitabGraphs ?? [] }.first)
+        XCTAssertEqual(graph.histograms?.count, 2)
+        let scatter = try XCTUnwrap(graph.xy)
+        XCTAssertEqual(scatter.xAxis, "C2")
+        XCTAssertEqual(scatter.yAxis, "C1")
+        let composite = try XCTUnwrap(MarginalPlot(importedGraph: graph))
+        XCTAssertEqual(composite.points.map(\.x), scatter.series[0].points.map(\.x))
+        XCTAssertEqual(composite.points.map(\.y), scatter.series[0].points.map(\.y))
+        XCTAssertEqual(composite.x.bins, graph.histograms?[0].panels[0].bins)
+        XCTAssertEqual(composite.y.bins, graph.histograms?[1].panels[0].bins)
+        XCTAssertEqual(composite.x.domain.lowerBound, -2.5, accuracy: 1e-12)
+        XCTAssertEqual(composite.x.domain.upperBound, 26.5, accuracy: 1e-12)
+        XCTAssertEqual(composite.y.domain.lowerBound, 10.8333, accuracy: 1e-12)
+        XCTAssertEqual(composite.y.domain.upperBound, 12.802, accuracy: 1e-12)
+        var incompatible = graph
+        let original = try XCTUnwrap(incompatible.histograms?.first)
+        let wrongBin = HistogramBin(lower: 0, upper: 1, count: 1)
+        incompatible.histograms?[0] = .init(xAxis: original.xAxis, yAxis: original.yAxis,
+            panels: [.init(label: "", bins: [wrongBin], fit: [])], sharedY: original.sharedY)
+        XCTAssertNil(MarginalPlot(importedGraph: incompatible))
+        var badBounds = graph
+        badBounds.xy?.xBounds = .init(lower: 4, upper: 2)
+        XCTAssertNil(MarginalPlot(importedGraph: badBounds))
+        var badRun = project.runs[0]
+        badRun.minitabGraphs?[0] = badBounds
+        XCTAssertThrowsError(try ResultOutputExport.prepare(badRun, source: .current))
+        badRun = project.runs[0]
+        badRun.minitabGraphs?[0].tables = [.init(section: nil, title: nil, headers: ["Hidden"], rows: [[.text("extra")]])]
+        XCTAssertThrowsError(try ResultOutputExport.prepare(badRun, source: .current))
+        badBounds = graph
+        badBounds.xy?.yBounds = nil
+        XCTAssertNil(MarginalPlot(importedGraph: badBounds))
+        XCTAssertEqual(scatter.series.first?.points.map(\.x), (1...24).map(Double.init))
+        XCTAssertEqual(scatter.series.first?.points.map(\.y), [12.1, 11.6, 12.4, 11.9, 12.7, 11.8, 12.2, 12.1,
+            11.4, 12.6, 12, 11.7, 11.6, 11.7, 11.2, 11.5, 11.9, 11.3, 11.8, 11.4, 11.7, 11, 11.2, 11.6])
+        let exported = try MinitabProjectWriting.encode(project)
+        let originalArchive = try Archive(data: Data(contentsOf: URL(fileURLWithPath: path)), accessMode: .read)
+        let outputArchive = try Archive(data: exported, accessMode: .read)
+        for member in ["/commands/1/graphs/6/graph.json", "/commands/1/figures/2/figure.json",
+                       "/commands/1/figures/3/figure.json", "/commands/1/figures/4/figure.json"] {
+            func contents(_ archive: Archive) throws -> Data {
+                var result = Data()
+                _ = try archive.extract(XCTUnwrap(archive[member])) { result.append($0) }
+                return result
+            }
+            XCTAssertEqual(try contents(outputArchive), try contents(originalArchive), member)
+        }
+        let mpx = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: mpx) }
+        try exported.write(to: mpx, options: .withoutOverwriting)
+        let reopenedMPX = try WorkbookReading.openProject(mpx)
+        XCTAssertEqual(reopenedMPX.runs.first?.minitabGraphs?.first?.xy, graph.xy)
+        XCTAssertEqual(reopenedMPX.runs.first?.minitabGraphs?.first?.histograms, graph.histograms)
+        let saved = try SigmaProject.decode(project.encode())
+        let restored = try XCTUnwrap(saved.runs.flatMap { $0.minitabGraphs ?? [] }.first)
+        XCTAssertEqual(restored.xy, graph.xy)
+        XCTAssertEqual(restored.histograms, graph.histograms)
+        for version in [25, 26] {
+            var older = project
+            older.runs[0].minitabGraphCommand?.previewVersion = version
+            if version == 25 {
+                older.runs[0].minitabGraphs?[0].xy = nil
+                older.runs[0].minitabGraphs?[0].marginalHistogram = nil
+            } else {
+                older.runs[0].minitabGraphs?[0].xy?.xBounds = nil
+                older.runs[0].minitabGraphs?[0].xy?.yBounds = nil
+            }
+            let upgraded = try SigmaProject.decode(older.encode())
+            XCTAssertEqual(upgraded.runs.first?.minitabGraphs?.first?.xy, graph.xy)
+            XCTAssertEqual(upgraded.runs.first?.minitabGraphs?.first?.marginalHistogram, true)
+        }
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let withoutSource = command.rebuildPreview(source: nil, treeBudget: .init())
+        XCTAssertNil(withoutSource.graphs.first?.xy)
+        XCTAssertEqual(withoutSource.graphs.first?.histograms?.count, 2)
+    }
+
+    func testA5ThroughA10PreserveRecognizedContentOnMPXExport() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let directory = URL(fileURLWithPath: root).appendingPathComponent("20261207-taguchi-windows-beta/Windows/02-Projects")
+        let names = ["GolfBall-storage.MPX", "BasilGrowth-storage.MPX", "Taguchi-Static.MPX",
+                     "Taguchi-Dynamic.MPX", "Export-Combined-installed.mpx", "Export-Individual-installed.mpx"]
+        for (index, name) in names.enumerated() {
+            let original = try WorkbookReading.openProject(directory.appendingPathComponent(name))
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(original).write(to: url, options: .withoutOverwriting)
+            let reopened = try WorkbookReading.openProject(url)
+            XCTAssertEqual(reopened.workbook.sheets.map { $0.columns.map(\.values) },
+                           original.workbook.sheets.map { $0.columns.map(\.values) }, name)
+            XCTAssertEqual(reopened.workbook.sheets.map(\.name), original.workbook.sheets.map(\.name), name)
+            XCTAssertEqual(reopened.runs.count, original.runs.count, name)
+            for (before, after) in zip(original.runs, reopened.runs) {
+                XCTAssertEqual(after.inputs, before.inputs, name)
+                XCTAssertEqual(after.parameters, before.parameters, name)
+                XCTAssertEqual(after.metrics, before.metrics, name)
+                XCTAssertEqual(after.minitabTables, before.minitabTables, name)
+                XCTAssertEqual(after.minitabGraphs, before.minitabGraphs, name)
+                print("A\(index + 5) recognized tables=\(before.minitabTables?.count ?? 0), graphs=\(before.minitabGraphs?.count ?? 0)")
+            }
+        }
+    }
+
+    func testImportedAutomaticScientificFormatSurvivesWorksheetExport() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_AUTO_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_AUTO_NATIVE is not set")
+        }
+        let sheet = try XCTUnwrap(WorkbookReading.read(URL(fileURLWithPath: path)).sheets.first)
+        XCTAssertEqual(sheet.columns.count, 5)
+        let formats = [(0, 1, 2, 0), (0, 4, 2, 0), (0, 7, 1, 0), (1, 5, 1, 2), (2, 0, 2, 0)]
+        func verify(_ sheet: Worksheet) throws {
+            XCTAssertEqual(sheet.columns.count, formats.count)
+            guard sheet.columns.count == formats.count else { return }
+            for (index, expected) in formats.enumerated() {
+                let variable = try MinitabWorksheetWriting.variable(sheet.columns[index], number: index + 1, type: 3)
+                let body = try XCTUnwrap(variable["WorksheetVarBody"] as? [String: Any])
+                let value = try XCTUnwrap((body["Format"] as? [String: Any])?["Value"] as? [String: Any])
+                XCTAssertEqual(value["AutoFormat"] as? Bool, true, "C\(index + 1)")
+                XCTAssertEqual(value["Numeric"] as? Int, expected.0, "C\(index + 1)")
+                XCTAssertEqual(value["NumDecPlaces"] as? Int, expected.1, "C\(index + 1)")
+                XCTAssertEqual(value["PlacesToLeft"] as? Int, expected.2, "C\(index + 1)")
+                XCTAssertEqual(value["Subtype"] as? Int, expected.3, "C\(index + 1)")
+            }
+        }
+        try verify(sheet)
+        let project = SigmaProject(workbook: Workbook(name: "Automatic", sheets: [sheet]), runs: [])
+        try verify(XCTUnwrap(SigmaProject.decode(project.encode()).workbook.sheets.first))
+        let data = try MinitabWorksheetWriting.encode(sheet)
+        let restored = try XCTUnwrap(WorkbookReading.readMinitab(data, isProject: false).sheets.first)
+        XCTAssertEqual(restored.columns.map(\.values), sheet.columns.map(\.values))
+        try verify(restored)
+        var invalid = sheet.columns[3]
+        invalid.importedAutoNumericFormat?.subtype = 4
+        XCTAssertThrowsError(try MinitabWorksheetWriting.variable(invalid, number: 4, type: 3))
+        if let output = ProcessInfo.processInfo.environment["SIGMATAB_AUTO_OUTPUT"] {
+            try data.write(to: URL(fileURLWithPath: output), options: .withoutOverwriting)
+        }
+    }
+
+    func testImportedAutomaticNumericFormatSurvivesUnchangedProject() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let column = try XCTUnwrap(sheet.columns.first)
+        XCTAssertNil(column.fixedDecimalPlaces)
+        XCTAssertEqual(column.values.first?.number, 12.1)
+        func format(_ column: Column) throws -> [String: Any] {
+            let variable = try MinitabWorksheetWriting.variable(column, number: 1, type: 3)
+            let body = try XCTUnwrap(variable["WorksheetVarBody"] as? [String: Any])
+            return try XCTUnwrap((body["Format"] as? [String: Any])?["Value"] as? [String: Any])
+        }
+        for workbook in [project.workbook, try SigmaProject.decode(project.encode()).workbook] {
+            let saved = try format(XCTUnwrap(workbook.sheets.first?.columns.first))
+            XCTAssertEqual(saved["AutoFormat"] as? Bool, true)
+            XCTAssertEqual(saved["NumDecPlaces"] as? Int, 1)
+            XCTAssertEqual(saved["PlacesToLeft"] as? Int, 2)
+        }
+        for (data, isProject) in [(try MinitabWorksheetWriting.encode(sheet), false),
+                                  (try MinitabProjectWriting.encode(project), true)] {
+            let restored = try XCTUnwrap(WorkbookReading.readMinitab(data, isProject: isProject).sheets.first?.columns.first)
+            XCTAssertEqual(restored.values, column.values)
+            XCTAssertEqual(try format(restored)["NumDecPlaces"] as? Int, 1)
+            XCTAssertEqual(try format(restored)["PlacesToLeft"] as? Int, 2)
+        }
+        var padded = column
+        padded.values.append(.missing)
+        XCTAssertNotNil(padded.importedAutoNumericFormat)
+        padded.values.removeLast()
+        XCTAssertEqual(padded.importedAutoNumericFormat, column.importedAutoNumericFormat)
+        var edited = column
+        edited.values[0] = .number(12.345)
+        XCTAssertNotEqual(edited.autoNumericValuesDigest(), edited.importedAutoNumericFormat?.valuesDigest)
+        let fresh = Column(id: edited.id, name: edited.name, kind: .numeric, values: edited.values)
+        XCTAssertEqual(try format(edited)["NumDecPlaces"] as? Int, try format(fresh)["NumDecPlaces"] as? Int)
+        var changedKind = column
+        changedKind.kind = .text
+        XCTAssertNil(changedKind.importedAutoNumericFormat)
+        var explicit = column
+        explicit.fixedDecimalPlaces = 3
+        let saved = try format(explicit)
+        XCTAssertEqual(saved["AutoFormat"] as? Bool, false)
+        XCTAssertEqual(saved["NumDecPlaces"] as? Int, 3)
+        var currency = column
+        currency.currencyFormat = .init(locale: Locale(identifier: "en_US"))
+        XCTAssertEqual(try format(currency)["Subtype"] as? Int, 3)
+        var notationOnly = column
+        notationOnly.numericNotation = .exponential
+        let freshNotation = Column(id: column.id, name: column.name, kind: .numeric, values: column.values)
+        XCTAssertEqual(try format(notationOnly)["NumDecPlaces"] as? Int, try format(freshNotation)["NumDecPlaces"] as? Int)
+        var invalid = column
+        invalid.importedAutoNumericFormat = .init(numeric: 0, decimalPlaces: 99, placesToLeft: 2,
+                                                   showFullPrecision: false, valuesDigest: column.autoNumericValuesDigest())
+        XCTAssertThrowsError(try format(invalid))
+        if let destination = ProcessInfo.processInfo.environment["SIGMATAB_D59_OUTPUT"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination))
+            try MinitabProjectWriting.encode(project).write(to: URL(fileURLWithPath: destination), options: .withoutOverwriting)
+        }
+    }
+
+    func testReexportPreviouslyOpenedMPXWorksheetControl() throws {
+        guard let reference = ProcessInfo.processInfo.environment["SIGMATAB_MPX_ORDER_REFERENCE"] else {
+            throw XCTSkip("SIGMATAB_MPX_ORDER_REFERENCE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: reference))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        XCTAssertEqual(sheet.name, "Selection")
+        XCTAssertEqual(sheet.columns.first?.name, "Y")
+        XCTAssertEqual(sheet.columns.first?.numbers, (1...6).map { Optional(Double($0)) })
+        let bytes = try MinitabProjectWriting.encode(project)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { if FileManager.default.fileExists(atPath: file.path) { try? FileManager.default.removeItem(at: file) } }
+        try bytes.write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        XCTAssertEqual(reopened.workbook.sheets.first?.columns.first?.values, sheet.columns.first?.values)
+        XCTAssertEqual(reopened.workbook.sheets.first?.minitabIdentity?.id, sheet.minitabIdentity?.id)
+        if let output = ProcessInfo.processInfo.environment["SIGMATAB_MPX_ORDER_CONTROL_OUTPUT"] {
+            try bytes.write(to: URL(fileURLWithPath: output), options: .atomic)
+        }
+    }
+
+    func testOpaqueResultGroupsAreNotRewritten() throws {
+        func bytes(_ data: [String: Any], graph: String = "") throws -> Data {
+            let output: [String: Any] = ["Data": data, "GraphDoc": graph, "Outputs": [], "Visible": true,
+                                         "Tag": "", "EditingAttributes": [:], "Class_Version": [4]]
+            let group: [String: Any] = ["ErrorPosition": -1, "Outputs": [output]]
+            return try JSONSerialization.data(withJSONObject: group, options: [.sortedKeys])
+        }
+        let recognized: [String: Any] = ["ClassId": 407, "Value": 3, "MissingNumeric": false, "Missing": false, "Format": [:]]
+        let source = try bytes(recognized)
+        let ordered = try XCTUnwrap(MinitabWorksheetWriting.orderedRecognizedTableGroup(source))
+        let lhs = try JSONSerialization.jsonObject(with: source)
+        let rhs = try JSONSerialization.jsonObject(with: ordered)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: lhs, options: [.sortedKeys]),
+                       try JSONSerialization.data(withJSONObject: rhs, options: [.sortedKeys]))
+        XCTAssertNil(try MinitabWorksheetWriting.orderedRecognizedTableGroup(bytes(recognized.merging(["FutureField": 1]) { _, new in new })))
+        XCTAssertNil(try MinitabWorksheetWriting.orderedRecognizedTableGroup(bytes(["ClassId": 9999])))
+        XCTAssertNil(try MinitabWorksheetWriting.orderedRecognizedTableGroup(bytes(recognized, graph: "/figures/1")))
+        XCTAssertNil(try MinitabWorksheetWriting.orderedRecognizedTableGroup(Data(#"{"ErrorPosition":-1,"Outputs":[NaN]}"#.utf8)))
+    }
+
+    func testTaguchiProjectResultFieldsFollowMinitabOrder() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_A7_EXPORT_REFERENCE"] else {
+            throw XCTSkip("SIGMATAB_A7_EXPORT_REFERENCE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let bytes = try MinitabProjectWriting.encode(project)
+        let archive = try Archive(data: bytes, accessMode: .read)
+        let entry = try XCTUnwrap(archive.first { $0.path.hasSuffix("/group.json") })
+        var data = Data()
+        _ = try archive.extract(entry) { data.append($0) }
+        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(text.hasPrefix(#"{"Id":"#))
+        XCTAssertTrue(text.contains(#""ClassId":411,"NewGroup":"#))
+        XCTAssertTrue(text.contains(#""ClassId":407,"Value":"#))
+        XCTAssertTrue(text.contains(#""ClassId":408,"Missing":"#))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try bytes.write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        XCTAssertEqual(reopened.workbook.sheets.map { $0.columns.map(\.values) }, project.workbook.sheets.map { $0.columns.map(\.values) })
+        XCTAssertEqual(reopened.runs.count, project.runs.count)
+        XCTAssertEqual(reopened.runs.map(\.minitabTables), project.runs.map(\.minitabTables))
+        if let output = ProcessInfo.processInfo.environment["SIGMATAB_A7_FULL_OUTPUT"] {
+            try bytes.write(to: URL(fileURLWithPath: output), options: .atomic)
+        }
+    }
+
+    func testNewTaguchiWorksheetExportsWithOrderedDOE() throws {
+        var workbook = Workbook(name: "DOE", sheets: [])
+        let sheetID = try workbook.addSheet(name: "Input")
+        let result = try SessionCommands.execute("OADESIGN 4 2 2;\nDESIGN.", workbook: workbook, sheetID: sheetID)
+        XCTAssertNil(result.issue)
+        let sheet = result.worksheet
+        let bytes = try MinitabWorksheetWriting.encode(sheet)
+        let archive = try Archive(data: bytes, accessMode: .read)
+        var data = Data()
+        _ = try archive.extract(try XCTUnwrap(archive["/sheets/0/sheet.json"])) { data.append($0) }
+        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(text.contains(#""HasDOE":true,"DOE":{"ClassId":"#))
+        XCTAssertTrue(text.contains(#""OADesign":{"ClassId":0,"DisplayCoded":"#))
+        let decoded = try WorkbookReading.readMinitab(bytes, isProject: false)
+        XCTAssertEqual(decoded.sheets.first?.columns.map(\.values), sheet.columns.map(\.values))
+        XCTAssertEqual(decoded.sheets.first?.taguchiPlan, sheet.taguchiPlan)
+    }
+
+    func testTaguchiDOEFieldsFollowMinitabOrderWithoutChangingValues() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_A7_EXPORT_REFERENCE"] else {
+            throw XCTSkip("SIGMATAB_A7_EXPORT_REFERENCE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let document = try MinitabWorksheetWriting.document(sheet, identifier: try XCTUnwrap(sheet.minitabIdentity?.id),
+                                                             columnIDs: sheet.minitabIdentity?.columns ?? [:])
+        let expected = try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys])
+        for (name, bytes) in [("MWX", try MinitabWorksheetWriting.encode(sheet)),
+                              ("MPX", try MinitabProjectWriting.encode(project))] {
+            let archive = try Archive(data: bytes, accessMode: .read)
+            var data = Data()
+            _ = try archive.extract(try XCTUnwrap(archive["/sheets/0/sheet.json"])) { data.append($0) }
+            let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+            XCTAssertTrue(text.contains(#""HasDOE":true,"DOE":{"ClassId":"#), name)
+            XCTAssertTrue(text.contains(#""OADesign":{"ClassId":0,"DisplayCoded":"#), name)
+            XCTAssertTrue(text.contains(#""OAAnalysis":{"ClassId":0,"HasAnalysis":"#), name)
+            let decoded = try JSONSerialization.jsonObject(with: data)
+            var expectedDocument = try XCTUnwrap(JSONSerialization.jsonObject(with: expected) as? [String: Any])
+            var actualDocument = try XCTUnwrap(decoded as? [String: Any])
+            // Timestamps are generated when each export is made.
+            for key in ["CreatedDate", "SavedDate"] { expectedDocument.removeValue(forKey: key); actualDocument.removeValue(forKey: key) }
+            XCTAssertEqual(try JSONSerialization.data(withJSONObject: actualDocument, options: [.sortedKeys]),
+                           try JSONSerialization.data(withJSONObject: expectedDocument, options: [.sortedKeys]), name)
+        }
+        if let output = ProcessInfo.processInfo.environment["SIGMATAB_A7_NO_RESULT_OUTPUT"] {
+            var withoutResults = project
+            withoutResults.runs = []
+            try MinitabProjectWriting.encode(withoutResults).write(to: URL(fileURLWithPath: output), options: .atomic)
+        }
+    }
+
+    func testMPXWorksheetFieldsFollowObservedMinitabOrder() throws {
+        let book = try DelimitedWorkbook.read(Data("Value,Label\n1,one\n2,два\n".utf8), name: "Order")
+        let encoded = try MinitabProjectWriting.encode(SigmaProject(workbook: book))
+        if let path = ProcessInfo.processInfo.environment["SIGMATAB_MPX_ORDER_SAMPLE"] {
+            try encoded.write(to: URL(fileURLWithPath: path), options: .atomic)
+        }
+        let archive = try Archive(data: encoded, accessMode: .read)
+        func text(_ name: String) throws -> String {
+            let entry = try XCTUnwrap(archive[name])
+            var bytes = Data()
+            _ = try archive.extract(entry) { bytes.append($0) }
+            return try XCTUnwrap(String(data: bytes, encoding: .utf8))
+        }
+        let metadata = try text("/project_metadata_20.json")
+        let sheet = try text("/sheets/0/sheet.json")
+        XCTAssertTrue(metadata.hasPrefix("{\"Version\":"), metadata.prefix(80).description)
+        XCTAssertTrue(metadata.contains("\"Worksheets\":{\"Items\":"))
+        XCTAssertTrue(metadata.contains("\"Commands\":{\"Items\":"))
+        XCTAssertTrue(sheet.hasPrefix("{\"Data\":{\"ClassId\":"), sheet.prefix(80).description)
+        XCTAssertNotNil(sheet.range(of: #""VarId":\{[^{}]*\},"WorksheetVarBody":"#, options: .regularExpression))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { if FileManager.default.fileExists(atPath: file.path) { try? FileManager.default.removeItem(at: file) } }
+        try encoded.write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        XCTAssertEqual(reopened.workbook.sheets.first?.columns.map(\.values), book.sheets[0].columns.map(\.values))
+
+        var document = try MinitabWorksheetWriting.document(book.sheets[0])
+        document["Extra/Quote"] = ["text": "строка \"x\"\n/", "flag": false, "empty": NSNull()]
+        let original = try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes])
+        let ordered = try Archive(data: MinitabWorksheetWriting.archive([("/sheets/0/sheet.json", document)]), accessMode: .read)
+        var stored = Data()
+        _ = try ordered.extract(try XCTUnwrap(ordered["/sheets/0/sheet.json"])) { stored.append($0) }
+        let restored = try JSONSerialization.jsonObject(with: stored)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: restored, options: [.sortedKeys, .withoutEscapingSlashes]), original)
+    }
+
     func testProjectRetainsLastDialogAndSeparateWorksheetSettings() throws {
         let book = try DelimitedWorkbook.read(Data("Measure\n2\n4\n".utf8), name: "Source")
         let id = book.sheets[0].id
@@ -1443,8 +1806,8 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(sheet.columns[4].levelOrder, ["Back order", "Late", "On time"].map(Cell.text))
         XCTAssertEqual(sheet.columns[2].kind, .dateSerial)
         XCTAssertEqual(sheet.columns[2].dateDisplay, .dateTime)
-        XCTAssertEqual(sheet.columns[1].displayText(for: sheet.columns[1].values[0]), "2025-03-04 08:34:00")
-        XCTAssertEqual(sheet.columns[2].displayText(for: sheet.columns[2].values[0]), "2025-03-08 15:21:00")
+        XCTAssertEqual(sheet.columns[1].displayText(for: sheet.columns[1].values[0]), "3/4 8:34")
+        XCTAssertEqual(sheet.columns[2].displayText(for: sheet.columns[2].values[0]), "3/8 15:21")
         XCTAssertEqual(workbook.savedCommands, 2)
         XCTAssertEqual(workbook.historyEntries, 20)
         XCTAssertTrue(workbook.unhandled.contains(where: { $0.contains("graph") }))
@@ -2367,6 +2730,141 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertNil(date.importedDateFormat)
     }
 
+    func testExportRepairsPreviouslyWrittenFractionalMasks() throws {
+        let value = 29_109.876 / 86_400
+        for width in 1...3 {
+            let old: [UInt32] = [0x420d20c4, UInt32(0x20e | ((width << 8 | 0x11) << 12)), 0, 0, 0x3a0000]
+            let expected: [UInt32] = [0x420d20c4 | UInt32(width == 2 ? 0 : width) << 28, 0x20f20e, 0, 0, 0x3a0000]
+            var column = Column(id: "C1", name: "Clock", kind: .dateSerial, values: [.number(value)], dateDisplay: .time)
+            column.importedDateFormat = .init(modern: old, legacy14: nil, legacy17: nil)
+            let sheet = Worksheet(id: 0, name: "Clock", rowCount: 1, columns: [column])
+            let restored = try XCTUnwrap(WorkbookReading.readMinitab(MinitabWorksheetWriting.encode(sheet), isProject: false).sheets.first?.columns.first)
+            XCTAssertEqual(restored.importedDateFormat?.modern, expected)
+            XCTAssertEqual(restored.displayText(for: .number(value)), column.displayText(for: .number(value)))
+            XCTAssertEqual(restored.values.first?.number, value)
+        }
+        let dateValue = 45_659.0 + value
+        var date = Column(id: "C1", name: "Date", kind: .dateSerial, values: [.number(dateValue)], dateDisplay: .dateTime)
+        date.importedDateFormat = .init(modern: [0x42044017, 0x0d20c209, 0x31120e2, 0, 0x3a002d], legacy14: nil, legacy17: nil)
+        let sheet = Worksheet(id: 0, name: "Date", rowCount: 1, columns: [date])
+        let restored = try XCTUnwrap(WorkbookReading.readMinitab(MinitabWorksheetWriting.encode(sheet), isProject: false).sheets.first?.columns.first)
+        XCTAssertEqual(restored.importedDateFormat?.modern, [0x72044017, 0x0d20c209, 0x20f20e2, 0, 0x3a002d])
+        XCTAssertEqual(restored.displayText(for: .number(dateValue)), date.displayText(for: .number(dateValue)))
+        XCTAssertEqual(restored.values.first?.number, dateValue)
+    }
+
+    func testExportUsesPackedMinitabFractionalEncoding() throws {
+        for (display, value, expected) in [
+            (Column.DateDisplay.time, 29_109.876 / 86_400, [UInt32(0x720d20c4), 0x20f20e, 0, 0, 0x3a0000]),
+            (.dateTime, 45_659 + 29_109.876 / 86_400, [UInt32(0x72044017), 0x0d20c209, 0x20f20e2, 0, 0x3a002d])
+        ] {
+            let column = Column(id: "C1", name: "Clock", kind: .dateSerial, values: [.number(value)], dateDisplay: display)
+            let sheet = Worksheet(id: 0, name: "Clock", rowCount: 1, columns: [column])
+            let data = try MinitabWorksheetWriting.encode(sheet)
+            let restored = try XCTUnwrap(WorkbookReading.readMinitab(data, isProject: false).sheets.first?.columns.first)
+            XCTAssertEqual(restored.importedDateFormat?.modern, expected)
+            XCTAssertEqual(restored.values.first?.number, value)
+        }
+    }
+
+    func testCreatedDateTimePreservesVisibleYearAndSecondsAcrossNativeFiles() throws {
+        for (day, seconds) in [(45_659.0, 29_109.0), (45_659.0, 29_109.876), (-1.0, 86_399.999)] {
+            let value = day + seconds / 86_400
+            let column = Column(id: "C1", name: "Timestamp", kind: .dateSerial,
+                                values: [.number(value)], dateDisplay: .dateTime)
+            let sheet = Worksheet(id: 0, name: "Clock", rowCount: 1, columns: [column])
+            let expected = column.displayText(for: column.values[0])
+            let project = SigmaProject(workbook: Workbook(name: "Clock", sheets: [sheet]), runs: [])
+            for (data, isProject) in [(try MinitabWorksheetWriting.encode(sheet), false),
+                                      (try MinitabProjectWriting.encode(project), true)] {
+                let reopened = try WorkbookReading.readMinitab(data, isProject: isProject)
+                let restored = try XCTUnwrap(reopened.sheets.first?.columns.first)
+                XCTAssertEqual(restored.values.first?.number, value)
+                let displayed = restored.displayText(for: .number(value))
+                    .replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+                XCTAssertEqual(displayed, expected)
+                let sheetID = try XCTUnwrap(reopened.sheets.first?.id)
+                let run = try XCTUnwrap(SessionCommands.execute("ECDF C1.", workbook: reopened, sheetID: sheetID).reports.first)
+                let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+                XCTAssertEqual(plot.dateText(value)?.replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."), expected)
+            }
+        }
+    }
+
+    func testDefaultImportedDurationMaskStillControlsDisplay() throws {
+        let value = 129_909.876 / 86_400
+        var column = Column(id: "C1", name: "Duration", kind: .dateSerial, values: [.number(value)], dateDisplay: .elapsedHours)
+        column.importedDateFormat = MinitabWorksheetWriting.dateFormat(.elapsedHours)
+        let sheet = Worksheet(id: 0, name: "Duration", rowCount: 1, columns: [column])
+        let reopened = try WorkbookReading.readMinitab(MinitabWorksheetWriting.encode(sheet), isProject: false)
+        let restored = try XCTUnwrap(reopened.sheets.first?.columns.first)
+        XCTAssertEqual(restored.displayText(for: .number(value)), "36:05:10")
+        XCTAssertEqual(restored.values.first?.number, value)
+    }
+
+    func testCreatedDurationsExportSecondsAndMilliseconds() throws {
+        let cases: [(Column.DateDisplay, Double, [UInt32])] = [
+            (.elapsedHours, 129_909.0 / 86_400, [0x420d20c3, 0x20e, 0x20000000, 0, 0x3a0000]),
+            (.elapsedHours, -129_909.876 / 86_400, [0x720d20c4, 0x20f20e, 0x20000000, 0, 0x3a0000]),
+            (.elapsedMinutes, -129_909.876 / 86_400, [0x720e20d3, 0x20f, 0x20000000, 0, 0x3a0000]),
+            (.elapsedHours, -1_000_000.0 + 0.123_456, [0x720d20c4, 0x20f20e, 0x20000000, 0, 0x3a0000])
+        ]
+        for (display, value, expectedWords) in cases {
+            let column = Column(id: "C1", name: "Duration", kind: .dateSerial, values: [.number(value)], dateDisplay: display)
+            let variable = try MinitabWorksheetWriting.variable(column, number: 1, type: 3)
+            let body = try XCTUnwrap(variable["WorksheetVarBody"] as? [String: Any])
+            let format = try XCTUnwrap(body["Format"] as? [String: Any])
+            let detail = try XCTUnwrap(format["Value"] as? [String: Any])
+            XCTAssertEqual(detail["TimeFmt"] as? [UInt32], expectedWords)
+            let sheet = Worksheet(id: 0, name: "Duration", rowCount: 1, columns: [column])
+            let project = SigmaProject(workbook: Workbook(name: "Duration", sheets: [sheet]), runs: [])
+            for (data, isProject) in [(try MinitabWorksheetWriting.encode(sheet), false),
+                                      (try MinitabProjectWriting.encode(project), true)] {
+                let restored = try XCTUnwrap(WorkbookReading.readMinitab(data, isProject: isProject).sheets.first?.columns.first)
+                XCTAssertEqual(restored.dateDisplay, display)
+                XCTAssertEqual(restored.values, column.values)
+                XCTAssertEqual(restored.displayText(for: .number(value)), column.displayText(for: .number(value)))
+            }
+        }
+        var imported = Column(id: "C1", name: "Duration", kind: .dateSerial,
+                              values: [.number(-129_909.876 / 86_400)], dateDisplay: .elapsedHours)
+        let words: [UInt32] = [0x420d20c2, 0, 0x20000000, 0, 0x3a0000]
+        imported.importedDateFormat = .init(modern: words, legacy14: nil, legacy17: nil)
+        let variable = try MinitabWorksheetWriting.variable(imported, number: 1, type: 3)
+        let body = try XCTUnwrap(variable["WorksheetVarBody"] as? [String: Any])
+        let format = try XCTUnwrap(body["Format"] as? [String: Any])
+        let detail = try XCTUnwrap(format["Value"] as? [String: Any])
+        XCTAssertEqual(detail["TimeFmt"] as? [UInt32], words)
+    }
+
+    func testCreatedTimePreservesVisibleSecondsAcrossNativeFiles() throws {
+        for seconds in [29_109.0, 29_109.876, 86_399.999] {
+            let value = seconds / 86_400
+            let column = Column(id: "C1", name: "Time", kind: .dateSerial,
+                                values: [.number(value)], dateDisplay: .time)
+            let sheet = Worksheet(id: 0, name: "Clock", rowCount: 1, columns: [column])
+            let expected = column.displayText(for: column.values[0])
+            let project = SigmaProject(workbook: Workbook(name: "Clock", sheets: [sheet]), runs: [])
+            for (data, isProject) in [(try MinitabWorksheetWriting.encode(sheet), false),
+                                      (try MinitabProjectWriting.encode(project), true)] {
+                let reopened = try WorkbookReading.readMinitab(data, isProject: isProject)
+                let restored = try XCTUnwrap(reopened.sheets.first?.columns.first)
+                XCTAssertEqual(restored.values.first?.number, value)
+                let displayed = restored.displayText(for: .number(value))
+                    .replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: ".")
+                XCTAssertEqual(displayed, expected)
+            }
+        }
+        var imported = Column(id: "C1", name: "Time", kind: .dateSerial,
+                              values: [.number(29_109.876 / 86_400)], dateDisplay: .time)
+        imported.importedDateFormat = .init(modern: [1_108_156_610, 0, 0, 0, 3_801_088], legacy14: nil, legacy17: nil)
+        let sheet = Worksheet(id: 0, name: "Clock", rowCount: 1, columns: [imported])
+        let data = try MinitabWorksheetWriting.encode(sheet)
+        let restored = try XCTUnwrap(WorkbookReading.readMinitab(data, isProject: false).sheets.first?.columns.first)
+        XCTAssertEqual(restored.displayText(for: restored.values[0]), "08:05")
+        XCTAssertEqual(restored.importedDateFormat?.modern, imported.importedDateFormat?.modern)
+    }
+
     func testExportsSparseColumnsTextGapsAndConstants() throws {
         var category = Column(id: "C3", name: "Категория", kind: .text,
                               values: [.text("Б"), .missing, .text(" "), .missing], storedRowCount: 3)
@@ -2391,6 +2889,10 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertNotNil(identity.id.flatMap(UUID.init(uuidString:)))
         XCTAssertEqual(Set(identity.columns.values).count, sheet.columns.count)
         reopened.minitabIdentity = nil
+        for index in [3, 4, 5, 6] {
+            let display = try XCTUnwrap(sheet.columns[index].dateDisplay)
+            sheet.columns[index].importedDateFormat = MinitabWorksheetWriting.dateFormat(display)
+        }
         XCTAssertEqual(reopened, sheet)
         sheet.columns[0].values[0] = .text(String(repeating: "A", count: 81))
         XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet))

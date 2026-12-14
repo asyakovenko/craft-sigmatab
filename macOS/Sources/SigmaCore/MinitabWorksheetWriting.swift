@@ -130,11 +130,154 @@ public enum MinitabWorksheetWriting {
             }
         }
         for (path, document) in documents {
-            try add(path, JSONSerialization.data(withJSONObject: document, options: [.sortedKeys, .withoutEscapingSlashes]))
+            var order = path == "/project_metadata_20.json" ? projectFieldOrder
+                : (path.hasPrefix("/sheets/") && path.hasSuffix("/sheet.json") ? worksheetFieldOrder : [:])
+            if !order.isEmpty, let data = document["Data"] as? [String: Any],
+               let design = data["DOE"] as? [String: Any], design["OADesign"] != nil,
+               var fields = order["/Data"], let index = fields.firstIndex(of: "HasDOE") {
+                fields.insert("DOE", at: index + 1)
+                order["/Data"] = fields
+                order.merge(taguchiFieldOrder) { _, taguchi in taguchi }
+            }
+            let group = path.hasSuffix("/group.json") && isRecognizedTableGroup(document)
+            try add(path, orderedJSON(document, fieldOrder: order, group: group))
         }
         for (path, data) in members { try add(path, data) }
         guard let data = archive.data, data.count <= WorkbookReading.maxFile else { throw sizeError }
         return data
+    }
+
+    private static let projectFieldOrder: [String: [String]] = [
+        "": ["Version", "Worksheets", "Commands", "History", "Creator", "Date", "Comments", "Id", "NextSheet", "ExtraInformation", "Models", "Reports", "Class_Version"],
+        "/Worksheets": ["Items", "ExtraInformation"],
+        "/Worksheets/Items/*": ["Id", "Name", "Uri", "Comments", "Creator", "Date", "ExtraInformation"],
+        "/Commands": ["Items", "ExtraInformation", "PendingUpdates", "Class_Version"],
+        "/Commands/Items/*": ["Id", "Uri", "Status", "DependentColumns", "CommandLines", "Executed", "InputWorksheet", "OutputWorksheet", "StatGuideId", "ExtraInformation", "Tag", "MinVersion", "WorksheetDependencies", "Category", "Context", "OutputGroups", "IsTrackingUpdates", "Module", "LiveLinkingIdMapping", "ParsedCommand", "WorksheetVarsSnapshot", "LiveLinkingIdVersion", "PostAnalysisData", "Class_Version"],
+        "/Commands/Items/*/CommandLines/*": ["Original", "Expression", "Slots", "TemplateExpression", "IsDataLine", "Class_Version"],
+        "/Commands/Items/*/CommandLines/*/Slots/*": ["Begin", "Length", "Variables", "Output", "Class_Version"],
+        "/Commands/Items/*/OutputGroups/*": ["Title", "Uri"],
+        "/Models/Items/*": ["Type", "Uri", "NextTreeId", "Items", "Class_Version"]
+    ]
+
+    private static let worksheetFieldOrder: [String: [String]] = {
+        var order: [String: [String]] = [
+            "": ["Data", "Word_DEP", "MaxRows_DEP", "MaxColumns_DEP", "MaxConstants_DEP", "MaxMatrices_DEP", "CreationDate", "LastSavedDate", "Version", "SaveAsVersion", "Creator", "Date", "Comment", "OSVersion_DEP", "CodePage_DEP", "CreatedDate", "SavedDate", "Class_Version"],
+            "/Data": ["ClassId", "Type_DEP", "IOtype_DEP", "Name", "PrivateTitle", "HTMLOptions", "WorksheetViewData", "UseHiddenColumns", "Columns", "Constants", "Matrices", "HasDOE", "DDE", "Unknown_DEP", "FormulaManager", "RegressionModel", "ResponseSurfaceModel", "FactorialModel", "BinaryLogisticModel", "PoissonRegressionModel", "GeneralLinearModel", "StabilityStudyModel", "ConditionalFormatManager", "CellPropertiesManager", "DefinitiveScreeningModel", "REMLModel", "WorksheetId_DEP", "Class_Version"],
+            "/Data/HTMLOptions": ["ClassId", "Title"],
+            "/Data/WorksheetViewData": ["ClassId", "PrintGrid", "PrintColNames", "PrintColLabels", "PrintRowLabels", "UseAllColumns", "DirectionIsHorizontal", "ActiveRow", "ActiveCol", "TopVisibleRow", "LeftmostVisibleCol", "StandardColumnWidthInt", "PrintJustification", "DataStyle", "LabelStyle", "DataPointSize", "LabelPointSize", "StandardColumnWidthDouble", "DataFaceName", "LabelFaceName", "MissingValue"],
+            "/Data/FormulaManager": ["ClassId", "UpdateAutomatically", "RecalcNeeded", "StatusUpdateNeeded", "SetNodes", "Class_Version"],
+            "/Data/ConditionalFormatManager": ["ClassId", "Formats", "Class_Version"],
+            "/Data/CellPropertiesManager": ["ClassId", "CellStyles", "UserDefinedCellStyle", "CellComments", "Class_Version"]
+        ]
+        for collection in ["Columns", "Constants", "Matrices"] {
+            let root = "/Data/\(collection)/*"
+            order[root] = ["ClassId", "DefaultBody", "VarId", "WorksheetVarBody", "WorksheetVar", "Id", "ReadOnly", "OriginalVarId", "Imported", "Class_Version"]
+            order[root + "/VarId"] = ["ClassId", "Variable", "Copy", "Attached", "VarId"]
+            let body = root + "/WorksheetVarBody"
+            order[body] = ["ClassId", "Name", "Desc", "Format", "VarData", "Ordering", "FormatType", "GeneralVarFmt", "Available", "Compressed", "HasChanged", "FormatDirty", "Class_Version"]
+            order[body + "/Format"] = ["Key", "Value"]
+            order[body + "/Format/Value"] = ["ClassId", "AutoFormat", "MissingValueLabel", "PrevMissingValueLabel", "StrToStr", "DataToStr", "CharCt", "Numeric", "NumDecPlaces", "PlacesToLeft", "MinValue", "MaxValue", "Subtype", "NumericFmtSubtype", "ShowFullPrecision", "Class_Version"]
+            order[body + "/VarData"] = ["ClassId", "VariableType", "Data", "VarDataBody", "Locked", "Class_Version"]
+            order[body + "/VarData/VarDataBody"] = ["ClassId", "CellCt", "ColCt", "CharCt", "HasNumericData", "NumericData", "HasTextData", "TextData"]
+            order[body + "/Ordering"] = ["ClassId", "DefinedSortOrder", "NumericOrder", "TextOrder"]
+            order[body + "/GeneralVarFmt"] = ["ClassId", "Hidden", "AutoWidening", "FormatSet", "DisplayedWidthDouble", "DisplayedWidthInt", "WidthSetIndividually"]
+        }
+        return order
+    }()
+
+    // Ordering observed in Minitab 22 worksheets; keys and values are otherwise unchanged.
+    private static let taguchiFieldOrder: [String: [String]] = [
+        "/Data/DOE": ["ClassId", "HasDesign", "HasAnalysis", "HasPlotMain", "HasPlotCube", "HasPlotInteract", "HasPlotContour", "HasPlotSurface", "HasPlotOptimize", "HasPlotMixSimplex", "HasPlotMixTrace", "HasPlotMixContour", "HasPlotMixSurface", "HasPlotMixOverlaid", "HasFactPlotContour", "HasFactPlotSurface", "HasCustomDesign", "HasCustomAnalysis", "HasInnerOuterDesign", "HasInnerOuterAnalysis", "HasFFModels", "HasMixtureModels", "HasResponseModels", "HasOADesign", "HasOAAnalysis", "HasOAPredict", "HasVariabilityData", "HasVariabilityAnalysis", "HasPreprocessData", "HasCustomTerms", "OADesign", "OAAnalysis", "HasMROptimize", "HasCDLCustomDesign", "Class_Version"],
+        "/Data/DOE/OADesign": ["ClassId", "DisplayCoded", "HasDesign", "CustomDesign", "StoreDesign", "HasSignalFactor", "UseSignalFactor", "SignalValidated", "UseInteractions", "UseLevels", "InteractionsValidated", "Runs", "Levels0", "Levels1", "Factors0", "Factors1", "FullFactors0", "FullFactors1", "NumberOfFactors", "DesignSelection", "FactorColumns", "OADesignType", "OADesignTypeLevel", "OASignalFactor", "OAFactors", "SelectedInteractions"],
+        "/Data/DOE/OADesign/OASignalFactor": ["ClassId", "ColumnID", "Label", "Name", "LevelVals", "LevelValsFiltered", "Column", "Levels", "Extra"],
+        "/Data/DOE/OADesign/OAFactors/*": ["ClassId", "ColumnID", "Label", "Name", "LevelVals", "LevelValsFiltered", "Column", "Levels", "Extra"],
+        "/Data/DOE/OADesign/SelectedInteractions/*": ["ClassId", "Selected", "Name", "FirstFactorIndex", "SecondFactorIndex"],
+        "/Data/DOE/OAAnalysis": ["ClassId", "HasAnalysis", "UseSignalFactor", "NumberOfAnalysis", "NumberOfResponses", "Responses", "FilteredResponses", "TSN", "TMeans", "TSlopes", "TStdDev", "OptionsSelection", "UseRef", "UseEachRef", "UseLn", "ResponseRef", "SignalRef", "EachSignalRef", "GSN", "GMeans", "GSlope", "GStdDev", "GFitted", "SSN", "SMeans", "SStdDev", "SLnStdDev", "SCoeff", "SSlope", "SMSE", "SIntercept", "DisplayPlots", "TermsValidated", "SelectedTerms", "IntRows", "IntCols", "ASN", "AMeans", "ASlopes", "AStdDev", "Fits", "Residuals", "SResiduals", "TResiduals", "Coefficients", "DesignMatrix", "Hi", "Cook", "DFits", "ResidualsType", "ResidualsColumns", "ResHistPlt", "ResNormalPlt", "ResResVsFitsPlt", "ResResVsOrderPlt", "ResResVsVarPlt", "ResFourPack", "Adjust"],
+        "/Data/DOE/OAAnalysis/SelectedTerms/*": ["ClassId", "Selected", "Name", "FirstFactorIndex", "SecondFactorIndex"],
+    ]
+
+    // Field sequences observed in native Minitab table groups. Unknown keys remain present.
+    private static let groupRootFieldOrder = ["Id", "Note", "InputDecimalSeparator", "OutputDecimalSeparator", "GroupingSymbol", "ListSeparator", "ErrorText", "ErrorPosition", "TitleOutput", "ExtraInformation", "Outputs"]
+    private static let groupOutputFieldOrder = ["Data", "GraphDoc", "Outputs", "Visible", "Tag", "EditingAttributes", "Class_Version"]
+    private static let groupClassFieldOrder: [Int: [String]] = [
+        17: ["ClassId", "AutoFormat", "MissingValueLabel", "PrevMissingValueLabel", "StrToStr", "DataToStr", "Numeric", "NumDecPlaces", "PlacesToLeft", "MinValue", "MaxValue", "Subtype", "ShowFullPrecision", "Class_Version"],
+        18: ["ClassId", "AutoFormat", "MissingValueLabel", "PrevMissingValueLabel", "StrToStr", "DataToStr", "CharCt", "Class_Version"],
+        396: ["ClassId", "Umbrella", "ConvertedToString", "MaxWidth", "SpanColumnCt", "Label", "String", "SpanLabelAlignment", "Class_Version"],
+        397: ["ClassId", "NewGroup", "Important", "IgnoreBriefZero", "UniqueId", "DecPt", "Tag", "Name", "GUID", "LiveLinkingId", "Base", "MakeSubstitutions", "SentenceValues", "Class_Version"],
+        402: ["ClassId", "NewGroup", "Important", "IgnoreBriefZero", "UniqueId", "DecPt", "Tag", "Name", "GUID", "LiveLinkingId", "Base", "Class_Version"],
+        406: ["ClassId", "NewGroup", "Important", "IgnoreBriefZero", "UniqueId", "DecPt", "Tag", "Name", "GUID", "LiveLinkingId", "Titles", "Footnotes", "DefRowCountSet", "DefRowCount", "RowNumber", "ColNumber", "MaxTotemPoleColumnLabel", "RowBreakLines", "RowBreaks", "StringBreakLabels", "TableCol", "IsConstrained", "IsGroupedToPreviousTable", "IsNextTableGrouped", "Interactive", "TableRowTree", "TableRowTreeClassMetadataCounts", "TableRowTreeClassMetadataValues", "TableRowTreeClassMetadataFormattedValues", "TableRowTreeClassMetadataSources", "Class_Version"],
+        407: ["ClassId", "Value", "MissingNumeric", "Missing", "Format"],
+        408: ["ClassId", "Missing", "Format", "String"],
+        410: ["ClassId", "NewGroup", "Important", "IgnoreBriefZero", "UniqueId", "DecPt", "Tag", "Name", "GUID", "LiveLinkingId", "Align", "Style", "Truncate", "Blocking", "CanBreak", "Changed", "IsRowLabels", "LabelChanged", "Umbrella", "LabelRowCount", "LeftMargin", "RightMargin", "MaxColWidth", "LeftDecoration", "RightDecoration", "FootnoteMarkers", "Format", "SpanningLabelExists", "Labels", "UnformattedLabels", "LabelLevels", "WidthPercentage", "UserEnteredDecimalPlaces", "ValueTags", "WrapThreshold", "ClassInfoValues", "ClassInfoFormattedValues", "ClassInfoSources", "CellFormats", "StringValues", "Class_Version"],
+        411: ["ClassId", "NewGroup", "Important", "IgnoreBriefZero", "UniqueId", "DecPt", "Tag", "Name", "GUID", "LiveLinkingId", "Align", "Style", "Truncate", "Blocking", "CanBreak", "Changed", "IsRowLabels", "LabelChanged", "Umbrella", "LabelRowCount", "LeftMargin", "RightMargin", "MaxColWidth", "LeftDecoration", "RightDecoration", "FootnoteMarkers", "Format", "SpanningLabelExists", "Labels", "UnformattedLabels", "LabelLevels", "WidthPercentage", "UserEnteredDecimalPlaces", "ValueTags", "WrapThreshold", "ClassInfoValues", "ClassInfoFormattedValues", "ClassInfoSources", "AncillaryLabels", "Cells", "Class_Version"],
+        412: ["ClassId", "NewGroup", "Important", "IgnoreBriefZero", "UniqueId", "DecPt", "Tag", "Name", "GUID", "LiveLinkingId", "Align", "Style", "Truncate", "Blocking", "CanBreak", "Changed", "IsRowLabels", "LabelChanged", "Umbrella", "LabelRowCount", "LeftMargin", "RightMargin", "MaxColWidth", "LeftDecoration", "RightDecoration", "FootnoteMarkers", "Format", "SpanningLabelExists", "Labels", "UnformattedLabels", "LabelLevels", "WidthPercentage", "UserEnteredDecimalPlaces", "ValueTags", "WrapThreshold", "ClassInfoValues", "ClassInfoFormattedValues", "ClassInfoSources", "SeparateAutoFormat", "SpecialText", "Values", "SpecialValueStrings", "CellFormats", "SeparateAutoFormat_DEP", "Class_Version"],
+        1365: ["ClassId", "NewGroup", "Important", "IgnoreBriefZero", "UniqueId", "DecPt", "Tag", "Name", "GUID", "LiveLinkingId", "Title", "Class_Version"],
+    ]
+
+    // Rewrite only sorted, fully understood table groups; opaque native data stays byte-for-byte intact.
+    static func orderedRecognizedTableGroup(_ bytes: Data) throws -> Data? {
+        guard bytes.starts(with: Data(#"{"ErrorPosition":"#.utf8)),
+              let object = try? JSONSerialization.jsonObject(with: bytes),
+              isRecognizedTableGroup(object) else { return nil }
+        return try orderedJSON(object, fieldOrder: [:], group: true)
+    }
+
+    private static func isRecognizedTableGroup(_ value: Any) -> Bool {
+        guard let root = value as? [String: Any], root["Outputs"] is [Any],
+              Set(root.keys).isSubset(of: Set(groupRootFieldOrder)) else { return false }
+        func known(_ value: Any) -> Bool {
+            if let array = value as? [Any] { return array.allSatisfy(known) }
+            guard let object = value as? [String: Any] else { return true }
+            let keys = Set(object.keys)
+            if let classID = object["ClassId"] as? Int {
+                guard let fields = groupClassFieldOrder[classID] else { return false }
+                var allowed = Set(fields)
+                if classID == 411 { allowed.insert("CellFormats") }
+                guard keys.isSubset(of: allowed) else { return false }
+            } else if object["Data"] != nil && object["GraphDoc"] != nil {
+                guard keys.isSubset(of: Set(groupOutputFieldOrder)),
+                      object["GraphDoc"] as? String == "" else { return false }
+            } else if !keys.isSubset(of: ["Key", "Value"]) { return false }
+            return object.values.allSatisfy(known)
+        }
+        return root.values.allSatisfy(known)
+    }
+
+    private static func orderedJSON(_ object: Any, fieldOrder: [String: [String]], group: Bool = false) throws -> Data {
+        let options: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed]
+        func encode(_ value: Any, path: String) throws -> Data {
+            guard group || fieldOrder[path] != nil || fieldOrder.keys.contains(where: { $0.hasPrefix(path + "/") }) else {
+                return try JSONSerialization.data(withJSONObject: value, options: options)
+            }
+            if let object = value as? [String: Any] {
+                let known: [String]
+                if group, path.isEmpty { known = groupRootFieldOrder }
+                else if group, path.hasSuffix("/Outputs/*") { known = groupOutputFieldOrder }
+                else if group, let classID = object["ClassId"] as? Int { known = groupClassFieldOrder[classID] ?? [] }
+                else { known = fieldOrder[path] ?? [] }
+                let keys = known.filter { object[$0] != nil } + object.keys.filter { !known.contains($0) }.sorted()
+                var data = Data("{".utf8)
+                for (index, key) in keys.enumerated() {
+                    if index > 0 { data.append(contentsOf: ",".utf8) }
+                    data.append(try JSONSerialization.data(withJSONObject: key, options: options))
+                    data.append(contentsOf: ":".utf8)
+                    data.append(try encode(object[key]!, path: path + "/" + key))
+                }
+                data.append(contentsOf: "}".utf8)
+                return data
+            }
+            if let array = value as? [Any] {
+                var data = Data("[".utf8)
+                for (index, item) in array.enumerated() {
+                    if index > 0 { data.append(contentsOf: ",".utf8) }
+                    data.append(try encode(item, path: path + "/*"))
+                }
+                data.append(contentsOf: "]".utf8)
+                return data
+            }
+            return try JSONSerialization.data(withJSONObject: value, options: options)
+        }
+        return try encode(object, path: "")
     }
 
     private static var sizeError: SigmaError { .invalid("Экспорт превышает предельный размер архива Minitab.") }
@@ -173,10 +316,40 @@ public enum MinitabWorksheetWriting {
             let numbers = try values.map { try numericValue($0, column: column.name) }
             storage["NumericData"] = numbers
             if isDate {
-                let packed = column.importedDateFormat ?? dateFormat(display)
+                let hasMilliseconds = numbers.contains { value in
+                    guard value != WorkbookReading.minitabMissingNumber else { return false }
+                    let elapsed = display == .elapsedHours || display == .elapsedMinutes
+                    guard elapsed ? abs(value) <= WorksheetDates.maximumDuration : WorksheetDates.contains(value) else { return false }
+                    let days = elapsed ? abs(value) : WorksheetDates.timePart(value)
+                    return Int64((days * Double(WorksheetDates.dayMilliseconds)).rounded()) % 1_000 != 0
+                }
+                let defaultFormat = dateFormat(display)
+                var packed = column.importedDateFormat ?? defaultFormat
+                if column.importedDateFormat == nil && hasMilliseconds {
+                    let modern: [UInt32]
+                    switch display {
+                    case .time: modern = [0x720d20c4, 0x20f20e, 0, 0, 0x3a0000]
+                    case .dateTime: modern = [0x72044017, 0x0d20c209, 0x20f20e2, 0, 0x3a002d]
+                    case .elapsedHours: modern = [0x720d20c4, 0x20f20e, 0x20000000, 0, 0x3a0000]
+                    case .elapsedMinutes: modern = [0x720e20d3, 0x20f, 0x20000000, 0, 0x3a0000]
+                    case .date: modern = defaultFormat.modern
+                    }
+                    packed = .init(modern: modern, legacy14: defaultFormat.legacy14, legacy17: defaultFormat.legacy17)
+                }
+                let modern: [UInt32]
+                let old = packed.modern
+                let oldFractionWidth = old.count == 5 ? (old[1] >> 20) & 15 : 0
+                if old.count == 5, (old[0] == 0x420d10c4 || old[0] == 0x420d20c4),
+                   (1...3).contains(oldFractionWidth), old[1] == (0x20e | ((oldFractionWidth << 8 | 0x11) << 12)),
+                   old[2] == 0, old[3] == 0, old[4] == 0x3a0000 {
+                    let tag = oldFractionWidth == 2 ? 0 : oldFractionWidth
+                    modern = [old[0] | tag << 28, 0x20f20e, 0, 0, 0x3a0000]
+                } else if old == [0x42044017, 0x0d20c209, 0x31120e2, 0, 0x3a002d] {
+                    modern = [0x72044017, 0x0d20c209, 0x20f20e2, 0, 0x3a002d]
+                } else { modern = packed.modern }
                 format["TimeFmt14_DEP"] = packed.legacy14
                 format["TimeFmt17_DEP"] = packed.legacy17
-                format.merge(["ClassId": 19, "TimeFmt": packed.modern,
+                format.merge(["ClassId": 19, "TimeFmt": modern,
                               "Class_Version": [2, 1]]) { _, new in new }
             } else {
                 let present = numbers.lazy.filter { $0 != WorkbookReading.minitabMissingNumber }
@@ -184,6 +357,21 @@ public enum MinitabWorksheetWriting {
                               "MinValue": present.min() ?? 0, "MaxValue": present.max() ?? 0, "Subtype": 0,
                               "ShowFullPrecision": false, "Class_Version": [3, 1]]) { _, new in new }
             }
+        }
+        if column.kind == .numeric, column.currencyFormat == nil, column.fixedDecimalPlaces == nil, column.numericNotation == nil,
+           let automatic = column.importedAutoNumericFormat, let digest = automatic.valuesDigest,
+           digest == column.autoNumericValuesDigest() {
+            let subtype = automatic.subtype ?? 0
+            guard (0...2).contains(automatic.numeric), (0...16).contains(automatic.decimalPlaces),
+                  (0...308).contains(automatic.placesToLeft),
+                  subtype == 0 || (subtype == 2 && automatic.numeric == 1) else {
+                throw SigmaError.invalid("Недопустимый автоматический числовой формат.")
+            }
+            format["Numeric"] = automatic.numeric
+            format["NumDecPlaces"] = automatic.decimalPlaces
+            format["PlacesToLeft"] = automatic.placesToLeft
+            format["Subtype"] = subtype
+            format["ShowFullPrecision"] = automatic.showFullPrecision
         }
         if column.kind == .numeric, let currency = column.currencyFormat {
             format["AutoFormat"] = false
@@ -260,10 +448,14 @@ public enum MinitabWorksheetWriting {
             return .init(modern: [1_107_574_803, 521, 0, 0, 3_801_133],
                          legacy14: [68_305_563, 0, 3_801_134], legacy17: [43_140_123, 0, 3_801_133, 0])
 
-        case .dateTime: words = ([1_091_113_028, 2_150_668, 0, 0, 3_801_135], [2_980_155_724, 2, 3_801_135])
-        case .time: words = ([1_108_156_610, 0, 0, 0, 3_801_088], [176_810, 0, 3_801_088])
-        case .elapsedMinutes: words = ([0x020e20d2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
-        case .elapsedHours: words = ([0x020d20c2, 0, 0, 0, 3_801_088], [0, 0, 3_801_088])
+        case .dateTime:
+            return .init(modern: [0x42044016, 0x0d20c209, 0x20e2, 0, 0x3a002d],
+                         legacy14: [2_980_155_724, 2, 3_801_135], legacy17: [2_980_155_724, 2, 3_801_135, 0])
+        case .time:
+            return .init(modern: [0x420d20c3, 0x20e, 0, 0, 0x3a0000],
+                         legacy14: [176_810, 0, 3_801_088], legacy17: [176_810, 0, 3_801_088, 0])
+        case .elapsedMinutes: words = ([0x420e20d2, 0, 0x20000000, 0, 3_801_088], [0, 0, 3_801_088])
+        case .elapsedHours: words = ([0x420d20c3, 0x20e, 0x20000000, 0, 3_801_088], [0, 0, 3_801_088])
         }
         return .init(modern: words.modern, legacy14: words.legacy, legacy17: words.legacy + [0])
     }

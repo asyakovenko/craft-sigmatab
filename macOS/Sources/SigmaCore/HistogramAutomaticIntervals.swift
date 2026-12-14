@@ -9,7 +9,7 @@ enum HistogramAutomaticIntervals {
 
     static func cutpoints(for values: [Double], dotIntervalLimit: Int? = nil) -> [Double]? {
         guard let minimum = values.min(), let maximum = values.max(), (maximum - minimum).isFinite,
-              let precision = measurementPrecision(values, magnitude: max(abs(minimum), abs(maximum))) else {
+              let precision = measurementPrecision(values, magnitude: max(abs(minimum), abs(maximum)), span: maximum - minimum) else {
             return nil
         }
         let range = minimum...maximum
@@ -108,13 +108,13 @@ enum HistogramAutomaticIntervals {
         return tick
     }
 
-    private static func measurementPrecision(_ values: [Double], magnitude: Double) -> (exponent: Int, scale: Double)? {
+    private static func measurementPrecision(_ values: [Double], magnitude: Double, span: Double) -> (exponent: Int, scale: Double)? {
         guard magnitude > 0 else { return (0, 1) }
         var exponent = min(290, Int(log10(magnitude)) + 1)
         var scale = pow(10.0, Double(exponent))
         let absoluteTolerance = magnitude * 5e-14
         for value in values {
-            let tolerance = max(absoluteTolerance, abs(value) * 1e-12)
+            let tolerance = min(max(absoluteTolerance, abs(value) * 1e-12), span > 0 ? span / 4 : .infinity)
             while abs(value - (value / scale).rounded() * scale) > tolerance {
                 guard exponent > -298 else { return nil }
                 exponent -= 1

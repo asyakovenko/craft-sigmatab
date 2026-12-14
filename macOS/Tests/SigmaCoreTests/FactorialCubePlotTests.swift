@@ -3,7 +3,7 @@ import XCTest
 
 final class FactorialCubePlotTests: XCTestCase {
     func testImportedCubeMatchesPublishedFittedMeansAndReopens() throws {
-        let root = try XCTUnwrap(ProcessInfo.processInfo.environment["MINITAB_STORED_FACTORIAL_SAMPLES"])
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_STORED_FACTORIAL_SAMPLES"] else { throw XCTSkip("MINITAB_STORED_FACTORIAL_SAMPLES is not set") }
         let input = try WorkbookReading.openProject(URL(fileURLWithPath: root).appendingPathComponent("InsulationProperties_model.MWX"))
         let sheet = try XCTUnwrap(input.workbook.sheets.first)
         let result = try SessionCommands.execute("""
@@ -46,7 +46,7 @@ final class FactorialCubePlotTests: XCTestCase {
     }
 
     func testBinaryFactorialCubeMatchesPublishedMarginalProbabilities() throws {
-        let root = try XCTUnwrap(ProcessInfo.processInfo.environment["MINITAB_BINARY_FACTORIAL_SAMPLES"])
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_BINARY_FACTORIAL_SAMPLES"] else { throw XCTSkip("MINITAB_BINARY_FACTORIAL_SAMPLES is not set") }
         let input = try WorkbookReading.openProject(URL(fileURLWithPath: root).appendingPathComponent("FoodSpoilage.MWX"))
         let sheet = try XCTUnwrap(input.workbook.sheets.first)
         let result = try SessionCommands.execute("""

@@ -348,7 +348,7 @@ enum WorkspaceAnalysisMethod: String, CaseIterable, Identifiable {
     var usesSigmaZ: Bool { self == .laneyP || self == .laneyU }
 }
 
-private enum DotIntervalInput: String, CaseIterable {
+private enum DotIntervalInput: String, CaseIterable, Codable {
     case count = "Число интервалов"
     case boundaries = "Границы интервалов"
     case centers = "Центры интервалов"
@@ -386,6 +386,371 @@ enum PairwiseDestination: String, CaseIterable {
 }
 
 struct AnalysisInspector: View {
+    static func canOrderDotVariables(responseCount: Int, groupCount: Int, overlay: Bool, hasPanels: Bool, stack: Bool) -> Bool {
+        responseCount > 1 && groupCount > 0 && overlay && !hasPanels && !stack
+    }
+
+    nonisolated static func orderedDotPlotGroups(selected: Set<String>, saved: [String]?, columns: [String]) -> [String] {
+        let allowed = selected.intersection(columns)
+        var used = Set<String>()
+        return ((saved ?? []) + columns).filter { allowed.contains($0) && used.insert($0).inserted }
+    }
+
+    static func dotPlotSelection(current: Set<String>, visible: Set<String>, responses: Set<String>) -> Set<String> {
+        visible.union(current.intersection(responses))
+    }
+
+    static func reorderDotPlotGroups(selected: Set<String>, saved: [String]?, columns: [String],
+                                     first: String, second: String) -> [String] {
+        var groups = orderedDotPlotGroups(selected: selected, saved: saved, columns: columns)
+        if let firstIndex = groups.firstIndex(of: first), let secondIndex = groups.firstIndex(of: second) {
+            groups.swapAt(firstIndex, secondIndex)
+        }
+        return groups
+    }
+
+    static func validateCategoryGroups(method: WorkspaceAnalysisMethod, responses: [String], groups: [String]) throws {
+        let maximum = method == .dotPlot && responses.count > 1 ? 3 : 4
+        guard !responses.isEmpty, groups.count <= maximum else {
+            let limit = maximum == 3 ? "трёх" : "четырёх"
+            throw SigmaError.invalid("Выберите столбцы измерений и до \(limit) группирующих столбцов.")
+        }
+    }
+
+    static func ecdfHistoricalCommands(values: [Double?], parameters: [CapabilityDistribution.Parameter]) throws -> [String] {
+        guard !parameters.isEmpty, values.count == parameters.count else {
+            throw SigmaError.invalid("Проверьте исторические параметры распределения.")
+        }
+        if values.allSatisfy({ $0 == nil }) { return [] }
+        guard zip(values, parameters).allSatisfy({ value, parameter in
+            guard let value else { return true }
+            return value.isFinite && ((parameter != .shape && parameter != .scale) || value > 0)
+        }) else {
+            throw SigmaError.invalid("Форма и масштаб должны быть положительными, остальные параметры — конечными числами.")
+        }
+        return ["HPARAMETERS " + values.map { $0.map { String($0) } ?? "'*'" }.joined(separator: " ")]
+    }
+
+    static func ecdfHistoricalCommands(mean: Double?, deviation: Double?) throws -> [String] {
+        if mean == nil, let deviation, deviation.isFinite, deviation > 0 {
+            return ["HPARAMETERS '*' \(deviation)"]
+        }
+        if mean != nil && deviation == nil {
+            throw SigmaError.invalid("При заданном среднем укажите также стандартное отклонение.")
+        }
+        return try ecdfHistoricalCommands(values: [mean, deviation], parameters: [.location, .scale])
+    }
+
+    static func graphBrushCommands(_ mode: String) -> [String] {
+        mode.isEmpty ? [] : [mode, "BRUSHED"]
+    }
+
+    static func graphBrushSubset(_ mode: String, rows: IndexSet) throws -> TimeSeriesPlot.Subset? {
+        if mode.isEmpty { return nil }
+        guard !rows.isEmpty else {
+            throw SigmaError.invalid("Выделение снято. Выделите строки или выберите все строки.")
+        }
+        return .init(include: mode == "INCLUDE", rows: Set(rows))
+    }
+
+    private struct ThreeDimensionalInputs: Codable, Equatable {
+        var x: String?
+        var y: String?
+        var responses = Set<String>()
+        var groups = Set<String>()
+        var symbols = true
+        var projections = false
+        var direction = 3
+        var base = ""
+        var box = 1
+        var legend = true
+        var omitMissing = false
+        var symbolTypes: String?
+        var symbolColors: String?
+        var symbolSize: String?
+        var wireframe = false
+        var surfaceSymbols = false
+        var surfaceProjections = false
+        var brightness = ""
+        var meshX = ""
+        var meshY = ""
+        var power = ""
+        var polynomial = false
+        var boundary = ""
+        var standardize = true
+
+        mutating func sanitize(for sheet: Worksheet) {
+            let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            let all = Set(sheet.columns.map(\.id))
+            if let x, !numeric.contains(x) { self.x = nil }
+            if let y, !numeric.contains(y) { self.y = nil }
+            responses.formIntersection(numeric)
+            groups.formIntersection(all)
+        }
+    }
+
+    private struct ContourInputs: Codable, Equatable {
+        var x: String?
+        var y: String?
+        var responses = Set<String>()
+        var levels = ""
+        var levelCount = ""
+        var meshX = ""
+        var meshY = ""
+        var power = ""
+        var polynomial = false
+        var boundary = ""
+        var standardize = true
+        var areas = true
+        var lines = false
+        var symbols = false
+        var legend = true
+
+        mutating func sanitize(for sheet: Worksheet) {
+            let allowed = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            if let x, !allowed.contains(x) { self.x = nil }
+            if let y, !allowed.contains(y) { self.y = nil }
+            responses.formIntersection(allowed)
+        }
+    }
+
+    private struct DistributionInputs: Codable, Equatable {
+        var primary = DistributionPlotSettings()
+        var comparison = DistributionPlotSettings(first: "2")
+        var compares = false
+        var separates = false
+
+        mutating func sanitize(for sheet: Worksheet) {
+            let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            if !numeric.contains(primary.valuesColumn) { primary.valuesColumn = "" }
+            if !numeric.contains(primary.probabilitiesColumn) { primary.probabilitiesColumn = "" }
+            if !numeric.contains(comparison.valuesColumn) { comparison.valuesColumn = "" }
+            if !numeric.contains(comparison.probabilitiesColumn) { comparison.probabilitiesColumn = "" }
+        }
+    }
+
+    static let staleBrushMessage = "Сохранённое выделение изменилось. Выберите строки для графика."
+
+    struct ECDFBrush: Codable, Equatable {
+        var mode: String
+        var revision: UUID?
+        var rows: IndexSet
+
+        func matches(sheet: Worksheet, rows current: IndexSet) -> Bool {
+            ["INCLUDE", "EXCLUDE"].contains(mode) && revision == sheet.dataRevision &&
+                !rows.isEmpty && rows.first.map { $0 >= 1 } == true &&
+                rows.last.map { $0 <= sheet.rowCount } == true && rows == current
+        }
+    }
+
+    private struct ProbabilityPlotInputs: Codable, Equatable {
+        var inputs = Set<String>()
+        var groups = Set<String>()
+        var frequency: String?
+        var frequencies: [String: String] = [:]
+        var distribution = GroupedProbabilityPlot.Distribution.normal
+        var scale = NormalityTest.Scale.percent
+        var position: ReliabilityDistributionID.Position?
+        var overlay = false
+        var intervals = true
+        var adjustsThreshold = true
+        var historical: [String: String] = [:]
+        var brush: ECDFBrush?
+        var rowNumbers: String?
+        var rowCondition: String?
+        var excludeRows: Bool?
+
+        mutating func sanitize(for sheet: Worksheet) {
+            let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            inputs.formIntersection(numeric)
+            groups.formIntersection(sheet.columns.map(\.id))
+            if let frequency, !numeric.contains(frequency) { self.frequency = nil }
+            frequencies = frequencies.filter { inputs.contains($0.key) && numeric.contains($0.value) }
+        }
+    }
+
+    struct PairedPlotInputs: Codable, Equatable {
+        var x: String?
+        var y: String?
+        var frequency: String?
+        var groups = Set<String>()
+        var regression = false
+        var style = MarginalPlot.Style.histogram
+        var margins = MarginalPlot.Margins.both
+        var brush: ECDFBrush?
+        var title: String?
+        var subtitle1: String?
+        var subtitle2: String?
+        var footnote1: String?
+        var footnote2: String?
+        var xMinimum: String?
+        var xMaximum: String?
+        var yMinimum: String?
+        var yMaximum: String?
+        var xTicks: String?
+        var yTicks: String?
+        var xReferences: String?
+        var yReferences: String?
+        var xMajorTickCount: String?
+        var yMajorTickCount: String?
+        var xMinorTickCount: String?
+        var yMinorTickCount: String?
+        var xGrid: Bool?
+        var yGrid: Bool?
+        var xMinorGrid: Bool?
+        var yMinorGrid: Bool?
+        var xLowDisplay: [Bool]?
+        var yLowDisplay: [Bool]?
+        var xHighDisplay: [Bool]?
+        var yHighDisplay: [Bool]?
+        var xLabel: String?
+        var yLabel: String?
+        var rowNumbers: String?
+        var rowCondition: String?
+        var excludeRowNumbers: Bool?
+        var histogramLabels: Bool?
+        var symbolType: String?
+        var symbolColor: String?
+        var symbolSize: String?
+
+        mutating func sanitize(for sheet: Worksheet) {
+            if xLowDisplay?.count != 4 { xLowDisplay = nil }
+            if yLowDisplay?.count != 4 { yLowDisplay = nil }
+            if xHighDisplay?.count != 4 { xHighDisplay = nil }
+            if yHighDisplay?.count != 4 { yHighDisplay = nil }
+            let axes = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
+            let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            if let x, !axes.contains(x) { self.x = nil }
+            if let y, !axes.contains(y) { self.y = nil }
+            if let frequency, !numeric.contains(frequency) { self.frequency = nil }
+            groups.formIntersection(sheet.columns.map(\.id))
+            if margins == .none { margins = .both }
+        }
+    }
+
+    private struct BubblePlotInputs: Codable, Equatable {
+        var x: String?
+        var y: String?
+        var size: String?
+        var groups = Set<String>()
+        var panels = Set<String>()
+        var maximum = "20"
+        var usesSymbolSizes = false
+        var legend = true
+        var rowLabels = false
+        var logX = false
+        var logY = false
+        var brush: ECDFBrush?
+        var title: String?
+        var subtitle: String?
+        var footnote: String?
+        var xLabel: String?
+        var yLabel: String?
+
+        mutating func sanitize(for sheet: Worksheet) {
+            let axes = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
+            if let x, !axes.contains(x) { self.x = nil }
+            if let y, !axes.contains(y) { self.y = nil }
+            if let size, !axes.contains(size) { self.size = nil }
+            let all = Set(sheet.columns.map(\.id))
+            groups.formIntersection(all)
+            panels.formIntersection(all)
+        }
+    }
+
+    private struct ECDFInputs: Codable, Equatable {
+        var inputs = Set<String>()
+        var groups = Set<String>()
+        var panels: Set<String>?
+        var panelVariables: Bool?
+        var panelVariablesFirst: Bool?
+        var splitPanels: Bool?
+        var hideSeparateSubtitle: Bool?
+        var panelRows: String?
+        var panelColumns: String?
+        var panelMargin: String?
+        var frequency: String?
+        var percent = true
+        var overlay = false
+        var fit = "NORMAL"
+        var historicalMean: String?
+        var historicalStDev: String?
+        var historicalParameters: [String: String]?
+        var title: String?
+        var subtitle1: String?
+        var subtitle2: String?
+        var footnote1: String?
+        var footnote2: String?
+        var extraSubtitles: [String]?
+        var extraFootnotes: [String]?
+        var xLabel: String?
+        var yLabel: String?
+        var xLabelColumn: String?
+        var yLabelColumn: String?
+        var xReferences: String?
+        var yReferences: String?
+        var majorGrid: Bool?
+        var noFrame: Bool?
+        var sameX: Bool?
+        var sameY: Bool?
+        var xMinimum: String?
+        var xMaximum: String?
+        var yMinimum: String?
+        var yMaximum: String?
+        var xTicks: String?
+        var yTicks: String?
+        var xMajorTickCount: String?
+        var yMajorTickCount: String?
+        var xMinorTickCount: String?
+        var yMinorTickCount: String?
+        var xMinorGrid: Bool?
+        var yMinorGrid: Bool?
+        var xLowDisplay: [Bool]?
+        var xHighDisplay: [Bool]?
+        var yLowDisplay: [Bool]?
+        var yHighDisplay: [Bool]?
+        var percentiles = ""
+        var referenceValues = ""
+        var brush: ECDFBrush?
+        var rowNumbers: String?
+        var rowCondition: String?
+        var excludeRows: Bool?
+
+        mutating func sanitize(for sheet: Worksheet) {
+            if xLowDisplay?.count != 4 { xLowDisplay = nil }
+            if xHighDisplay?.count != 4 { xHighDisplay = nil }
+            if yLowDisplay?.count != 4 { yLowDisplay = nil }
+            if yHighDisplay?.count != 4 { yHighDisplay = nil }
+            let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            let all = Set(sheet.columns.map(\.id))
+            inputs.formIntersection(numeric)
+            groups.formIntersection(all)
+            if let panels { self.panels = panels.intersection(all) }
+            if let frequency, !numeric.contains(frequency) { self.frequency = nil }
+            let supported = Set(CapabilityDistribution.allCases.filter { $0 != .foldedNormal }.map(\.rawValue))
+            if !fit.isEmpty && fit != "NORMAL" && !supported.contains(fit) { fit = "NORMAL" }
+        }
+    }
+
+    private struct StemInputs: Codable, Equatable {
+        var responses = Set<String>()
+        var by: String?
+        var trim = false
+        var increment = ""
+
+        mutating func sanitize(for sheet: Worksheet) {
+            let allowed = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
+            responses.formIntersection(allowed)
+            if let by, !allowed.contains(by) { self.by = nil }
+        }
+    }
+
+    private enum TimeChartSplit: String, CaseIterable {
+        case none = "Без разбиения"
+        case stages = "По стадиям"
+        case size = "По числу наблюдений"
+    }
+
     private struct OneZInputs {
         var summarized = false
         var columns = Set<String>()
@@ -473,8 +838,8 @@ struct AnalysisInspector: View {
         var individualPlot = false
     }
 
-    private struct IntervalPlotInputs {
-        enum Layout: String, CaseIterable {
+    private struct IntervalPlotInputs: Codable, Equatable {
+        enum Layout: String, CaseIterable, Codable {
             case separate = "Отдельные графики"
             case panels = "Панели по переменным"
             case overlay = "Наложение"
@@ -505,6 +870,42 @@ struct AnalysisInspector: View {
         var connectMeans = false
     }
 
+    private struct DotPlotInputs: Codable, Equatable {
+        var category = IntervalPlotInputs(layout: .overlay)
+        var groupOrder: [String]?
+        var variablesLast: Bool?
+        var intervalInput = DotIntervalInput.count
+        var intervals = ""
+        var boundaries = ""
+        var centers = ""
+        var stack = false
+        var brush: ECDFBrush?
+        var title: String?
+        var xLabel: String?
+        var yLabel: String?
+        var subtitle: String?
+        var footnote: String?
+        var extraSubtitles: [String]?
+        var extraFootnotes: [String]?
+
+        mutating func sanitize(for sheet: Worksheet) {
+            let measurements = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
+            let columns = Set(sheet.columns.map(\.id))
+            let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            category.responses.formIntersection(measurements)
+            category.groups.formIntersection(columns)
+            if groupOrder != nil {
+                groupOrder = AnalysisInspector.orderedDotPlotGroups(selected: category.groups, saved: groupOrder,
+                                                                     columns: sheet.columns.map(\.id))
+            }
+            category.by.formIntersection(columns)
+            if let frequency = category.frequency, !numeric.contains(frequency) { category.frequency = nil }
+            category.frequenciesByResponse = category.frequenciesByResponse.filter {
+                category.responses.contains($0.key) && numeric.contains($0.value)
+            }
+        }
+    }
+
     private struct EqualVarianceInputs {
         var unstacked = false
         var response: String?
@@ -525,6 +926,8 @@ struct AnalysisInspector: View {
         var secondFrequency: String?
     }
 
+    let workspace: Workspace
+    let projectID: UUID
     let sheet: Worksheet
     let brushedRows: IndexSet
     private var hasBrushedRows: Bool { !brushedRows.isEmpty }
@@ -557,73 +960,73 @@ struct AnalysisInspector: View {
     @State private var transposeInputs = Set<String>()
     @State private var transposeNames: String?
     @State private var transposeAppend = false
-    @State private var ecdfInputs = Set<String>()
-    @State private var probabilityPlotInputs = Set<String>()
-    @State private var probabilityPlotGroups = Set<String>()
-    @State private var probabilityPlotFrequency: String?
-    @State private var probabilityPlotFrequencies: [String: String] = [:]
-    @State private var probabilityPlotDistribution = GroupedProbabilityPlot.Distribution.normal
-    @State private var probabilityPlotScale = NormalityTest.Scale.percent
-    @AppStorage("probabilityPlotPosition") private var probabilityPlotPosition = ReliabilityDistributionID.Position.medianRank
-    @State private var probabilityPlotOverlay = false
-    @State private var probabilityPlotIntervals = true
-    @State private var probabilityPlotAdjustsThreshold = true
-    @State private var probabilityPlotHistorical: [String: String] = [:]
-    @State private var distributionPlot = DistributionPlotSettings()
-    @State private var comparisonDistribution = DistributionPlotSettings(first: "2")
-    @State private var comparesDistributions = false
-    @State private var separatesDistributions = false
-    @State private var marginalX: String?
-    @State private var marginalY: String?
-    private struct BinnedPair: Identifiable {
-        let id = UUID()
+    @State private var ecdf = ECDFInputs()
+    @State private var probabilityPlot = ProbabilityPlotInputs()
+    @AppStorage("probabilityPlotPosition") private var probabilityPlotDefaultPosition = ReliabilityDistributionID.Position.medianRank
+    private var rememberedProbabilityPlot: Binding<ProbabilityPlotInputs> {
+        Binding(get: {
+            var form = probabilityPlot
+            if form.position == nil { form.position = probabilityPlotDefaultPosition }
+            return form
+        }, set: { probabilityPlot = $0 })
+    }
+    private var probabilityPosition: Binding<ReliabilityDistributionID.Position> {
+        Binding(get: { probabilityPlot.position ?? probabilityPlotDefaultPosition }, set: {
+            probabilityPlot.position = $0
+            probabilityPlotDefaultPosition = $0
+        })
+    }
+    @State private var distributionPlot = DistributionInputs()
+    @State private var marginalPlotSettings = PairedPlotInputs()
+    @State private var scatterPlotSettings = PairedPlotInputs()
+    private var pairedPlotBinding: Binding<PairedPlotInputs> {
+        Binding(get: { method == .scatterPlot ? scatterPlotSettings : marginalPlotSettings }, set: {
+            if method == .scatterPlot { scatterPlotSettings = $0 } else { marginalPlotSettings = $0 }
+        })
+    }
+    private var pairedPlot: PairedPlotInputs { pairedPlotBinding.wrappedValue }
+    private struct BinnedPair: Identifiable, Codable, Equatable {
+        var id = UUID()
         var x: String?
         var y: String?
     }
-    @State private var binnedPairs = [BinnedPair()]
-    @State private var binnedAllPairs = false
-    @State private var binnedX = Set<String>()
-    @State private var binnedY = Set<String>()
-    @State private var binnedGroups = Set<String>()
-    @State private var binnedIndependent = false
-    @State private var binnedMean: String?
-    @State private var binnedGradient = BinnedScatterPlot.Gradient.diverging
-    @State private var binnedCenter = ""
-    @State private var binnedLogX = false
-    @State private var binnedLogY = false
-    @State private var binnedSameX = false
-    @State private var binnedSameY = false
-    @State private var binnedSameGradient = false
-    @State private var bubbleX: String?
-    @State private var bubbleY: String?
-    @State private var bubbleSize: String?
-    @State private var bubbleGroups = Set<String>()
-    @State private var bubblePanels = Set<String>()
-    @State private var bubbleMaximum = "20"
-    @State private var bubbleUsesSymbolSizes = false
-    @State private var bubbleLegend = true
-    @State private var bubbleRowLabels = false
-    @State private var bubbleLogX = false
-    @State private var bubbleLogY = false
-    @State private var marginalFrequency: String?
+    private struct BinnedInputs: Codable, Equatable {
+        var pairs = [BinnedPair()]
+        var allPairs = false
+        var x = Set<String>()
+        var y = Set<String>()
+        var groups = Set<String>()
+        var independent = false
+        var mean: String?
+        var gradient = BinnedScatterPlot.Gradient.diverging.rawValue
+        var center = ""
+        var logX = false
+        var logY = false
+        var sameX = false
+        var sameY = false
+        var sameGradient = false
+
+        mutating func sanitize(for sheet: Worksheet) {
+            let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            if pairs.isEmpty { pairs = [BinnedPair()] }
+            var ids = Set<UUID>()
+            for index in pairs.indices {
+                while !ids.insert(pairs[index].id).inserted { pairs[index].id = UUID() }
+                if let x = pairs[index].x, !numeric.contains(x) { pairs[index].x = nil }
+                if let y = pairs[index].y, !numeric.contains(y) { pairs[index].y = nil }
+            }
+            x.formIntersection(numeric)
+            y.formIntersection(numeric)
+            groups.formIntersection(sheet.columns.map(\.id))
+            if let mean, !numeric.contains(mean) { self.mean = nil }
+            if BinnedScatterPlot.Gradient(rawValue: gradient) == nil { gradient = BinnedScatterPlot.Gradient.diverging.rawValue }
+        }
+    }
+    @State private var binned = BinnedInputs()
+    @State private var bubble = BubblePlotInputs()
     @State private var graphBrushFilter = ""
-    @State private var scatterGroups = Set<String>()
-    @State private var scatterRegression = false
-    @State private var marginalStyle = MarginalPlot.Style.histogram
-    @State private var marginalAxes = MarginalPlot.Margins.both
     @State private var pieChartForm = PieChartForm()
-    @State private var dotIntervalInput = DotIntervalInput.count
-    @State private var dotIntervals = ""
-    @State private var dotBoundaries = ""
-    @State private var dotCenters = ""
-    @State private var dotStack = false
-    @State private var ecdfGroups = Set<String>()
-    @State private var ecdfFrequency: String?
-    @State private var ecdfPercent = true
-    @State private var ecdfOverlay = false
-    @State private var ecdfFit = "NORMAL"
-    @State private var ecdfPercentiles = ""
-    @State private var ecdfReferenceValues = ""
+    @State private var dotPlot = DotPlotInputs()
     @State private var matrixRows = Set<String>()
     @State private var matrixColumns = Set<String>()
     @State private var separateMatrixAxes = false
@@ -638,42 +1041,8 @@ struct AnalysisInspector: View {
     @State private var areaLegend = true
     @State private var areaLower = ""
     @State private var areaUpper = ""
-    @State private var scatter3DX: String?
-    @State private var scatter3DY: String?
-    @State private var scatter3DResponses = Set<String>()
-    @State private var scatter3DGroups = Set<String>()
-    @State private var scatter3DSymbols = true
-    @State private var scatter3DProjections = false
-    @State private var scatter3DDirection = 3
-    @State private var scatter3DBase = ""
-    @State private var scatter3DBox = 1
-    @State private var scatter3DLegend = true
-    @State private var scatter3DOmitMissing = false
-    @State private var surface3DWireframe = false
-    @State private var surface3DSymbols = false
-    @State private var surface3DProjections = false
-    @State private var surface3DBrightness = ""
-    @State private var surface3DMeshX = ""
-    @State private var surface3DMeshY = ""
-    @State private var surface3DPower = ""
-    @State private var surface3DPolynomial = false
-    @State private var surface3DBoundary = ""
-    @State private var surface3DStandardize = true
-    @State private var contourX: String?
-    @State private var contourY: String?
-    @State private var contourResponses = Set<String>()
-    @State private var contourLevels = ""
-    @State private var contourLevelCount = ""
-    @State private var contourMeshX = ""
-    @State private var contourMeshY = ""
-    @State private var contourPower = ""
-    @State private var contourPolynomial = false
-    @State private var contourBoundary = ""
-    @State private var contourStandardize = true
-    @State private var contourAreas = true
-    @State private var contourLines = false
-    @State private var contourSymbols = false
-    @State private var contourLegend = true
+    @State private var threeDimensional = ThreeDimensionalInputs()
+    @State private var contour = ContourInputs()
     @State private var parallelAxes: [String] = []
     @State private var parallelLabels: String?
     @State private var parallelGroup: String?
@@ -707,15 +1076,18 @@ struct AnalysisInspector: View {
     @State private var tallyPercents = false
     @State private var tallyCumCounts = false
     @State private var tallyCumPercents = false
-    @State private var stemResponses = Set<String>()
-    @State private var stemBy: String?
-    @State private var stemTrim = false
-    @State private var stemIncrement = ""
+    @State private var stem = StemInputs()
     @State private var normalityPercentiles = ""
     @State private var normalityLabels = false
     @State private var twoVariances = VarianceComparisonInputs()
     @State private var equalVariances = EqualVarianceInputs()
     @State private var intervalPlot = IntervalPlotInputs()
+    private var categoryPlotBinding: Binding<IntervalPlotInputs> {
+        Binding(get: { method == .dotPlot ? dotPlot.category : intervalPlot }, set: {
+            if method == .dotPlot { dotPlot.category = $0 } else { intervalPlot = $0 }
+        })
+    }
+    private var categoryPlot: IntervalPlotInputs { categoryPlotBinding.wrappedValue }
     @State private var oneZ = OneZInputs()
     @State private var onePoissonRate = PoissonRateInputs()
     @State private var twoPoissonRates = TwoPoissonRateInputs()
@@ -913,6 +1285,15 @@ struct AnalysisInspector: View {
     @State private var eventStageID: String?
     @State private var eventStageValues = ""
     @State private var eventStorage: Set<RareEventStorage> = []
+    @State private var eventPercentiles = ""
+    @State private var timeLabelsInside = false
+    @State private var timeShowsTestResults = true
+    @State private var timeShowsLastObservations = false
+    @State private var timeObservationCount = "25"
+    @State private var timeSplit = TimeChartSplit.none
+    @State private var timeSegmentSize = ""
+    @State private var eventLowerBound = ""
+    @State private var eventUpperBound = ""
     @State private var eventWidth = "3"
     @State private var eventProbability = ""
     @State private var timeShape = ""
@@ -1289,34 +1670,153 @@ struct AnalysisInspector: View {
         }
     }
 
+    private func distributionRowFields(rows: Binding<String?>, condition: Binding<String?>, exclude: Binding<Bool?>) -> some View {
+        DisclosureGroup("Отбор строк") {
+            Picker("Отбор строк", selection: Binding(get: { exclude.wrappedValue ?? false },
+                                                       set: { exclude.wrappedValue = $0 })) {
+                Text("Включить указанные строки").tag(false)
+                Text("Исключить указанные строки").tag(true)
+            }
+            field("Номера строк", text: Binding(get: { rows.wrappedValue ?? "" },
+                                                set: { rows.wrappedValue = $0.isEmpty ? nil : $0 }),
+                  hint: "Например, 1 3:9/2")
+            field("Условие", text: Binding(get: { condition.wrappedValue ?? "" },
+                                           set: { condition.wrappedValue = $0.isEmpty ? nil : $0 }),
+                  hint: "Например, C1 > 10")
+        }
+    }
+
     private var ecdfFields: some View {
         Group {
-            selectVariables("Переменные", in: $ecdfInputs, candidates: numeric)
+            selectVariables("Переменные", in: $ecdf.inputs, candidates: sheet.columns.filter { $0.kind != .text })
             if !sheet.columns.isEmpty {
                 DisclosureGroup("Группировка") {
-                    selectVariables("До трёх столбцов", in: $ecdfGroups, candidates: sheet.columns)
+                    selectVariables("До трёх столбцов", in: $ecdf.groups, candidates: sheet.columns)
                 }
             }
-            columnPicker("Частоты", selection: $ecdfFrequency, columns: numeric, emptyLabel: "Каждая строка — одно наблюдение")
-            Picker("Шкала Y", selection: $ecdfPercent) {
+            columnPicker("Частоты", selection: $ecdf.frequency, columns: numeric, emptyLabel: "Каждая строка — одно наблюдение")
+            Picker("Шкала Y", selection: $ecdf.percent) {
                 Text("Проценты").tag(true)
                 Text("Вероятность").tag(false)
             }
-            Picker("Распределение", selection: $ecdfFit) {
+            Picker("Распределение", selection: $ecdf.fit) {
                 Text("Без подгонки").tag("")
                 Text("Нормальное").tag("NORMAL")
                 ForEach(CapabilityDistribution.allCases.filter { $0 != .foldedNormal }, id: \.self) { family in
                     Text(family.title).tag(family.rawValue)
                 }
             }
-            if !ecdfFit.isEmpty {
-                DisclosureGroup("Процентильные линии") {
-                    field("Процентили, %", text: $ecdfPercentiles, hint: "50 90")
-                    field("Значения X", text: $ecdfReferenceValues, hint: "1000")
+            if ecdf.fit == "NORMAL" {
+                DisclosureGroup("Исторические параметры") {
+                    field("Среднее", text: Binding(get: { ecdf.historicalMean ?? "" },
+                        set: { ecdf.historicalMean = $0 }), hint: "Оставьте пустым для оценки по данным")
+                    field("Стандартное отклонение", text: Binding(get: { ecdf.historicalStDev ?? "" },
+                        set: { ecdf.historicalStDev = $0 }), hint: "Положительное значение; можно указать отдельно")
                 }
             }
-            if ecdfInputs.count > 1 { Toggle("Совместить переменные", isOn: $ecdfOverlay) }
-            graphBrushPicker
+            if let family = CapabilityDistribution(rawValue: ecdf.fit), family != .foldedNormal {
+                DisclosureGroup("Исторические параметры") {
+                    ForEach(family.parameters, id: \.rawValue) { parameter in
+                        let key = family.rawValue + " " + parameter.rawValue
+                        field(parameter.rawValue, text: Binding(get: { ecdf.historicalParameters?[key] ?? "" }, set: { value in
+                            var saved = ecdf.historicalParameters ?? [:]
+                            saved[key] = value
+                            ecdf.historicalParameters = saved
+                        }), hint: "Пустое значение — оценка по данным")
+                    }
+                }
+            }
+            if !ecdf.fit.isEmpty {
+                DisclosureGroup("Процентильные линии") {
+                    field("Процентили, %", text: $ecdf.percentiles, hint: "50 90")
+                    field("Значения X", text: $ecdf.referenceValues, hint: "1000")
+                }
+            }
+            if ecdf.inputs.count > 1 { Toggle("Совместить переменные", isOn: $ecdf.overlay) }
+            DisclosureGroup("Панели") {
+                Toggle("Разместить графики в панелях", isOn: Binding(get: { ecdf.panelVariables ?? false }, set: { ecdf.panelVariables = $0 }))
+                selectVariables("Панели по столбцам", in: Binding(get: { ecdf.panels ?? [] }, set: { ecdf.panels = $0 }), candidates: sheet.columns)
+                if !(ecdf.panels ?? []).isEmpty {
+                    Toggle("Отдельный график для каждой группы", isOn: Binding(get: { ecdf.splitPanels ?? false }, set: { ecdf.splitPanels = $0 }))
+                    if ecdf.splitPanels == true {
+                        Toggle("Скрыть автоматический подзаголовок группы", isOn: Binding(get: { ecdf.hideSeparateSubtitle ?? false }, set: { ecdf.hideSeparateSubtitle = $0 }))
+                    }
+                }
+                if ecdf.inputs.count > 1 && !ecdf.overlay && ecdf.splitPanels != true && !(ecdf.panels ?? []).isEmpty {
+                    Picker("Порядок панелей", selection: $ecdf.panelVariablesFirst) {
+                        Text("Автоматически").tag(nil as Bool?)
+                        Text("Сначала измерение").tag(true as Bool?)
+                        Text("Сначала категория").tag(false as Bool?)
+                    }
+                }
+                if ecdf.splitPanels != true || (ecdf.panels ?? []).isEmpty || ecdf.panelVariables == true {
+                    field("Строки панелей", text: Binding(get: { ecdf.panelRows ?? "" }, set: { ecdf.panelRows = $0 }), hint: "Автоматически")
+                    field("Столбцы панелей", text: Binding(get: { ecdf.panelColumns ?? "" }, set: { ecdf.panelColumns = $0 }), hint: "Автоматически")
+                    field("Промежуток между панелями", text: Binding(get: { ecdf.panelMargin ?? "" }, set: { ecdf.panelMargin = $0 }), hint: "От 0 до 0,25")
+                }
+            }
+            DisclosureGroup("Подписи") {
+                field("Заголовок графика", text: Binding(get: { ecdf.title ?? "" }, set: { ecdf.title = $0 }), hint: "По умолчанию")
+                dotPlotAnnotations("Подзаголовок", add: "Добавить подзаголовок",
+                                   first: Binding(get: { ecdf.subtitle1 ?? "" }, set: { ecdf.subtitle1 = $0 }),
+                                   extra: Self.ecdfAdditionalAnnotations(second: $ecdf.subtitle2, remaining: $ecdf.extraSubtitles))
+                dotPlotAnnotations("Сноска", add: "Добавить сноску",
+                                   first: Binding(get: { ecdf.footnote1 ?? "" }, set: { ecdf.footnote1 = $0 }),
+                                   extra: Self.ecdfAdditionalAnnotations(second: $ecdf.footnote2, remaining: $ecdf.extraFootnotes))
+                ecdfAxisLabelField("X", text: $ecdf.xLabel, column: $ecdf.xLabelColumn)
+                ecdfAxisLabelField("Y", text: $ecdf.yLabel, column: $ecdf.yLabelColumn)
+                field("Опорные линии X", text: Binding(get: { ecdf.xReferences ?? "" }, set: { ecdf.xReferences = $0 }), hint: "Значения или столбец C3")
+                field("Опорные линии Y", text: Binding(get: { ecdf.yReferences ?? "" }, set: { ecdf.yReferences = $0 }), hint: ecdf.percent ? "Проценты или столбец C3" : "Вероятности или столбец C3")
+            }
+            Toggle("Основная сетка", isOn: Binding(get: { ecdf.majorGrid ?? true }, set: { ecdf.majorGrid = $0 }))
+            DisclosureGroup("Шкалы и деления") {
+                Toggle("Одинаковая шкала X для всех графиков", isOn: Binding(get: { ecdf.sameX ?? false }, set: { ecdf.sameX = $0 }))
+                Toggle("Одинаковая шкала Y для всех графиков", isOn: Binding(get: { ecdf.sameY ?? false }, set: { ecdf.sameY = $0 }))
+                Toggle("Скрыть оси, сетку и опорные линии", isOn: Binding(get: { ecdf.noFrame ?? false }, set: { ecdf.noFrame = $0 }))
+                field("Ось X: минимум", text: Binding(get: { ecdf.xMinimum ?? "" }, set: { ecdf.xMinimum = $0 }), hint: "Автоматически")
+                field("Ось X: максимум", text: Binding(get: { ecdf.xMaximum ?? "" }, set: { ecdf.xMaximum = $0 }), hint: "Автоматически")
+                field("Ось Y: минимум", text: Binding(get: { ecdf.yMinimum ?? "" }, set: { ecdf.yMinimum = $0 }), hint: "Автоматически")
+                field("Ось Y: максимум", text: Binding(get: { ecdf.yMaximum ?? "" }, set: { ecdf.yMaximum = $0 }), hint: "Автоматически")
+                field("Ось X: деления", text: Binding(get: { ecdf.xTicks ?? "" }, set: { ecdf.xTicks = $0 }), hint: "Значения, диапазон или столбец C3")
+                field("Ось Y: деления", text: Binding(get: { ecdf.yTicks ?? "" }, set: { ecdf.yTicks = $0 }), hint: "Значения, диапазон или столбец C3")
+                field("Ось X: число делений", text: Binding(get: { ecdf.xMajorTickCount ?? "" }, set: { ecdf.xMajorTickCount = $0 }), hint: "Автоматически")
+                field("Ось Y: число делений", text: Binding(get: { ecdf.yMajorTickCount ?? "" }, set: { ecdf.yMajorTickCount = $0 }), hint: "Автоматически")
+                field("Ось X: дополнительных делений", text: Binding(get: { ecdf.xMinorTickCount ?? "" }, set: { ecdf.xMinorTickCount = $0 }), hint: "По умолчанию")
+                field("Ось Y: дополнительных делений", text: Binding(get: { ecdf.yMinorTickCount ?? "" }, set: { ecdf.yMinorTickCount = $0 }), hint: "По умолчанию")
+                Toggle("Дополнительная сетка X", isOn: Binding(get: { ecdf.xMinorGrid ?? false }, set: { ecdf.xMinorGrid = $0 }))
+                Toggle("Дополнительная сетка Y", isOn: Binding(get: { ecdf.yMinorGrid ?? false }, set: { ecdf.yMinorGrid = $0 }))
+                DisclosureGroup("Нижняя и левая стороны") {
+                    ForEach(0..<4) { index in
+                        let name = ["Линия оси", "Основные отметки", "Подписи отметок", "Дополнительные отметки"][index]
+                        Toggle(name + " X", isOn: lowDisplayBinding($ecdf.xLowDisplay, index: index))
+                        Toggle(name + " Y", isOn: lowDisplayBinding($ecdf.yLowDisplay, index: index))
+                    }
+                }
+                DisclosureGroup("Верхняя и правая стороны") {
+                    ForEach(0..<4) { index in
+                        let name = ["Линия оси", "Основные отметки", "Подписи отметок", "Дополнительные отметки"][index]
+                        Toggle(name + " X", isOn: lowDisplayBinding($ecdf.xHighDisplay, index: index, defaults: [true, false, false, false]))
+                        Toggle(name + " Y", isOn: lowDisplayBinding($ecdf.yHighDisplay, index: index, defaults: [true, false, false, false]))
+                    }
+                }
+            }
+            distributionRowFields(rows: $ecdf.rowNumbers, condition: $ecdf.rowCondition, exclude: $ecdf.excludeRows)
+            rememberedBrushPicker($ecdf.brush)
+        }
+    }
+
+    private func ecdfAxisLabelField(_ axis: String, text: Binding<String?>, column: Binding<String?>) -> some View {
+        let columns = sheet.columns.filter { $0.kind == .text }
+        return VStack(alignment: .leading, spacing: 5) {
+            field("Подпись оси \(axis)", text: Binding(get: { text.wrappedValue ?? "" }, set: { text.wrappedValue = $0 }), hint: "По умолчанию")
+                .disabled(column.wrappedValue != nil)
+            Picker("Источник подписи оси \(axis)", selection: column) {
+                Text("Ввести текст").tag(String?.none)
+                if let id = column.wrappedValue, !columns.contains(where: { $0.id == id }) {
+                    Text("Недоступен: \(id)").tag(Optional(id))
+                }
+                ForEach(columns) { item in Text("\(item.id)  \(item.name)").tag(Optional(item.id)) }
+            }
         }
     }
 
@@ -1338,48 +1838,394 @@ struct AnalysisInspector: View {
 
     private var distributionPlotFields: some View {
         Group {
-            DistributionPlotFields(settings: $distributionPlot, columns: numeric)
-            Toggle("Добавить второе распределение", isOn: $comparesDistributions)
-            if comparesDistributions {
+            DistributionPlotFields(settings: $distributionPlot.primary, columns: numeric)
+            Toggle("Добавить второе распределение", isOn: $distributionPlot.compares)
+            if distributionPlot.compares {
                 Divider()
-                DistributionPlotFields(settings: $comparisonDistribution, columns: numeric)
-                Toggle("Показать на отдельных графиках", isOn: $separatesDistributions)
+                DistributionPlotFields(settings: $distributionPlot.comparison, columns: numeric)
+                Toggle("Показать на отдельных графиках", isOn: $distributionPlot.separates)
             }
         }
     }
 
     private var marginalPlotFields: some View {
         Group {
-            columnPicker("Ось Y", selection: $marginalY, columns: inputColumns, emptyLabel: "Выберите столбец")
-            columnPicker("Ось X", selection: $marginalX, columns: inputColumns, emptyLabel: "Выберите столбец")
+            columnPicker("Ось Y", selection: pairedPlotBinding.y, columns: inputColumns, emptyLabel: "Выберите столбец")
+            columnPicker("Ось X", selection: pairedPlotBinding.x, columns: inputColumns, emptyLabel: "Выберите столбец")
             if method == .marginalPlot {
-                Picker("Вид распределений", selection: $marginalStyle) {
+                Picker("Вид распределений", selection: pairedPlotBinding.style) {
                     ForEach(MarginalPlot.Style.allCases, id: \.self) { style in Text(style.title).tag(style) }
                 }
-                Picker("Распределения по", selection: $marginalAxes) {
+                Picker("Распределения по", selection: pairedPlotBinding.margins) {
                     ForEach([MarginalPlot.Margins.both, .x, .y], id: \.self) { axes in Text(axes.title).tag(axes) }
+                }
+                DisclosureGroup("Символы точек") {
+                    Picker("Форма символа", selection: Binding(get: { pairedPlot.symbolType ?? "" }, set: { pairedPlotBinding.symbolType.wrappedValue = $0 })) {
+                        Text("По умолчанию").tag("")
+                        ForEach(Array(["Круг", "Плюс", "Крест", "Звёздочка", "Точка", "Закрашенный круг", "Круг с точкой", "Круг с плюсом", "Круг с крестом", "Два круга", "Квадрат", "Закрашенный квадрат", "Квадрат с точкой", "Квадрат с крестом", "Ромб", "Закрашенный ромб", "Ромб с точкой", "Ромб с плюсом", "Треугольник вверх", "Закрашенный треугольник вверх", "Треугольник вверх с точкой", "Треугольник вправо", "Закрашенный треугольник вправо", "Треугольник вправо с точкой", "Треугольник влево", "Закрашенный треугольник влево", "Треугольник влево с точкой", "Треугольник вниз", "Закрашенный треугольник вниз", "Треугольник вниз с точкой"].enumerated()), id: \.offset) { index, name in
+                            Text(name).tag(String(index + 1))
+                        }
+                    }
+                    Picker("Цвет символа", selection: Binding(get: { pairedPlot.symbolColor ?? "" }, set: { pairedPlotBinding.symbolColor.wrappedValue = $0 })) {
+                        Text("По умолчанию").tag("")
+                        ForEach(Array(16...87) + Array(112...129), id: \.self) { code in
+                            Label("Цвет \(code)", systemImage: "circle.fill").foregroundStyle(GraphSessionColor.color(code) ?? .primary).tag(String(code))
+                        }
+                    }
+                    field("Размер символа", text: Binding(get: { pairedPlot.symbolSize ?? "" }, set: { pairedPlotBinding.symbolSize.wrappedValue = $0 }), hint: "По умолчанию")
+                }
+            }
+            DisclosureGroup("Отбор строк") {
+                Picker("Отбор строк", selection: Binding(get: { pairedPlot.excludeRowNumbers ?? false },
+                                                            set: { pairedPlotBinding.excludeRowNumbers.wrappedValue = $0 })) {
+                    Text("Включить указанные строки").tag(false)
+                    Text("Исключить указанные строки").tag(true)
+                }
+                field("Номера строк", text: Binding(get: { pairedPlot.rowNumbers ?? "" },
+                                                    set: { pairedPlotBinding.rowNumbers.wrappedValue = $0.isEmpty ? nil : $0 }),
+                      hint: "Например, 1 3:5")
+                field("Условие", text: Binding(get: { pairedPlot.rowCondition ?? "" },
+                                                set: { pairedPlotBinding.rowCondition.wrappedValue = $0.isEmpty ? nil : $0 }),
+                      hint: "Например, C1 > 10")
+            }
+            DisclosureGroup("Подписи") {
+                if method == .marginalPlot && pairedPlot.style == .histogram {
+                    Toggle("Подписывать частоты столбцов", isOn: Binding(get: { pairedPlot.histogramLabels ?? false },
+                                                                         set: { pairedPlotBinding.histogramLabels.wrappedValue = $0 }))
+                }
+                field("Заголовок графика", text: Binding(get: { pairedPlot.title ?? "" }, set: { pairedPlotBinding.title.wrappedValue = $0 }), hint: "По умолчанию")
+                field("Подзаголовок 1", text: Binding(get: { pairedPlot.subtitle1 ?? "" }, set: { pairedPlotBinding.subtitle1.wrappedValue = $0 }), hint: "Необязательно")
+                field("Подзаголовок 2", text: Binding(get: { pairedPlot.subtitle2 ?? "" }, set: { pairedPlotBinding.subtitle2.wrappedValue = $0 }), hint: "Необязательно")
+                field("Сноска 1", text: Binding(get: { pairedPlot.footnote1 ?? "" }, set: { pairedPlotBinding.footnote1.wrappedValue = $0 }), hint: "Необязательно")
+                field("Сноска 2", text: Binding(get: { pairedPlot.footnote2 ?? "" }, set: { pairedPlotBinding.footnote2.wrappedValue = $0 }), hint: "Необязательно")
+                field("Подпись оси X", text: Binding(get: { pairedPlot.xLabel ?? "" }, set: { pairedPlotBinding.xLabel.wrappedValue = $0 }), hint: "Имя столбца")
+                field("Подпись оси Y", text: Binding(get: { pairedPlot.yLabel ?? "" }, set: { pairedPlotBinding.yLabel.wrappedValue = $0 }), hint: "Имя столбца")
+            }
+            DisclosureGroup("Шкала") {
+                field("Ось X: минимум", text: Binding(get: { pairedPlot.xMinimum ?? "" }, set: { pairedPlotBinding.xMinimum.wrappedValue = $0 }), hint: "Автоматически")
+                field("Ось X: максимум", text: Binding(get: { pairedPlot.xMaximum ?? "" }, set: { pairedPlotBinding.xMaximum.wrappedValue = $0 }), hint: "Автоматически")
+                field("Ось Y: минимум", text: Binding(get: { pairedPlot.yMinimum ?? "" }, set: { pairedPlotBinding.yMinimum.wrappedValue = $0 }), hint: "Автоматически")
+                field("Ось Y: максимум", text: Binding(get: { pairedPlot.yMaximum ?? "" }, set: { pairedPlotBinding.yMaximum.wrappedValue = $0 }), hint: "Автоматически")
+                field("Основные деления X", text: Binding(get: { pairedPlot.xTicks ?? "" }, set: { pairedPlotBinding.xTicks.wrappedValue = $0 }), hint: "Например, 0 5 10 или 0:10/5")
+                field("Основные деления Y", text: Binding(get: { pairedPlot.yTicks ?? "" }, set: { pairedPlotBinding.yTicks.wrappedValue = $0 }), hint: "Например, 0 5 10 или 0:10/5")
+                field("Число основных делений X", text: Binding(get: { pairedPlot.xMajorTickCount ?? "" }, set: { pairedPlotBinding.xMajorTickCount.wrappedValue = $0 }), hint: "Автоматически")
+                field("Число основных делений Y", text: Binding(get: { pairedPlot.yMajorTickCount ?? "" }, set: { pairedPlotBinding.yMajorTickCount.wrappedValue = $0 }), hint: "Автоматически")
+                field("Дополнительных делений X", text: Binding(get: { pairedPlot.xMinorTickCount ?? "" }, set: { pairedPlotBinding.xMinorTickCount.wrappedValue = $0 }), hint: "Автоматически")
+                field("Дополнительных делений Y", text: Binding(get: { pairedPlot.yMinorTickCount ?? "" }, set: { pairedPlotBinding.yMinorTickCount.wrappedValue = $0 }), hint: "Автоматически")
+                field("Опорные линии X", text: Binding(get: { pairedPlot.xReferences ?? "" }, set: { pairedPlotBinding.xReferences.wrappedValue = $0 }), hint: "Значения или столбец C3")
+                field("Опорные линии Y", text: Binding(get: { pairedPlot.yReferences ?? "" }, set: { pairedPlotBinding.yReferences.wrappedValue = $0 }), hint: "Значения или столбец C3")
+                Toggle("Основная сетка X", isOn: Binding(get: { pairedPlot.xGrid ?? true }, set: { pairedPlotBinding.xGrid.wrappedValue = $0 }))
+                Toggle("Основная сетка Y", isOn: Binding(get: { pairedPlot.yGrid ?? true }, set: { pairedPlotBinding.yGrid.wrappedValue = $0 }))
+                Toggle("Дополнительная сетка X", isOn: Binding(get: { pairedPlot.xMinorGrid ?? false }, set: { pairedPlotBinding.xMinorGrid.wrappedValue = $0 }))
+                Toggle("Дополнительная сетка Y", isOn: Binding(get: { pairedPlot.yMinorGrid ?? false }, set: { pairedPlotBinding.yMinorGrid.wrappedValue = $0 }))
+                DisclosureGroup("Отображение нижней и левой шкал") {
+                    ForEach(0..<4) { index in
+                        let name = ["Линия оси", "Основные отметки", "Подписи отметок", "Дополнительные отметки"][index]
+                        Toggle(name + " X", isOn: lowDisplayBinding(pairedPlotBinding.xLowDisplay, index: index))
+                        Toggle(name + " Y", isOn: lowDisplayBinding(pairedPlotBinding.yLowDisplay, index: index))
+                    }
+                }
+                DisclosureGroup("Отображение верхней и правой шкал") {
+                    ForEach(0..<4) { index in
+                        let name = ["Линия оси", "Основные отметки", "Подписи отметок", "Дополнительные отметки"][index]
+                        Toggle(name + " X", isOn: lowDisplayBinding(pairedPlotBinding.xHighDisplay, index: index, defaults: [true, false, false, false]))
+                        Toggle(name + " Y", isOn: lowDisplayBinding(pairedPlotBinding.yHighDisplay, index: index, defaults: [true, false, false, false]))
+                    }
                 }
             }
             if method == .scatterPlot {
-                Toggle("Линия регрессии", isOn: $scatterRegression)
+                Toggle("Линия регрессии", isOn: pairedPlotBinding.regression)
                 DisclosureGroup("Группы") {
-                    selectVariables("Столбцы группировки", in: $scatterGroups,
-                                    candidates: sheet.columns.filter { $0.id != marginalX && $0.id != marginalY })
+                    selectVariables("Столбцы группировки", in: pairedPlotBinding.groups,
+                                    candidates: sheet.columns.filter { $0.id != pairedPlot.x && $0.id != pairedPlot.y })
+                }
+                DisclosureGroup("Символы точек") {
+                    field("Формы символов (коды)", text: Binding(get: { pairedPlot.symbolType ?? "" }, set: { pairedPlotBinding.symbolType.wrappedValue = $0.isEmpty ? nil : $0 }), hint: "Например, 2 3 или C5")
+                    field("Цвета символов (коды)", text: Binding(get: { pairedPlot.symbolColor ?? "" }, set: { pairedPlotBinding.symbolColor.wrappedValue = $0.isEmpty ? nil : $0 }), hint: "Например, 25 74 или C6")
+                    field("Размеры символов", text: Binding(get: { pairedPlot.symbolSize ?? "" }, set: { pairedPlotBinding.symbolSize.wrappedValue = $0.isEmpty ? nil : $0 }), hint: "Например, 1 2 или C7")
+                    Text("Одно значение применяется ко всем точкам; несколько — к строкам или группам по порядку.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            columnPicker("Столбец частот", selection: $marginalFrequency, columns: numeric, emptyLabel: "Без частот")
-            graphBrushPicker
+            columnPicker("Столбец частот", selection: pairedPlotBinding.frequency, columns: numeric, emptyLabel: "Без частот")
+            rememberedBrushPicker(pairedPlotBinding.brush)
         }
     }
 
     @ViewBuilder private var graphBrushPicker: some View {
-        if hasBrushedRows {
+        if hasBrushedRows || !graphBrushFilter.isEmpty {
             Picker("Строки графика", selection: $graphBrushFilter) {
                 Text("Все строки").tag("")
                 Text("Только выделенные").tag("INCLUDE")
                 Text("Кроме выделенных").tag("EXCLUDE")
             }
+            if !hasBrushedRows && !graphBrushFilter.isEmpty {
+                Text("Выделение снято. Выделите строки или выберите все строки.")
+                    .foregroundStyle(.secondary)
+            }
         }
+    }
+
+    @ViewBuilder private func rememberedBrushPicker(_ selection: Binding<ECDFBrush?>) -> some View {
+        if hasBrushedRows || selection.wrappedValue != nil {
+            Picker("Строки графика", selection: Binding(get: { selection.wrappedValue?.mode ?? "" }, set: { mode in
+                if mode.isEmpty {
+                    selection.wrappedValue = nil
+                    clearStaleBrushError()
+                }
+                else {
+                    let current = workspace.brushedRows(for: sheet)
+                    if !current.isEmpty {
+                        selection.wrappedValue = .init(mode: mode, revision: sheet.dataRevision, rows: current)
+                        clearStaleBrushError()
+                    }
+                }
+            })) {
+                Text("Все строки").tag("")
+                Text("Только выделенные").tag("INCLUDE")
+                Text("Кроме выделенных").tag("EXCLUDE")
+            }
+            .onChange(of: brushedRows) { _, rows in
+                error = Self.clearedBrushErrorAfterSelectionChange(error, brush: selection.wrappedValue, sheet: sheet, rows: rows)
+            }
+            if let brush = selection.wrappedValue, !brush.matches(sheet: sheet, rows: brushedRows) {
+                Text(Self.staleBrushMessage)
+                    .foregroundStyle(.secondary)
+                if brush.matches(sheet: sheet, rows: brush.rows) {
+                    Button("Восстановить сохранённое выделение") {
+                        if Self.restoreSavedBrush(brush, projectID: projectID, sheetID: sheet.id, workspace: workspace) {
+                            clearStaleBrushError()
+                        }
+                    }
+                }
+                if hasBrushedRows && ["INCLUDE", "EXCLUDE"].contains(brush.mode) {
+                    Button("Использовать текущее выделение") {
+                        let current = workspace.brushedRows(for: sheet)
+                        if !current.isEmpty {
+                            selection.wrappedValue = .init(mode: brush.mode, revision: sheet.dataRevision, rows: current)
+                            clearStaleBrushError()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func clearStaleBrushError() {
+        if error == Self.staleBrushMessage { error = nil }
+    }
+
+    static func restoreSavedBrush(_ brush: ECDFBrush, projectID: UUID, sheetID: Int, workspace: Workspace) -> Bool {
+        guard workspace.projectID == projectID, let sheet = workspace.activeSheet, sheet.id == sheetID,
+              brush.matches(sheet: sheet, rows: brush.rows) else { return false }
+        workspace.brushRows(brush.rows, of: sheet, add: false)
+        guard workspace.projectID == projectID, let current = workspace.activeSheet, current.id == sheetID else { return false }
+        return brush.matches(sheet: current, rows: workspace.brushedRows(for: current))
+    }
+
+    static func clearedBrushErrorAfterSelectionChange(_ error: String?, brush: ECDFBrush?,
+                                                      sheet: Worksheet, rows: IndexSet) -> String? {
+        guard error == staleBrushMessage, let brush, brush.matches(sheet: sheet, rows: rows) else { return error }
+        return nil
+    }
+
+    static func marginalRowCommands(_ input: String, exclude: Bool, hasBrush: Bool, condition: String? = nil) throws -> [String] {
+        let rows = input.replacingOccurrences(of: ",", with: " ").trimmingCharacters(in: .whitespaces)
+        let formula = (condition ?? "").trimmingCharacters(in: .whitespaces)
+        guard !rows.isEmpty || !formula.isEmpty else { return [] }
+        guard !hasBrush, rows.isEmpty || formula.isEmpty else {
+            throw SigmaError.invalid("Выберите один способ отбора: номера строк, условие или выделение.")
+        }
+        let selection = exclude ? "EXCLUDE" : "INCLUDE"
+        if !formula.isEmpty {
+            guard !formula.unicodeScalars.contains(where: CharacterSet.newlines.contains) else {
+                throw SigmaError.invalid("Условие должно занимать одну строку.")
+            }
+            return [selection, "WHERE \"" + formula.replacingOccurrences(of: "\"", with: "\"\"") + "\""]
+        }
+        guard rows.wholeMatch(of: #/[0-9]+(?::[0-9]+(?:/[0-9]+)?)?(?:[ \t]+[0-9]+(?::[0-9]+(?:/[0-9]+)?)?)*/#) != nil else {
+            throw SigmaError.invalid("Введите номера или диапазоны строк, например 1 3:5.")
+        }
+        return [selection, "ROWS " + rows]
+    }
+
+    static func marginalLabelCommands(title: String?, x: String?, y: String?, subtitles: [String?] = [], footnotes: [String?] = []) throws -> [String] {
+        let values = [("TITLE", title)] + subtitles.map { ("SUBTITLE", $0) } + footnotes.map { ("FOOTNOTE", $0) } + [("AXLABEL 1", x), ("AXLABEL 2", y)]
+        return try values.compactMap { command, value in
+            guard let value, !value.isEmpty else { return nil }
+            guard !value.unicodeScalars.contains(where: CharacterSet.newlines.contains) else {
+                throw SigmaError.invalid("Подписи графика должны занимать одну строку.")
+            }
+            return command + " \"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+    }
+
+    static func ecdfAxisLabelCommands(axis: Int, text: String?, column: String?, sheet: Worksheet) throws -> [String] {
+        guard let column else {
+            return try marginalLabelCommands(title: nil, x: axis == 1 ? text : nil, y: axis == 2 ? text : nil)
+        }
+        guard (1...2).contains(axis), column.wholeMatch(of: #/C[1-9][0-9]*/#) != nil,
+              sheet.columns.contains(where: { $0.id == column && $0.kind == .text }) else {
+            throw SigmaError.invalid("Для подписи оси выберите доступный текстовый столбец.")
+        }
+        return ["AXLABEL \(axis) \(column)"]
+    }
+
+    static func marginalScaleCommands(_ values: [String?]) throws -> [String] {
+        guard values.count == 4 else { throw SigmaError.invalid("Проверьте границы шкал.") }
+        let parsed = try values.map { value -> Double? in
+            let text = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            guard let number = Double(text), number.isFinite else { throw SigmaError.invalid("Введите числовую границу шкалы с точкой в качестве десятичного разделителя.") }
+            return number
+        }
+        var commands: [String] = []
+        for axis in 0...1 {
+            let lower = parsed[axis * 2], upper = parsed[axis * 2 + 1]
+            if let lower, let upper, lower >= upper { throw SigmaError.invalid("Минимум шкалы должен быть меньше максимума.") }
+            if lower != nil || upper != nil {
+                commands.append("SCALE \(axis + 1)")
+                if let lower { commands.append("MIN \(lower)") }
+                if let upper { commands.append("MAX \(upper)") }
+            }
+        }
+        return commands
+    }
+
+    static func marginalTickCommands(_ inputs: [String?]) throws -> [String] {
+        guard inputs.count == 2 else { throw SigmaError.invalid("Проверьте деления шкал.") }
+        var commands: [String] = []
+        for (index, input) in inputs.enumerated() {
+            let tokens = (input ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
+            if tokens.isEmpty { continue }
+            let values = try ToleranceSampleSize.expandList(tokens) { value in
+                guard let number = Double(value), number.isFinite else { throw SigmaError.invalid("Введите числовые деления шкалы.") }
+                return number
+            }
+            guard values.count <= 2048 else { throw SigmaError.invalid("Слишком много делений шкалы.") }
+            commands += ["SCALE \(index + 1)", "TICK " + values.map { String($0) }.joined(separator: " ")]
+        }
+        return commands
+    }
+
+    static func ecdfTickCommands(_ inputs: [String?]) throws -> [String] {
+        guard inputs.count == 2 else { throw SigmaError.invalid("Проверьте деления шкал.") }
+        var lines: [String] = []
+        for (index, value) in inputs.enumerated() {
+            let input = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if input.wholeMatch(of: #/C[1-9][0-9]*/#) != nil {
+                lines += ["SCALE \(index + 1)", "TICK " + input]
+            } else {
+                lines += try marginalTickCommands(index == 0 ? [input, nil] : [nil, input])
+            }
+        }
+        return lines
+    }
+
+    static func pairedPlotOptionCommands(_ input: PairedPlotInputs) throws -> [String] {
+        var lines = try marginalLabelCommands(title: input.title, x: input.xLabel, y: input.yLabel,
+                                              subtitles: [input.subtitle1, input.subtitle2], footnotes: [input.footnote1, input.footnote2])
+        lines += try marginalScaleCommands([input.xMinimum, input.xMaximum, input.yMinimum, input.yMaximum])
+        lines += try marginalReferenceCommands([input.xReferences, input.yReferences])
+        lines += try marginalTickCommands([input.xTicks, input.yTicks])
+        lines += try marginalMajorTickCommands([input.xMajorTickCount, input.yMajorTickCount], ticks: [input.xTicks, input.yTicks])
+        lines += try marginalMajorGridCommands([input.xGrid ?? true, input.yGrid ?? true])
+        lines += try marginalMinorTickCommands([input.xMinorTickCount, input.yMinorTickCount], grid: [input.xMinorGrid ?? false, input.yMinorGrid ?? false])
+        lines += try marginalLowDisplayCommands([input.xLowDisplay ?? [true, true, true, false], input.yLowDisplay ?? [true, true, true, false]])
+        lines += try marginalHighDisplayCommands([input.xHighDisplay ?? [true, false, false, false], input.yHighDisplay ?? [true, false, false, false]])
+        return lines
+    }
+
+    static func marginalReferenceCommands(_ inputs: [String?]) throws -> [String] {
+        guard inputs.count == 2 else { throw SigmaError.invalid("Проверьте опорные линии.") }
+        var commands: [String] = []
+        for (index, input) in inputs.enumerated() {
+            let tokens = (input ?? "").split(whereSeparator: \.isWhitespace)
+            if tokens.isEmpty { continue }
+            guard tokens.count <= 2048 else { throw SigmaError.invalid("Слишком много опорных линий.") }
+            let values = try tokens.map { token in
+                if let value = Double(token), value.isFinite { return String(value) }
+                let column = token.uppercased()
+                guard column.wholeMatch(of: #/C[1-9][0-9]*/#) != nil else {
+                    throw SigmaError.invalid("Введите числовые значения или номера столбцов через пробел.")
+                }
+                return column
+            }
+            commands.append("REFERENCE \(index + 1) " + values.joined(separator: " "))
+        }
+        return commands
+    }
+
+    static func marginalMajorTickCommands(_ inputs: [String?], ticks: [String?]) throws -> [String] {
+        guard inputs.count == 2, ticks.count == 2 else { throw SigmaError.invalid("Проверьте основные деления шкал.") }
+        var commands: [String] = []
+        for (index, input) in inputs.enumerated() {
+            let value = (input ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if value.isEmpty { continue }
+            guard (ticks[index] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw SigmaError.invalid("Укажите число основных делений или их положения, но не оба значения для одной оси.")
+            }
+            guard let count = Int(value), (2...2048).contains(count) else {
+                throw SigmaError.invalid("Введите целое число основных делений от 2 до 2048.")
+            }
+            commands += ["SCALE \(index + 1)", "NMAJOR \(count)"]
+        }
+        return commands
+    }
+
+    static func marginalMajorGridCommands(_ enabled: [Bool]) throws -> [String] {
+        guard enabled.count == 2 else { throw SigmaError.invalid("Проверьте основную сетку.") }
+        return enabled.enumerated().compactMap { $0.element ? nil : "NOGRID \($0.offset + 1)" }
+    }
+
+    static func marginalMinorTickCommands(_ inputs: [String?], grid: [Bool]) throws -> [String] {
+        guard inputs.count == 2, grid.count == 2 else { throw SigmaError.invalid("Проверьте дополнительные деления шкал.") }
+        var commands: [String] = []
+        for (index, input) in inputs.enumerated() {
+            let value = (input ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !value.isEmpty {
+                guard let count = Int(value), count >= 0 else {
+                    throw SigmaError.invalid("Введите неотрицательное целое число дополнительных делений.")
+                }
+                commands += ["SCALE \(index + 1)", "NMINOR \(count)"]
+            }
+            if grid[index] { commands.append("MGRID \(index + 1)") }
+        }
+        return commands
+    }
+
+    private func lowDisplayBinding(_ input: Binding<[Bool]?>, index: Int, defaults: [Bool] = [true, true, true, false]) -> Binding<Bool> {
+        return Binding(get: {
+            let values = input.wrappedValue ?? defaults
+            return values.indices.contains(index) ? values[index] : defaults[index]
+        }, set: { value in
+            var values = input.wrappedValue ?? defaults
+            if values.count != 4 { values = defaults }
+            values[index] = value
+            input.wrappedValue = values
+        })
+    }
+
+    static func marginalLowDisplayCommands(_ inputs: [[Bool]]) throws -> [String] {
+        guard inputs.count == 2, inputs.allSatisfy({ $0.count == 4 }) else {
+            throw SigmaError.invalid("Проверьте отображение шкал.")
+        }
+        var commands: [String] = []
+        for (index, values) in inputs.enumerated() where values != [true, true, true, false] {
+            commands += ["SCALE \(index + 1)", "LDISPLAY " + values.map { $0 ? "1" : "0" }.joined(separator: " ")]
+        }
+        return commands
+    }
+
+    static func marginalHighDisplayCommands(_ inputs: [[Bool]]) throws -> [String] {
+        guard inputs.count == 2, inputs.allSatisfy({ $0.count == 4 }) else {
+            throw SigmaError.invalid("Проверьте отображение шкал.")
+        }
+        var commands: [String] = []
+        for (index, values) in inputs.enumerated() where values != [true, false, false, false] {
+            commands += ["SCALE \(index + 1)", "HDISPLAY " + values.map { $0 ? "1" : "0" }.joined(separator: " ")]
+        }
+        return commands
     }
 
     private var pieChartFields: some View {
@@ -1395,41 +2241,42 @@ struct AnalysisInspector: View {
 
     private var binnedScatterFields: some View {
         Group {
-            Picker("Сопоставление осей", selection: $binnedAllPairs) {
+            Picker("Сопоставление осей", selection: $binned.allPairs) {
                 Text("Заданные пары").tag(false)
                 Text("Все сочетания X и Y").tag(true)
             }
-            if binnedAllPairs {
-                selectVariables("Столбцы Y", in: $binnedY, candidates: numeric)
-                selectVariables("Столбцы X", in: $binnedX, candidates: numeric)
+            if binned.allPairs {
+                selectVariables("Столбцы Y", in: $binned.y, candidates: numeric)
+                selectVariables("Столбцы X", in: $binned.x, candidates: numeric)
             } else {
-                ForEach($binnedPairs) { $pair in
+                ForEach($binned.pairs) { $pair in
                     columnPicker("Ось Y", selection: $pair.y, columns: numeric, emptyLabel: "Выберите столбец")
                     columnPicker("Ось X", selection: $pair.x, columns: numeric, emptyLabel: "Выберите столбец")
-                    if binnedPairs.count > 1 {
+                    if binned.pairs.count > 1 {
                         Button("Удалить пару", systemImage: "minus.circle") {
-                            binnedPairs.removeAll { $0.id == pair.id }
+                            binned.pairs.removeAll { $0.id == pair.id }
                         }.buttonStyle(.borderless)
                     }
                 }
-                Button("Добавить пару", systemImage: "plus.circle") { binnedPairs.append(.init()) }
+                Button("Добавить пару", systemImage: "plus.circle") { binned.pairs.append(.init()) }
                     .buttonStyle(.borderless)
             }
-            columnPicker("Цвет ячейки", selection: $binnedMean, columns: numeric, emptyLabel: "По частоте")
-            Picker("Цветовая шкала", selection: $binnedGradient) {
+            columnPicker("Цвет ячейки", selection: $binned.mean, columns: numeric, emptyLabel: "По частоте")
+            Picker("Цветовая шкала", selection: Binding(get: { BinnedScatterPlot.Gradient(rawValue: binned.gradient) ?? .diverging },
+                                                        set: { binned.gradient = $0.rawValue })) {
                 ForEach(BinnedScatterPlot.Gradient.allCases, id: \.self) { Text($0.label).tag($0) }
             }
-            if binnedGradient == .diverging { field("Центр шкалы", text: $binnedCenter, hint: "Автоматически") }
+            if binned.gradient == BinnedScatterPlot.Gradient.diverging.rawValue { field("Центр шкалы", text: $binned.center, hint: "Автоматически") }
             DisclosureGroup("Группы") {
-                selectVariables("Столбцы группировки", in: $binnedGroups, candidates: sheet.columns)
-                if binnedGroups.count > 1 { Toggle("Группировать по каждому столбцу отдельно", isOn: $binnedIndependent) }
+                selectVariables("Столбцы группировки", in: $binned.groups, candidates: sheet.columns)
+                if binned.groups.count > 1 { Toggle("Группировать по каждому столбцу отдельно", isOn: $binned.independent) }
             }
             DisclosureGroup("Шкалы") {
-                Toggle("Логарифмическая ось X", isOn: $binnedLogX)
-                Toggle("Логарифмическая ось Y", isOn: $binnedLogY)
-                Toggle("Общая ось X", isOn: $binnedSameX)
-                Toggle("Общая ось Y", isOn: $binnedSameY)
-                Toggle("Общая цветовая шкала", isOn: $binnedSameGradient)
+                Toggle("Логарифмическая ось X", isOn: $binned.logX)
+                Toggle("Логарифмическая ось Y", isOn: $binned.logY)
+                Toggle("Общая ось X", isOn: $binned.sameX)
+                Toggle("Общая ось Y", isOn: $binned.sameY)
+                Toggle("Общая цветовая шкала", isOn: $binned.sameGradient)
             }
         }
     }
@@ -1437,23 +2284,31 @@ struct AnalysisInspector: View {
     private var bubbleFields: some View {
         let columns = sheet.columns.filter { $0.kind != .text }
         return Group {
-            columnPicker("Ось Y", selection: $bubbleY, columns: columns, emptyLabel: "Выберите столбец")
-            columnPicker("Ось X", selection: $bubbleX, columns: columns, emptyLabel: "Выберите столбец")
-            columnPicker("Размер пузырька", selection: $bubbleSize, columns: columns, emptyLabel: "Выберите столбец")
+            columnPicker("Ось Y", selection: $bubble.y, columns: columns, emptyLabel: "Выберите столбец")
+            columnPicker("Ось X", selection: $bubble.x, columns: columns, emptyLabel: "Выберите столбец")
+            columnPicker("Размер пузырька", selection: $bubble.size, columns: columns, emptyLabel: "Выберите столбец")
             DisclosureGroup("Группы и панели") {
-                selectVariables("Цвет по группам", in: $bubbleGroups, candidates: sheet.columns)
-                selectVariables("Разделить по панелям", in: $bubblePanels, candidates: sheet.columns)
-                if !bubbleGroups.isEmpty { Toggle("Показывать легенду", isOn: $bubbleLegend) }
+                selectVariables("Цвет по группам", in: $bubble.groups, candidates: sheet.columns)
+                selectVariables("Разделить по панелям", in: $bubble.panels, candidates: sheet.columns)
+                if !bubble.groups.isEmpty { Toggle("Показывать легенду", isOn: $bubble.legend) }
             }
             DisclosureGroup("Размеры и шкалы") {
-                Toggle("Использовать заданные размеры символов", isOn: $bubbleUsesSymbolSizes)
-                if !bubbleUsesSymbolSizes {
-                    field("Максимальный размер", text: $bubbleMaximum, hint: "20")
+                Toggle("Использовать заданные размеры символов", isOn: $bubble.usesSymbolSizes)
+                if !bubble.usesSymbolSizes {
+                    field("Максимальный размер", text: $bubble.maximum, hint: "20")
                 }
-                Toggle("Логарифмическая ось X", isOn: $bubbleLogX)
-                Toggle("Логарифмическая ось Y", isOn: $bubbleLogY)
-                Toggle("Подписывать номера строк", isOn: $bubbleRowLabels)
+                Toggle("Логарифмическая ось X", isOn: $bubble.logX)
+                Toggle("Логарифмическая ось Y", isOn: $bubble.logY)
+                Toggle("Подписывать номера строк", isOn: $bubble.rowLabels)
             }
+            DisclosureGroup("Подписи") {
+                field("Заголовок графика", text: Binding(get: { bubble.title ?? "" }, set: { bubble.title = $0 }), hint: "По умолчанию")
+                field("Подзаголовок", text: Binding(get: { bubble.subtitle ?? "" }, set: { bubble.subtitle = $0 }), hint: "Необязательно")
+                field("Сноска", text: Binding(get: { bubble.footnote ?? "" }, set: { bubble.footnote = $0 }), hint: "Необязательно")
+                field("Подпись оси X", text: Binding(get: { bubble.xLabel ?? "" }, set: { bubble.xLabel = $0 }), hint: "Имя столбца")
+                field("Подпись оси Y", text: Binding(get: { bubble.yLabel ?? "" }, set: { bubble.yLabel = $0 }), hint: "Имя столбца")
+            }
+            rememberedBrushPicker($bubble.brush)
         }
     }
 
@@ -1505,56 +2360,65 @@ struct AnalysisInspector: View {
     private var scatter3DFields: some View {
         let surface = method == .surfacePlot3D
         return Group {
-            columnPicker("Ось X", selection: $scatter3DX, columns: numeric, emptyLabel: "Выберите X")
-            columnPicker("Ось Y", selection: $scatter3DY, columns: numeric, emptyLabel: "Выберите Y")
-            let responses = numeric.filter { $0.id != scatter3DX && $0.id != scatter3DY }
-            selectVariables("Отклики Z", in: $scatter3DResponses, candidates: responses)
+            columnPicker("Ось X", selection: $threeDimensional.x, columns: numeric, emptyLabel: "Выберите X")
+            columnPicker("Ось Y", selection: $threeDimensional.y, columns: numeric, emptyLabel: "Выберите Y")
+            let responses = numeric.filter { $0.id != threeDimensional.x && $0.id != threeDimensional.y }
+            selectVariables("Отклики Z", in: $threeDimensional.responses, candidates: responses)
             if surface {
-                Picker("Тип графика", selection: $surface3DWireframe) {
+                Picker("Тип графика", selection: $threeDimensional.wireframe) {
                     Text("Поверхность").tag(false)
                     Text("Каркас").tag(true)
                 }
                 DisclosureGroup("Сетка и освещение") {
-                    field("Узлы X", text: $surface3DMeshX, hint: "Автоматически")
-                    field("Узлы Y", text: $surface3DMeshY, hint: "Автоматически")
-                    Picker("Интерполяция", selection: $surface3DPolynomial) {
+                    field("Узлы X", text: $threeDimensional.meshX, hint: "Автоматически")
+                    field("Узлы Y", text: $threeDimensional.meshY, hint: "Автоматически")
+                    Picker("Интерполяция", selection: $threeDimensional.polynomial) {
                         Text("Метод расстояний").tag(false)
                         Text("Метод Акимы").tag(true)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    if surface3DPolynomial {
-                        field("За границей сетки", text: $surface3DBoundary, hint: "Минимальный Z")
+                    if threeDimensional.polynomial {
+                        field("За границей сетки", text: $threeDimensional.boundary, hint: "Минимальный Z")
                     } else {
-                        field("Степень веса", text: $surface3DPower, hint: "2")
-                        Toggle("Стандартизовать X и Y", isOn: $surface3DStandardize)
+                        field("Степень веса", text: $threeDimensional.power, hint: "2")
+                        Toggle("Стандартизовать X и Y", isOn: $threeDimensional.standardize)
                     }
-                    if !surface3DWireframe { field("Яркость", text: $surface3DBrightness, hint: "0–100") }
+                    if !threeDimensional.wireframe { field("Яркость", text: $threeDimensional.brightness, hint: "0–100") }
                 }
             }
             DisclosureGroup(surface ? "Отображение" : "Группы и отображение") {
                 let groups = sheet.columns.filter {
-                    $0.id != scatter3DX && $0.id != scatter3DY && !scatter3DResponses.contains($0.id)
+                    $0.id != threeDimensional.x && $0.id != threeDimensional.y && !threeDimensional.responses.contains($0.id)
                 }
-                if !surface { selectVariables("Группировка (до 3 столбцов)", in: $scatter3DGroups, candidates: groups) }
-                Toggle("Показывать точки", isOn: surface ? $surface3DSymbols : $scatter3DSymbols)
-                Toggle("Показывать линии проекции", isOn: surface ? $surface3DProjections : $scatter3DProjections)
-                if surface ? surface3DProjections : scatter3DProjections {
-                    Picker("Плоскость проекции", selection: $scatter3DDirection) {
+                if !surface { selectVariables("Группировка (до 3 столбцов)", in: $threeDimensional.groups, candidates: groups) }
+                Toggle("Показывать точки", isOn: surface ? $threeDimensional.surfaceSymbols : $threeDimensional.symbols)
+                if surface ? threeDimensional.surfaceSymbols : threeDimensional.symbols {
+                    DisclosureGroup("Символы точек") {
+                        field("Формы символов (коды)", text: Binding(get: { threeDimensional.symbolTypes ?? "" }, set: { threeDimensional.symbolTypes = $0.isEmpty ? nil : $0 }), hint: surface ? "Например, 2" : "Например, 2 3 или C5")
+                        field("Цвета символов (коды)", text: Binding(get: { threeDimensional.symbolColors ?? "" }, set: { threeDimensional.symbolColors = $0.isEmpty ? nil : $0 }), hint: surface ? "Например, 25" : "Например, 25 74 или C6")
+                        field("Размер символов", text: Binding(get: { threeDimensional.symbolSize ?? "" }, set: { threeDimensional.symbolSize = $0.isEmpty ? nil : $0 }), hint: "По умолчанию")
+                        Text(surface ? "Одно значение применяется ко всем точкам." : "Одно значение применяется ко всем точкам; несколько — по порядку групп.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Toggle("Показывать линии проекции", isOn: surface ? $threeDimensional.surfaceProjections : $threeDimensional.projections)
+                if surface ? threeDimensional.surfaceProjections : threeDimensional.projections {
+                    Picker("Плоскость проекции", selection: $threeDimensional.direction) {
                         Text("XY").tag(3)
                         Text("XZ").tag(2)
                         Text("YZ").tag(1)
                     }
-                    field("База проекции", text: $scatter3DBase, hint: "Нижняя граница шкалы")
+                    field("База проекции", text: $threeDimensional.base, hint: "Нижняя граница шкалы")
                 }
-                Picker("Грани", selection: $scatter3DBox) {
+                Picker("Грани", selection: $threeDimensional.box) {
                     Text("Скрыть").tag(0)
                     Text("Задние").tag(1)
                     Text("Все").tag(2)
                 }
                 if !surface {
-                    Toggle("Показывать легенду", isOn: $scatter3DLegend)
-                    Toggle("Исключить пропуски в группах", isOn: $scatter3DOmitMissing)
+                    Toggle("Показывать легенду", isOn: $threeDimensional.legend)
+                    Toggle("Исключить пропуски в группах", isOn: $threeDimensional.omitMissing)
                 }
             }
         }
@@ -1562,34 +2426,34 @@ struct AnalysisInspector: View {
 
     private var contourPlotFields: some View {
         Group {
-            columnPicker("Ось X", selection: $contourX, columns: numeric, emptyLabel: "Выберите X")
-            columnPicker("Ось Y", selection: $contourY, columns: numeric, emptyLabel: "Выберите Y")
-            selectVariables("Отклики Z", in: $contourResponses,
-                            candidates: numeric.filter { $0.id != contourX && $0.id != contourY })
+            columnPicker("Ось X", selection: $contour.x, columns: numeric, emptyLabel: "Выберите X")
+            columnPicker("Ось Y", selection: $contour.y, columns: numeric, emptyLabel: "Выберите Y")
+            selectVariables("Отклики Z", in: $contour.responses,
+                            candidates: numeric.filter { $0.id != contour.x && $0.id != contour.y })
             DisclosureGroup("Уровни и отображение") {
-                field("Уровни Z", text: $contourLevels, hint: "Например, 0 2 4 6 8")
-                if contourLevels.trimmingCharacters(in: .whitespaces).isEmpty {
-                    field("Число уровней", text: $contourLevelCount, hint: "Автоматически")
+                field("Уровни Z", text: $contour.levels, hint: "Например, 0 2 4 6 8")
+                if contour.levels.trimmingCharacters(in: .whitespaces).isEmpty {
+                    field("Число уровней", text: $contour.levelCount, hint: "Автоматически")
                 }
-                Toggle("Закрашивать зоны", isOn: $contourAreas)
-                Toggle("Показывать контурные линии", isOn: $contourLines)
-                Toggle("Показывать исходные точки", isOn: $contourSymbols)
-                Toggle("Показывать шкалу уровней", isOn: $contourLegend)
+                Toggle("Закрашивать зоны", isOn: $contour.areas)
+                Toggle("Показывать контурные линии", isOn: $contour.lines)
+                Toggle("Показывать исходные точки", isOn: $contour.symbols)
+                Toggle("Показывать шкалу уровней", isOn: $contour.legend)
             }
             DisclosureGroup("Нерегулярная сетка") {
-                field("Узлы X", text: $contourMeshX, hint: "15")
-                field("Узлы Y", text: $contourMeshY, hint: "15")
-                Picker("Интерполяция", selection: $contourPolynomial) {
+                field("Узлы X", text: $contour.meshX, hint: "15")
+                field("Узлы Y", text: $contour.meshY, hint: "15")
+                Picker("Интерполяция", selection: $contour.polynomial) {
                     Text("Метод расстояний").tag(false)
                     Text("Метод Акимы").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                if contourPolynomial {
-                    field("За границей сетки", text: $contourBoundary, hint: "Минимальный Z")
+                if contour.polynomial {
+                    field("За границей сетки", text: $contour.boundary, hint: "Минимальный Z")
                 } else {
-                    field("Степень веса", text: $contourPower, hint: "2")
-                    Toggle("Стандартизовать X и Y", isOn: $contourStandardize)
+                    field("Степень веса", text: $contour.power, hint: "2")
+                    Toggle("Стандартизовать X и Y", isOn: $contour.standardize)
                 }
             }
         }
@@ -1694,43 +2558,44 @@ struct AnalysisInspector: View {
         } else if method == .empiricalCDF {
             ecdfFields
         } else if method == .probabilityPlot {
-            selectVariables("Измерения", in: $probabilityPlotInputs, candidates: numeric)
-            selectVariables("Столбцы группировки", in: $probabilityPlotGroups,
-                            candidates: sheet.columns.filter { !probabilityPlotInputs.contains($0.id) })
+            selectVariables("Измерения", in: $probabilityPlot.inputs, candidates: numeric)
+            selectVariables("Столбцы группировки", in: $probabilityPlot.groups,
+                            candidates: sheet.columns.filter { !probabilityPlot.inputs.contains($0.id) })
             DisclosureGroup("Частоты") {
-                columnPicker("Общий столбец частот", selection: $probabilityPlotFrequency, columns: numeric,
+                columnPicker("Общий столбец частот", selection: $probabilityPlot.frequency, columns: numeric,
                              emptyLabel: "Без общего столбца")
-                if probabilityPlotFrequency == nil, probabilityPlotInputs.count > 1 {
-                    ForEach(numeric.filter { probabilityPlotInputs.contains($0.id) }) { column in
+                if probabilityPlot.frequency == nil, probabilityPlot.inputs.count > 1 {
+                    ForEach(numeric.filter { probabilityPlot.inputs.contains($0.id) }) { column in
                         columnPicker("Частоты · " + column.name, selection: Binding(
-                            get: { probabilityPlotFrequencies[column.id] },
-                            set: { probabilityPlotFrequencies[column.id] = $0 }
+                            get: { probabilityPlot.frequencies[column.id] },
+                            set: { probabilityPlot.frequencies[column.id] = $0 }
                         ), columns: numeric, emptyLabel: "Без частот")
                     }
                 }
             }
-            Picker("Распределение", selection: $probabilityPlotDistribution) {
+            Picker("Распределение", selection: $probabilityPlot.distribution) {
                 ForEach(GroupedProbabilityPlot.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
             }
             DisclosureGroup("Исторические параметры") {
-                ForEach(probabilityPlotDistribution.parameterHeaders, id: \.self) { parameter in
-                    let key = probabilityPlotDistribution.rawValue + " " + parameter
-                    field(parameter, text: Binding(get: { probabilityPlotHistorical[key, default: ""] },
-                        set: { probabilityPlotHistorical[key] = $0 }), hint: "Оценить по данным")
+                ForEach(probabilityPlot.distribution.parameterHeaders, id: \.self) { parameter in
+                    let key = probabilityPlot.distribution.rawValue + " " + parameter
+                    field(parameter, text: Binding(get: { probabilityPlot.historical[key, default: ""] },
+                        set: { probabilityPlot.historical[key] = $0 }), hint: "Оценить по данным")
                 }
             }
-            Picker("Шкала Y", selection: $probabilityPlotScale) {
+            Picker("Шкала Y", selection: $probabilityPlot.scale) {
                 ForEach(NormalityTest.Scale.allCases, id: \.self) { Text($0.label).tag($0) }
             }
-            Picker("Позиции точек", selection: $probabilityPlotPosition) {
+            Picker("Позиции точек", selection: probabilityPosition) {
                 ForEach(ReliabilityDistributionID.Position.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            if probabilityPlotDistribution.hasThreshold {
-                Toggle("Вычитать порог на шкале X", isOn: $probabilityPlotAdjustsThreshold)
+            if probabilityPlot.distribution.hasThreshold {
+                Toggle("Вычитать порог на шкале X", isOn: $probabilityPlot.adjustsThreshold)
             }
-            if probabilityPlotInputs.count > 1 { Toggle("Совместить измерения", isOn: $probabilityPlotOverlay) }
-            Toggle("Доверительные границы 95%", isOn: $probabilityPlotIntervals)
-            graphBrushPicker
+            if probabilityPlot.inputs.count > 1 { Toggle("Совместить измерения", isOn: $probabilityPlot.overlay) }
+            Toggle("Доверительные границы 95%", isOn: $probabilityPlot.intervals)
+            distributionRowFields(rows: $probabilityPlot.rowNumbers, condition: $probabilityPlot.rowCondition, exclude: $probabilityPlot.excludeRows)
+            rememberedBrushPicker($probabilityPlot.brush)
         } else if method == .distributionPlot {
             distributionPlotFields
         } else if method == .marginalPlot || method == .scatterPlot {
@@ -1802,10 +2667,10 @@ struct AnalysisInspector: View {
             Toggle("Накопленные частоты", isOn: $tallyCumCounts)
             Toggle("Накопленные проценты", isOn: $tallyCumPercents)
         } else if method == .stem {
-            selectVariables("Измерения", in: $stemResponses, candidates: inputColumns)
-            columnPicker("По группам", selection: $stemBy, columns: inputColumns, emptyLabel: "Без группировки")
-            if stemBy == nil { Toggle("Вынести выбросы в строки LO и HI", isOn: $stemTrim) }
-            field("Шаг между строками", text: $stemIncrement, hint: "Автоматически")
+            selectVariables("Измерения", in: $stem.responses, candidates: inputColumns)
+            columnPicker("По группам", selection: $stem.by, columns: inputColumns, emptyLabel: "Без группировки")
+            if stem.by == nil { Toggle("Вынести выбросы в строки LO и HI", isOn: $stem.trim) }
+            field("Шаг между строками", text: $stem.increment, hint: "Автоматически")
         } else if method == .normality {
             normalityFields
         } else if method == .outlierTest {
@@ -2081,6 +2946,39 @@ struct AnalysisInspector: View {
         .onAppear {
             updateColumns()
             applyDesignDefaults(for: method)
+        }
+        .rememberDialog("analysis-probability", workspace: workspace, form: rememberedProbabilityPlot) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-marginal", workspace: workspace, form: $marginalPlotSettings) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-scatter", workspace: workspace, form: $scatterPlotSettings) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-binned", workspace: workspace, form: $binned) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-bubble", workspace: workspace, form: $bubble) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-dotplot", workspace: workspace, form: $dotPlot) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-stem", workspace: workspace, form: $stem) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-ecdf", workspace: workspace, form: $ecdf) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-distribution-plot", workspace: workspace, form: $distributionPlot) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-3d", workspace: workspace, form: $threeDimensional) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-contour", workspace: workspace, form: $contour) { form, sheet in
+            form.sanitize(for: sheet)
         }
         .onChange(of: analysisRequest, initial: true) { _, requested in
             guard let requested, requested.sheetID == sheet.id else { return }
@@ -3032,9 +3930,30 @@ struct AnalysisInspector: View {
                 field("Начало стадии", text: $eventStageValues, hint: "При каждой смене значения")
                     .help("Укажите значения начала стадий через пробел или ссылку на столбец. Для текста и дат используйте кавычки.")
             }
+            if method == .t {
+                DisclosureGroup("Отображение") {
+                    Toggle("Показывать только последние наблюдения", isOn: $timeShowsLastObservations)
+                    if timeShowsLastObservations {
+                        field("Число наблюдений", text: $timeObservationCount, hint: "25")
+                    }
+                    Picker("Разбиение карты", selection: $timeSplit) {
+                        ForEach(TimeChartSplit.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+                    }
+                    if timeSplit == .size {
+                        field("Наблюдений в сегменте", text: $timeSegmentSize, hint: "Например, 25")
+                    }
+                    Toggle("Показывать результаты тестов в отчёте", isOn: $timeShowsTestResults)
+                    Toggle("Подписи границ и центра для всех стадий", isOn: $timeLabelsInside)
+                        .help("Помещает значения внутри каждой стадии. По умолчанию подписана последняя стадия справа.")
+                }
+            }
             DisclosureGroup("Границы и сигналы") {
                 VStack(alignment: .leading, spacing: 9) {
                     field("Ширина границ, σ", text: $eventWidth, hint: "3")
+                    field("Дополнительные процентили", text: $eventPercentiles, hint: "Например, 25 75")
+                        .help("Добавляет линии на карту. Укажите процентили через пробел или числовой столбец.")
+                    field("Нижний ограничитель", text: $eventLowerBound, hint: "Без ограничителя")
+                    field("Верхний ограничитель", text: $eventUpperBound, hint: "Без ограничителя")
                     if method == .g {
                         field("Историческая вероятность", text: $eventProbability, hint: "По данным")
                         Toggle("Тест Benneyan", isOn: $benneyan)
@@ -3351,7 +4270,76 @@ struct AnalysisInspector: View {
         }
     }
 
+    static func ecdfAdditionalAnnotations(second: Binding<String?>, remaining: Binding<[String]?>) -> Binding<[String]> {
+        Binding(get: { (second.wrappedValue.map { [$0] } ?? []) + (remaining.wrappedValue ?? []) }, set: { values in
+            second.wrappedValue = values.first
+            remaining.wrappedValue = values.count > 1 ? Array(values.dropFirst()) : nil
+        })
+    }
+
+    static func moveDotAnnotation(first: inout String, extra: inout [String], index: Int, offset: Int) {
+        guard extra.indices.contains(index), offset == -1 || offset == 1 else { return }
+        if index == 0 && offset == -1 { swap(&first, &extra[0]); return }
+        let destination = index + offset
+        guard extra.indices.contains(destination) else { return }
+        extra.swapAt(index, destination)
+    }
+
+    private func dotPlotAnnotations(_ title: String, add: String, first: Binding<String>, extra: Binding<[String]>) -> some View {
+        let snapshot = extra.wrappedValue, firstSnapshot = first.wrappedValue
+        return VStack(alignment: .leading, spacing: 7) {
+            field(title, text: first, hint: "Необязательно")
+            ForEach(Array(snapshot.indices), id: \.self) { index in
+                HStack(alignment: .bottom) {
+                    field("\(title) \(index + 2)", text: Binding(get: {
+                        extra.wrappedValue.indices.contains(index) ? extra.wrappedValue[index] : ""
+                    }, set: { value in
+                        var values = extra.wrappedValue
+                        guard values.indices.contains(index) else { return }
+                        values[index] = value
+                        extra.wrappedValue = values
+                    }), hint: "Необязательно")
+                    HStack {
+                        Button("Выше", systemImage: "arrow.up") {
+                            guard extra.wrappedValue == snapshot, index != 0 || first.wrappedValue == firstSnapshot else { return }
+                            var primary = first.wrappedValue, values = extra.wrappedValue
+                            Self.moveDotAnnotation(first: &primary, extra: &values, index: index, offset: -1)
+                            first.wrappedValue = primary
+                            extra.wrappedValue = values
+                        }.accessibilityLabel("Переместить \(title.lowercased()) \(index + 2) выше")
+                        Button("Ниже", systemImage: "arrow.down") {
+                            guard extra.wrappedValue == snapshot else { return }
+                            var primary = first.wrappedValue, values = extra.wrappedValue
+                            Self.moveDotAnnotation(first: &primary, extra: &values, index: index, offset: 1)
+                            first.wrappedValue = primary
+                            extra.wrappedValue = values
+                        }.disabled(index + 1 >= snapshot.count)
+                            .accessibilityLabel("Переместить \(title.lowercased()) \(index + 2) ниже")
+                        Button("Удалить", systemImage: "minus.circle") {
+                            var values = extra.wrappedValue
+                            guard values == snapshot, values.indices.contains(index) else { return }
+                            values.remove(at: index)
+                            extra.wrappedValue = values
+                        }.accessibilityLabel("Удалить \(title.lowercased()) \(index + 2)")
+                    }.labelStyle(.iconOnly)
+                }
+            }
+            Button(add, systemImage: "plus.circle") {
+                var values = extra.wrappedValue
+                values.append("")
+                extra.wrappedValue = values
+            }
+        }
+    }
+
     private func updateColumns() {
+        probabilityPlot.sanitize(for: sheet)
+        dotPlot.sanitize(for: sheet)
+        stem.sanitize(for: sheet)
+        ecdf.sanitize(for: sheet)
+        distributionPlot.sanitize(for: sheet)
+        contour.sanitize(for: sheet)
+        threeDimensional.sanitize(for: sheet)
         if !inputColumns.contains(where: { $0.id == firstID }) { firstID = inputColumns.first?.id }
         if !numeric.contains(where: { $0.id == pairSecondID }) {
             pairSecondID = otherNumeric.first?.id ?? numeric.first?.id
@@ -3372,7 +4360,10 @@ struct AnalysisInspector: View {
         if !otherNumeric.contains(where: { $0.id == logisticFrequencyID }) { logisticFrequencyID = nil }
         updateLogisticInputs()
         oneSampleColumns.formIntersection(numeric.map(\.id))
-        scatterGroups.formIntersection(sheet.columns.map(\.id))
+        marginalPlotSettings.sanitize(for: sheet)
+        scatterPlotSettings.sanitize(for: sheet)
+        binned.sanitize(for: sheet)
+        bubble.sanitize(for: sheet)
         outlierGroups.formIntersection(sheet.columns.map(\.id))
         outlierColumns.formIntersection(numeric.map(\.id))
         histogramColumns.formIntersection(numeric.map(\.id))
@@ -4413,106 +5404,167 @@ struct AnalysisInspector: View {
 
     private var categoryPlotFields: some View {
         Group {
-            selectVariables("Измерения", in: $intervalPlot.responses, candidates: sheet.columns.filter { $0.kind != .text })
-            selectVariables("Группировка", in: $intervalPlot.groups,
-                            candidates: sheet.columns.filter { !intervalPlot.responses.contains($0.id) })
-            if intervalPlot.responses.count > 1 {
-                Picker("Переменные", selection: $intervalPlot.layout) {
+            selectVariables("Измерения", in: categoryPlotBinding.responses, candidates: sheet.columns.filter { $0.kind != .text })
+            selectVariables("Группировка", in: method == .dotPlot ? dotPlotGroupSelection : categoryPlotBinding.groups,
+                            candidates: sheet.columns.filter { !categoryPlot.responses.contains($0.id) })
+            if method == .dotPlot && orderedDotGroups.count > 1 {
+                Text("Порядок групп: от внешней к внутренней").font(.callout.weight(.medium)).accessibilityAddTraits(.isHeader)
+                ForEach(Array(orderedDotGroups.enumerated()), id: \.element) { index, id in
+                    let name = sheet.columns.first(where: { $0.id == id }).map { "\($0.id)  \($0.name)" } ?? id
+                    HStack {
+                        Text(name)
+                        Spacer()
+                        Button("Выше", systemImage: "arrow.up") { moveDotGroup(at: index, offset: -1) }
+                            .disabled(index == 0)
+                            .accessibilityLabel("Переместить \(name) выше, позиция \(index + 1) из \(orderedDotGroups.count)")
+                        Button("Ниже", systemImage: "arrow.down") { moveDotGroup(at: index, offset: 1) }
+                            .disabled(index == orderedDotGroups.count - 1)
+                            .accessibilityLabel("Переместить \(name) ниже, позиция \(index + 1) из \(orderedDotGroups.count)")
+                    }
+                }
+            }
+            if categoryPlot.responses.count > 1 {
+                Picker("Переменные", selection: categoryPlotBinding.layout) {
                     ForEach(IntervalPlotInputs.Layout.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
             }
-            selectVariables("Панели по категориям", in: $intervalPlot.by, candidates: sheet.columns.filter {
-                !intervalPlot.responses.contains($0.id) && !intervalPlot.groups.contains($0.id)
+            if method == .dotPlot && Self.canOrderDotVariables(responseCount: categoryPlot.responses.count,
+                groupCount: orderedDotGroups.count, overlay: categoryPlot.layout == .overlay,
+                hasPanels: !categoryPlot.by.isEmpty, stack: dotPlot.stack) {
+                VStack(alignment: .leading) {
+                    Text("Уровень переменных на шкале").font(.callout.weight(.medium))
+                    Picker("Уровень переменных на шкале", selection: Binding(
+                        get: { dotPlot.variablesLast ?? false }, set: { dotPlot.variablesLast = $0 })) {
+                        Text("Внешний").tag(false)
+                        Text("Внутренний").tag(true)
+                    }.pickerStyle(.radioGroup).labelsHidden()
+                }
+            }
+            selectVariables("Панели по категориям", in: categoryPlotBinding.by, candidates: sheet.columns.filter {
+                !categoryPlot.responses.contains($0.id) && !categoryPlot.groups.contains($0.id)
             })
-            if !intervalPlot.by.isEmpty {
-                Toggle("Отдельный график на категорию", isOn: $intervalPlot.splitBy)
+            if !categoryPlot.by.isEmpty {
+                Toggle("Отдельный график на категорию", isOn: categoryPlotBinding.splitBy)
             }
             categoryPanelArrangementFields
-            if method == .dotPlot || sheet.columns.filter({ intervalPlot.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }),
-               intervalPlot.responses.count > 1 || !intervalPlot.by.isEmpty {
-                Toggle("Общая шкала значений", isOn: $intervalPlot.sameY)
+            if method == .dotPlot || sheet.columns.filter({ categoryPlot.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }),
+               categoryPlot.responses.count > 1 || !categoryPlot.by.isEmpty {
+                Toggle("Общая шкала значений", isOn: categoryPlotBinding.sameY)
             }
-            if intervalPlot.responses.count > 1 {
-                Toggle("Отдельные частоты для каждой переменной", isOn: $intervalPlot.separateFrequencies)
+            if categoryPlot.responses.count > 1 {
+                Toggle("Отдельные частоты для каждой переменной", isOn: categoryPlotBinding.separateFrequencies)
             }
-            if intervalPlot.responses.count > 1 && intervalPlot.separateFrequencies {
-                ForEach(sheet.columns.filter { intervalPlot.responses.contains($0.id) }) { response in
+            if categoryPlot.responses.count > 1 && categoryPlot.separateFrequencies {
+                ForEach(sheet.columns.filter { categoryPlot.responses.contains($0.id) }) { response in
                     columnPicker("Частоты для «" + response.name + "»", selection: Binding(
-                        get: { intervalPlot.frequenciesByResponse[response.id] },
-                        set: { intervalPlot.frequenciesByResponse[response.id] = $0 }
+                        get: { categoryPlot.frequenciesByResponse[response.id] },
+                        set: { categoryPlotBinding.frequenciesByResponse.wrappedValue[response.id] = $0 }
                     ), columns: numeric, emptyLabel: "Выберите столбец")
                 }
             } else {
-                columnPicker("Частоты", selection: $intervalPlot.frequency, columns: numeric, emptyLabel: "Без частот")
+                columnPicker("Частоты", selection: categoryPlotBinding.frequency, columns: numeric, emptyLabel: "Без частот")
             }
             if method == .intervalPlot {
                 intervalBarFields
             } else if method == .dotPlot {
-                Picker("Задать интервалы", selection: $dotIntervalInput) {
+                Picker("Задать интервалы", selection: $dotPlot.intervalInput) {
                     ForEach(DotIntervalInput.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                switch dotIntervalInput {
+                switch dotPlot.intervalInput {
                 case .count:
-                    field(dotIntervalInput.rawValue, text: $dotIntervals, hint: "Авто, число или диапазон: 3 7")
+                    field(dotPlot.intervalInput.rawValue, text: $dotPlot.intervals, hint: "Авто, число или диапазон: 3 7")
                 case .boundaries:
-                    field(dotIntervalInput.rawValue, text: $dotBoundaries, hint: "3,1:15,1/0,2")
+                    field(dotPlot.intervalInput.rawValue, text: $dotPlot.boundaries, hint: "3,1:15,1/0,2")
                 case .centers:
-                    field(dotIntervalInput.rawValue, text: $dotCenters, hint: "3,2:15/0,2")
+                    field(dotPlot.intervalInput.rawValue, text: $dotPlot.centers, hint: "3,2:15/0,2")
                 }
-                if !intervalPlot.groups.isEmpty {
-                    Toggle("Наложить группы", isOn: $dotStack)
+                if !categoryPlot.groups.isEmpty {
+                    Toggle("Наложить группы", isOn: $dotPlot.stack)
                 }
-                graphBrushPicker
+                rememberedBrushPicker($dotPlot.brush)
+                field("Заголовок графика", text: Binding(get: { dotPlot.title ?? "" }, set: { dotPlot.title = $0 }), hint: "По умолчанию")
+                dotPlotAnnotations("Подзаголовок", add: "Добавить подзаголовок",
+                                   first: Binding(get: { dotPlot.subtitle ?? "" }, set: { dotPlot.subtitle = $0 }),
+                                   extra: Binding(get: { dotPlot.extraSubtitles ?? [] }, set: { dotPlot.extraSubtitles = $0.isEmpty ? nil : $0 }))
+                dotPlotAnnotations("Сноска", add: "Добавить сноску",
+                                   first: Binding(get: { dotPlot.footnote ?? "" }, set: { dotPlot.footnote = $0 }),
+                                   extra: Binding(get: { dotPlot.extraFootnotes ?? [] }, set: { dotPlot.extraFootnotes = $0.isEmpty ? nil : $0 }))
+                field("Подпись оси X", text: Binding(get: { dotPlot.xLabel ?? "" }, set: { dotPlot.xLabel = $0 }), hint: "Имя переменной")
+                field("Подпись оси Y", text: Binding(get: { dotPlot.yLabel ?? "" }, set: { dotPlot.yLabel = $0 }), hint: "Имя группы")
             } else {
                 if method == .individualPlot {
                     graphBrushPicker
-                    Toggle("Смещать точки", isOn: $intervalPlot.jitterPoints)
-                    if intervalPlot.jitterPoints {
-                        field("Смещение по X", text: $intervalPlot.jitterX, hint: "Доля ширины от 0 до 1")
-                        field("Смещение по Y", text: $intervalPlot.jitterY, hint: "Доля высоты от 0 до 1")
+                    Toggle("Смещать точки", isOn: categoryPlotBinding.jitterPoints)
+                    if categoryPlot.jitterPoints {
+                        field("Смещение по X", text: categoryPlotBinding.jitterX, hint: "Доля ширины от 0 до 1")
+                        field("Смещение по Y", text: categoryPlotBinding.jitterY, hint: "Доля высоты от 0 до 1")
                     }
                 }
-                Toggle("Показывать средние", isOn: $intervalPlot.showMean)
-                Toggle("Соединять средние", isOn: $intervalPlot.connectMeans)
+                Toggle("Показывать средние", isOn: categoryPlotBinding.showMean)
+                Toggle("Соединять средние", isOn: categoryPlotBinding.connectMeans)
             }
         }
     }
 
+    private var orderedDotGroups: [String] {
+        let columns = sheet.columns.filter { !dotPlot.category.responses.contains($0.id) }.map(\.id)
+        return Self.orderedDotPlotGroups(selected: dotPlot.category.groups, saved: dotPlot.groupOrder, columns: columns)
+    }
+
+    private var dotPlotGroupSelection: Binding<Set<String>> {
+        Binding(get: { dotPlot.category.groups.subtracting(dotPlot.category.responses) }, set: { visible in
+            let groups = Self.dotPlotSelection(current: dotPlot.category.groups, visible: visible,
+                                               responses: dotPlot.category.responses)
+            dotPlot.groupOrder = Self.orderedDotPlotGroups(selected: groups, saved: dotPlot.groupOrder,
+                                                           columns: sheet.columns.map(\.id))
+            dotPlot.category.groups = groups
+        })
+    }
+
+    private func moveDotGroup(at index: Int, offset: Int) {
+        let groups = orderedDotGroups
+        let destination = index + offset
+        guard groups.indices.contains(index), groups.indices.contains(destination) else { return }
+        dotPlot.groupOrder = Self.reorderDotPlotGroups(selected: dotPlot.category.groups, saved: dotPlot.groupOrder,
+                                                      columns: sheet.columns.map(\.id), first: groups[index],
+                                                      second: groups[destination])
+    }
+
     private var intervalBarFields: some View {
         Group {
-            Picker("Вид интервала", selection: $intervalPlot.standardError) {
+            Picker("Вид интервала", selection: categoryPlotBinding.standardError) {
                 Text("Доверительный интервал").tag(false)
                 Text("Стандартная ошибка").tag(true)
             }
-            if intervalPlot.standardError {
-                field("Множитель стандартной ошибки", text: $intervalPlot.multiplier, hint: "1")
+            if categoryPlot.standardError {
+                field("Множитель стандартной ошибки", text: categoryPlotBinding.multiplier, hint: "1")
             } else {
-                field("Уровень доверия, %", text: $intervalPlot.confidence, hint: "95")
-                Toggle("Поправка Бонферрони", isOn: $intervalPlot.bonferroni)
+                field("Уровень доверия, %", text: categoryPlotBinding.confidence, hint: "95")
+                Toggle("Поправка Бонферрони", isOn: categoryPlotBinding.bonferroni)
             }
-            Picker("Сторона интервала", selection: $intervalPlot.side) {
+            Picker("Сторона интервала", selection: categoryPlotBinding.side) {
                 Text("Двусторонний").tag(Alternative.twoSided)
                 Text("От среднего вниз").tag(Alternative.less)
                 Text("От среднего вверх").tag(Alternative.greater)
             }
-            Toggle("Объединять дисперсии групп", isOn: $intervalPlot.pooled)
+            Toggle("Объединять дисперсии групп", isOn: categoryPlotBinding.pooled)
         }
     }
 
     @ViewBuilder
     private var categoryPanelArrangementFields: some View {
-        let byVariable = intervalPlot.responses.count > 1 && intervalPlot.layout == .panels
-        let byCategory = !intervalPlot.by.isEmpty && !intervalPlot.splitBy
+        let byVariable = categoryPlot.responses.count > 1 && categoryPlot.layout == .panels
+        let byCategory = !categoryPlot.by.isEmpty && !categoryPlot.splitBy
         if byVariable && byCategory {
-            Picker("Порядок панелей", selection: $intervalPlot.panelVariablesFirst) {
+            Picker("Порядок панелей", selection: categoryPlotBinding.panelVariablesFirst) {
                 Text("Сначала измерение").tag(true)
                 Text("Сначала категория").tag(false)
             }
         }
         if byVariable || byCategory {
-            field("Строки панелей", text: $intervalPlot.panelRows, hint: "Авто")
-            field("Столбцы панелей", text: $intervalPlot.panelColumns, hint: "Авто")
-            field("Промежуток между панелями", text: $intervalPlot.panelMargin, hint: "От 0 до 0,25")
+            field("Строки панелей", text: categoryPlotBinding.panelRows, hint: "Авто")
+            field("Столбцы панелей", text: categoryPlotBinding.panelColumns, hint: "Авто")
+            field("Промежуток между панелями", text: categoryPlotBinding.panelMargin, hint: "От 0 до 0,25")
         }
     }
 
@@ -4627,18 +5679,18 @@ struct AnalysisInspector: View {
             return
         }
         if method == .probabilityPlot {
-            let inputs = numeric.filter { probabilityPlotInputs.contains($0.id) }.map(\.id)
-            let groups = sheet.columns.filter { probabilityPlotGroups.contains($0.id) && !inputs.contains($0.id) }.map(\.id)
+            let inputs = numeric.filter { probabilityPlot.inputs.contains($0.id) }.map(\.id)
+            let groups = sheet.columns.filter { probabilityPlot.groups.contains($0.id) && !inputs.contains($0.id) }.map(\.id)
             guard !inputs.isEmpty, groups.count <= 3 else {
                 error = "Выберите измерения и до трёх столбцов группировки."
                 return
             }
-            var lines = ["PPLOT " + inputs.joined(separator: " "), probabilityPlotDistribution.rawValue,
-                         probabilityPlotScale.rawValue]
-            if probabilityPlotPosition != .medianRank { lines.append(probabilityPlotPosition.command) }
-            let frequencies = probabilityPlotFrequency.map { [$0] }
-                ?? (inputs.count > 1 ? inputs.compactMap { probabilityPlotFrequencies[$0] } : [])
-            guard probabilityPlotFrequency != nil || frequencies.isEmpty || frequencies.count == inputs.count else {
+            var lines = ["PPLOT " + inputs.joined(separator: " "), probabilityPlot.distribution.rawValue,
+                         probabilityPlot.scale.rawValue]
+            if probabilityPosition.wrappedValue != .medianRank { lines.append(probabilityPosition.wrappedValue.command) }
+            let frequencies = probabilityPlot.frequency.map { [$0] }
+                ?? (inputs.count > 1 ? inputs.compactMap { probabilityPlot.frequencies[$0] } : [])
+            guard probabilityPlot.frequency != nil || frequencies.isEmpty || frequencies.count == inputs.count else {
                 error = "Выберите частоты для каждого измерения или укажите один общий столбец."
                 return
             }
@@ -4647,15 +5699,15 @@ struct AnalysisInspector: View {
                 let columns = groups.joined(separator: " ")
                 lines += ["SYMBOL " + columns, "FITD " + columns]
             }
-            if probabilityPlotOverlay && inputs.count > 1 { lines.append("OVERLAY") }
-            if !probabilityPlotIntervals { lines.append("NOCI") }
-            if probabilityPlotDistribution.hasThreshold && !probabilityPlotAdjustsThreshold {
+            if probabilityPlot.overlay && inputs.count > 1 { lines.append("OVERLAY") }
+            if !probabilityPlot.intervals { lines.append("NOCI") }
+            if probabilityPlot.distribution.hasThreshold && !probabilityPlot.adjustsThreshold {
                 lines.append("UATHRESHOLD")
             }
             do {
-                let supplied = try probabilityPlotDistribution.parameterHeaders.map { parameter in
-                    let key = probabilityPlotDistribution.rawValue + " " + parameter
-                    return try optionalNumber(probabilityPlotHistorical[key, default: ""], name: parameter)
+                let supplied = try probabilityPlot.distribution.parameterHeaders.map { parameter in
+                    let key = probabilityPlot.distribution.rawValue + " " + parameter
+                    return try optionalNumber(probabilityPlot.historical[key, default: ""], name: parameter)
                 }
                 if supplied.contains(where: { $0 != nil }) {
                     let arguments = supplied.map { $0.map { String($0) } ?? "*" }
@@ -4665,41 +5717,110 @@ struct AnalysisInspector: View {
                 self.error = error.localizedDescription
                 return
             }
-            if !graphBrushFilter.isEmpty, hasBrushedRows { lines += [graphBrushFilter, "BRUSHED"] }
-            runAnalysisCommand(lines)
+            let selectedRows = workspace.brushedRows(for: sheet)
+            do {
+                lines += try Self.marginalRowCommands(probabilityPlot.rowNumbers ?? "", exclude: probabilityPlot.excludeRows ?? false,
+                                                      hasBrush: probabilityPlot.brush != nil, condition: probabilityPlot.rowCondition)
+            } catch { self.error = error.localizedDescription; return }
+            if let brush = probabilityPlot.brush {
+                guard brush.matches(sheet: sheet, rows: selectedRows) else {
+                    error = Self.staleBrushMessage
+                    return
+                }
+                lines += [brush.mode, "BRUSHED"]
+            }
+            runAnalysisCommand(lines, brushedRows: selectedRows)
             return
         }
         if method == .empiricalCDF {
-            let ids = numeric.filter { ecdfInputs.contains($0.id) }.map(\.id)
-            let groups = sheet.columns.filter { ecdfGroups.contains($0.id) }.map(\.id)
+            let ids = sheet.columns.filter { $0.kind != .text && ecdf.inputs.contains($0.id) }.map(\.id)
+            let groups = sheet.columns.filter { ecdf.groups.contains($0.id) }.map(\.id)
             guard !ids.isEmpty, groups.count <= 3 else { error = "Выберите переменные и до трёх столбцов группировки."; return }
-            var lines = ["ECDF " + ids.joined(separator: " "), ecdfPercent ? "PERCENT" : "PROBABILITY"]
+            let selectedRows = workspace.brushedRows(for: sheet)
+            if let brush = ecdf.brush, !brush.matches(sheet: sheet, rows: selectedRows) {
+                error = Self.staleBrushMessage
+                return
+            }
+            var lines = ["ECDF " + ids.joined(separator: " "), ecdf.percent ? "PERCENT" : "PROBABILITY"]
             if !groups.isEmpty { lines.append("CONNECT " + groups.joined(separator: " ")) }
-            if let ecdfFrequency { lines.append("FREQUENCY " + ecdfFrequency) }
-            if ecdfOverlay { lines.append("OVERLAY") }
-            if !ecdfFit.isEmpty {
-                lines += ["DISTRIBUTION", ecdfFit]
+            if let frequency = ecdf.frequency { lines.append("FREQUENCY " + frequency) }
+            if ecdf.overlay { lines.append("OVERLAY") }
+            do {
+                let panels = sheet.columns.filter { ecdf.panels?.contains($0.id) == true }.map(\.id)
+                if ecdf.panelVariables == true || !panels.isEmpty {
+                    let split = ecdf.splitPanels == true && !panels.isEmpty
+                    if split {
+                        if ecdf.panelVariables == true { lines.append("PANEL") }
+                        lines.append((["SEPARATE"] + panels).joined(separator: " "))
+                        if ecdf.hideSeparateSubtitle == true { lines.append("NOSEPSUBTITLE") }
+                    } else {
+                        lines.append((["PANEL"] + panels).joined(separator: " "))
+                    }
+                    if !split && ids.count > 1 && !ecdf.overlay && !panels.isEmpty, let first = ecdf.panelVariablesFirst {
+                        lines.append(first ? "VFIRST" : "VLAST")
+                    }
+                    if (!split || ecdf.panelVariables == true) && (!(ecdf.panelRows ?? "").isEmpty || !(ecdf.panelColumns ?? "").isEmpty) {
+                        let rows = try integer(ecdf.panelRows ?? "", name: "Строки панелей")
+                        let columns = try integer(ecdf.panelColumns ?? "", name: "Столбцы панелей")
+                        lines.append("RC \(rows) \(columns)")
+                    }
+                    if (!split || ecdf.panelVariables == true) && !(ecdf.panelMargin ?? "").isEmpty {
+                        lines.append("MARGIN \(try number(ecdf.panelMargin ?? "", name: "Промежуток между панелями"))")
+                    }
+                }
+                lines += try Self.marginalLabelCommands(title: ecdf.title, x: nil, y: nil,
+                                                        subtitles: [ecdf.subtitle1, ecdf.subtitle2] + (ecdf.extraSubtitles ?? []).map(Optional.some),
+                                                        footnotes: [ecdf.footnote1, ecdf.footnote2] + (ecdf.extraFootnotes ?? []).map(Optional.some))
+                lines += try Self.ecdfAxisLabelCommands(axis: 1, text: ecdf.xLabel, column: ecdf.xLabelColumn, sheet: sheet)
+                lines += try Self.ecdfAxisLabelCommands(axis: 2, text: ecdf.yLabel, column: ecdf.yLabelColumn, sheet: sheet)
+                lines += try Self.marginalReferenceCommands([ecdf.xReferences, ecdf.yReferences])
+                if ecdf.majorGrid == false { lines.append("NOGRID") }
+                if ecdf.noFrame == true { lines.append("NOFRAME") }
+                let sameAxes = [(1, ecdf.sameX), (2, ecdf.sameY)].compactMap { $0.1 == true ? String($0.0) : nil }
+                if !sameAxes.isEmpty { lines.append("SAME " + sameAxes.joined(separator: " ")) }
+                lines += try Self.marginalScaleCommands([ecdf.xMinimum, ecdf.xMaximum, ecdf.yMinimum, ecdf.yMaximum])
+                lines += try Self.ecdfTickCommands([ecdf.xTicks, ecdf.yTicks])
+                lines += try Self.marginalMajorTickCommands([ecdf.xMajorTickCount, ecdf.yMajorTickCount], ticks: [ecdf.xTicks, ecdf.yTicks])
+                lines += try Self.marginalMinorTickCommands([ecdf.xMinorTickCount, ecdf.yMinorTickCount], grid: [ecdf.xMinorGrid ?? false, ecdf.yMinorGrid ?? false])
+                lines += try Self.marginalLowDisplayCommands([ecdf.xLowDisplay ?? [true, true, true, false], ecdf.yLowDisplay ?? [true, true, true, false]])
+                lines += try Self.marginalHighDisplayCommands([ecdf.xHighDisplay ?? [true, false, false, false], ecdf.yHighDisplay ?? [true, false, false, false]])
+                lines += try Self.marginalRowCommands(ecdf.rowNumbers ?? "", exclude: ecdf.excludeRows ?? false,
+                                                      hasBrush: ecdf.brush != nil, condition: ecdf.rowCondition)
+            } catch { self.error = error.localizedDescription; return }
+            if !ecdf.fit.isEmpty {
+                lines += ["DISTRIBUTION", ecdf.fit]
                 do {
-                    let percentages = try ecdfPercentiles.split(whereSeparator: \.isWhitespace).map {
+                    if ecdf.fit == "NORMAL" {
+                        let mean = try optionalNumber(ecdf.historicalMean ?? "", name: "Среднее")
+                        let deviation = try optionalNumber(ecdf.historicalStDev ?? "", name: "Стандартное отклонение")
+                        lines += try Self.ecdfHistoricalCommands(mean: mean, deviation: deviation)
+                    } else if let family = CapabilityDistribution(rawValue: ecdf.fit), family != .foldedNormal {
+                        let values = try family.parameters.map { parameter in
+                            let key = family.rawValue + " " + parameter.rawValue
+                            return try optionalNumber(ecdf.historicalParameters?[key] ?? "", name: parameter.rawValue)
+                        }
+                        lines += try Self.ecdfHistoricalCommands(values: values, parameters: family.parameters)
+                    }
+                    let percentages = try ecdf.percentiles.split(whereSeparator: \.isWhitespace).map {
                         try number(String($0), name: "Процентили")
                     }
-                    let values = try ecdfReferenceValues.split(whereSeparator: \.isWhitespace).map {
+                    let values = try ecdf.referenceValues.split(whereSeparator: \.isWhitespace).map {
                         try number(String($0), name: "Значения X")
                     }
                     if !percentages.isEmpty { lines.append("PTILES " + percentages.map { String($0) }.joined(separator: " ")) }
                     if !values.isEmpty { lines += ["PTILES " + values.map { String($0) }.joined(separator: " "), "DVALUE"] }
                 } catch { self.error = error.localizedDescription; return }
             }
-            if !graphBrushFilter.isEmpty, hasBrushedRows { lines += [graphBrushFilter, "BRUSHED"] }
-            runAnalysisCommand(lines)
+            if let brush = ecdf.brush { lines += [brush.mode, "BRUSHED"] }
+            runAnalysisCommand(lines, brushedRows: selectedRows)
             return
         }
         if method == .distributionPlot {
             do {
-                var lines = ["DPLOT"] + (try distributionPlot.commands(number: number))
-                if comparesDistributions {
-                    lines += try comparisonDistribution.commands(number: number)
-                    if separatesDistributions { lines.append("SEPARATE") }
+                var lines = ["DPLOT"] + (try distributionPlot.primary.commands(number: number))
+                if distributionPlot.compares {
+                    lines += try distributionPlot.comparison.commands(number: number)
+                    if distributionPlot.separates { lines.append("SEPARATE") }
                 }
                 runAnalysisCommand(lines)
             } catch { self.error = error.localizedDescription }
@@ -4739,7 +5860,7 @@ struct AnalysisInspector: View {
             return
         }
         if method == .marginalPlot || method == .scatterPlot {
-            guard let y = marginalY, let x = marginalX,
+            guard let y = pairedPlot.y, let x = pairedPlot.x,
                   inputColumns.contains(where: { $0.id == y }), inputColumns.contains(where: { $0.id == x }) else {
                 error = "Выберите столбцы для осей X и Y."
                 return
@@ -4747,23 +5868,45 @@ struct AnalysisInspector: View {
             let command = method == .scatterPlot ? "PLOT" : "MARGPLOT"
             var lines = ["\(command) \(y) * \(x)"]
             if method == .marginalPlot {
-                lines.append("OPTION \(marginalStyle.rawValue)")
-                if marginalAxes != .both { lines.append("MARGIN \(marginalAxes.rawValue)") }
+                lines.append("OPTION \(pairedPlot.style.rawValue)")
+                if pairedPlot.style == .histogram && pairedPlot.histogramLabels == true { lines.append("HLABEL") }
+                if pairedPlot.margins != .both { lines.append("MARGIN \(pairedPlot.margins.rawValue)") }
             } else {
-                let groups = sheet.columns.filter { scatterGroups.contains($0.id) && $0.id != x && $0.id != y }
+                let groups = sheet.columns.filter { pairedPlot.groups.contains($0.id) && $0.id != x && $0.id != y }
                 guard groups.count <= 3 else {
                     error = "Выберите не более трёх столбцов группировки."
                     return
                 }
-                let suffix = groups.isEmpty ? "" : " " + groups.map(\.id).joined(separator: " ")
-                if !groups.isEmpty || scatterRegression { lines.append("SYMBOL" + suffix) }
-                if scatterRegression { lines.append("REGRESS" + suffix) }
+                do { lines += try GraphBuilder.scatterDisplayCommands(groups: groups.map(\.id), fittedLine: pairedPlot.regression,
+                    types: pairedPlot.symbolType, colors: pairedPlot.symbolColor, sizes: pairedPlot.symbolSize, sheet: sheet) }
+                catch { self.error = error.localizedDescription; return }
             }
-            if let frequency = marginalFrequency { lines.append("FREQUENCY \(frequency)") }
-            if !graphBrushFilter.isEmpty, hasBrushedRows {
-                lines += [graphBrushFilter, "BRUSHED"]
+            do {
+                if method == .marginalPlot && [pairedPlot.symbolType, pairedPlot.symbolColor, pairedPlot.symbolSize].contains(where: { !($0 ?? "").isEmpty }) {
+                    lines.append("SYMBOL")
+                    if let type = pairedPlot.symbolType, !type.isEmpty { lines.append("TYPE \(try integer(type, name: "Форма символа"))") }
+                    if let color = pairedPlot.symbolColor, !color.isEmpty { lines.append("COLOR \(try integer(color, name: "Цвет символа"))") }
+                    if let size = pairedPlot.symbolSize, !size.isEmpty { lines.append("SIZE \(try number(size, name: "Размер символа"))") }
+                }
+                lines += try Self.pairedPlotOptionCommands(pairedPlot)
+            } catch {
+                self.error = error.localizedDescription
+                return
             }
-            runAnalysisCommand(lines)
+            if let frequency = pairedPlot.frequency { lines.append("FREQUENCY \(frequency)") }
+            let selectedRows = workspace.brushedRows(for: sheet)
+            do {
+                lines += try Self.marginalRowCommands(pairedPlot.rowNumbers ?? "", exclude: pairedPlot.excludeRowNumbers ?? false,
+                                                      hasBrush: pairedPlot.brush != nil, condition: pairedPlot.rowCondition)
+            } catch { self.error = error.localizedDescription; return }
+            if let brush = pairedPlot.brush {
+                guard brush.matches(sheet: sheet, rows: selectedRows) else {
+                    error = Self.staleBrushMessage
+                    return
+                }
+                lines += [brush.mode, "BRUSHED"]
+            }
+            runAnalysisCommand(lines, brushedRows: selectedRows)
             return
         }
         if method == .pieChart {
@@ -4856,12 +5999,12 @@ struct AnalysisInspector: View {
         }
         if method == .stem {
             do {
-                let ids = inputColumns.filter { stemResponses.contains($0.id) }.map(\.id)
+                let ids = inputColumns.filter { stem.responses.contains($0.id) }.map(\.id)
                 guard !ids.isEmpty else { throw SigmaError.invalid("Выберите столбец измерений.") }
                 var lines = ["STEM " + ids.joined(separator: " ")]
-                if let stemBy { lines.append("BY " + stemBy) }
-                else if stemTrim { lines.append("TRIM") }
-                if let step = try optionalNumber(stemIncrement, name: "Шаг между строками") { lines.append("INCREMENT " + String(step)) }
+                if let by = stem.by { lines.append("BY " + by) }
+                else if stem.trim { lines.append("TRIM") }
+                if let step = try optionalNumber(stem.increment, name: "Шаг между строками") { lines.append("INCREMENT " + String(step)) }
                 runAnalysisCommand(lines)
             } catch { self.error = error.localizedDescription }
             return
@@ -5598,15 +6741,15 @@ struct AnalysisInspector: View {
 
     private func runCategoryPlot(_ verb: String) {
         do {
-            let input = intervalPlot
+            let selectedRows = method == .dotPlot ? workspace.brushedRows(for: sheet) : nil
+            let input = categoryPlot
             let responses = sheet.columns.filter { input.responses.contains($0.id) && $0.kind != .text }.map(\.id)
-            let groups = sheet.columns.filter { input.groups.contains($0.id) && !input.responses.contains($0.id) }.map(\.id)
+            let groups = method == .dotPlot ? orderedDotGroups :
+                sheet.columns.filter { input.groups.contains($0.id) && !input.responses.contains($0.id) }.map(\.id)
             let by = sheet.columns.filter {
                 input.by.contains($0.id) && !input.responses.contains($0.id) && !groups.contains($0.id)
             }.map(\.id)
-            guard !responses.isEmpty, groups.count <= 4 else {
-                throw SigmaError.invalid("Выберите столбцы измерений и до четырёх группирующих столбцов.")
-            }
+            try Self.validateCategoryGroups(method: method, responses: responses, groups: groups)
             let grouping = groups.isEmpty ? "" : " * " + groups.joined(separator: " ")
             var lines = [verb + " " + responses.joined(separator: " ") + grouping]
             if method == .intervalPlot {
@@ -5625,10 +6768,18 @@ struct AnalysisInspector: View {
                 if input.pooled { lines.append("POOL") }
                 if input.side != .twoSided { lines.append(input.side == .less ? "SIDE -1" : "SIDE 1") }
             } else if method == .dotPlot {
-                if !graphBrushFilter.isEmpty, hasBrushedRows { lines += [graphBrushFilter, "BRUSHED"] }
-                switch dotIntervalInput {
+                lines += try Self.marginalLabelCommands(title: dotPlot.title, x: dotPlot.xLabel, y: dotPlot.yLabel,
+                                                        subtitles: [dotPlot.subtitle] + (dotPlot.extraSubtitles ?? []).map(Optional.some),
+                                                        footnotes: [dotPlot.footnote] + (dotPlot.extraFootnotes ?? []).map(Optional.some))
+                if let brush = dotPlot.brush {
+                    guard brush.matches(sheet: sheet, rows: selectedRows ?? []) else {
+                        throw SigmaError.invalid(Self.staleBrushMessage)
+                    }
+                    lines += [brush.mode, "BRUSHED"]
+                }
+                switch dotPlot.intervalInput {
                 case .count:
-                    let tokens = dotIntervals.split(whereSeparator: { $0.isWhitespace })
+                    let tokens = dotPlot.intervals.split(whereSeparator: { $0.isWhitespace })
                     if !tokens.isEmpty {
                         let counts = try tokens.map { try integer(String($0), name: "Число интервалов") }
                         guard counts.count <= 2, let low = counts.first, let high = counts.last,
@@ -5638,18 +6789,18 @@ struct AnalysisInspector: View {
                         lines.append("NINTERVAL " + counts.map(String.init).joined(separator: " "))
                     }
                 case .boundaries, .centers:
-                    let boundaries = dotIntervalInput == .boundaries
-                    let input = boundaries ? dotBoundaries : dotCenters
+                    let boundaries = dotPlot.intervalInput == .boundaries
+                    let input = boundaries ? dotPlot.boundaries : dotPlot.centers
                     let tokens = input.replacingOccurrences(of: ",", with: ".").split { $0.isWhitespace || $0 == ";" }
                     guard !tokens.isEmpty, tokens.allSatisfy({ token in
                         token.contains(where: { $0.isNumber }) && token.allSatisfy { "0123456789+-.eE:/".contains($0) }
                     }) else { throw SigmaError.invalid("Введите числа через пробел или диапазон в формате начало:конец/шаг.") }
                     lines.append((boundaries ? "CUTPOINT " : "MIDPOINT ") + tokens.joined(separator: " "))
                 }
-                if dotStack, !groups.isEmpty { lines.append("STACK 1") }
+                if dotPlot.stack, !groups.isEmpty { lines.append("STACK 1") }
             } else {
                 if method == .individualPlot {
-                    if !graphBrushFilter.isEmpty, hasBrushedRows { lines += [graphBrushFilter, "BRUSHED"] }
+                    lines += Self.graphBrushCommands(graphBrushFilter)
                     if input.jitterPoints {
                         let x = try optionalNumber(input.jitterX, name: "Смещение по X")
                         let y = try optionalNumber(input.jitterY, name: "Смещение по Y")
@@ -5687,6 +6838,11 @@ struct AnalysisInspector: View {
                 let mode = input.splitBy ? "SEPARATE" : "PANEL"
                 lines.append("\(mode) " + by.joined(separator: " "))
             }
+            if method == .dotPlot && dotPlot.variablesLast == true &&
+                Self.canOrderDotVariables(responseCount: responses.count, groupCount: groups.count,
+                                          overlay: input.layout == .overlay, hasPanels: !by.isEmpty, stack: dotPlot.stack) {
+                lines.append("VLAST")
+            }
             let byVariable = responses.count > 1 && input.layout == .panels
             let byCategory = !by.isEmpty && !input.splitBy
             if byVariable && byCategory { lines.append(input.panelVariablesFirst ? "VFIRST" : "VLAST") }
@@ -5704,7 +6860,7 @@ struct AnalysisInspector: View {
             if input.sameY, method == .dotPlot || sheet.columns.filter({ input.responses.contains($0.id) }).allSatisfy({ $0.kind == .numeric }) {
                 lines.append(method == .dotPlot ? "SAME 1" : "SAME 2")
             }
-            runAnalysisCommand(lines)
+            runAnalysisCommand(lines, brushedRows: selectedRows)
         } catch { self.error = error.localizedDescription }
     }
 
@@ -5949,11 +7105,12 @@ struct AnalysisInspector: View {
         } catch { self.error = error.localizedDescription }
     }
 
-    private func runAnalysisCommand(_ lines: [String]) {
+    private func runAnalysisCommand(_ lines: [String], brushedRows selectedRows: IndexSet? = nil) {
         let command = lines.joined(separator: ";\n") + "."
         let source = sheet
-        let selections = hasBrushedRows
-            ? [source.id: SessionCommands.BrushedSelection(revision: source.dataRevision, rows: brushedRows)] : [:]
+        let rows = selectedRows ?? workspace.brushedRows(for: source)
+        let selections = !rows.isEmpty
+            ? [source.id: SessionCommands.BrushedSelection(revision: source.dataRevision, rows: rows)] : [:]
         startAnalyses {
             let output = try await SessionCommands.executeInBackground(
                 command, workbook: Workbook(name: source.name, sheets: [source]), sheetID: source.id, brushedSelections: selections)
@@ -5962,45 +7119,55 @@ struct AnalysisInspector: View {
         }
     }
 
+    static func bubbleBrushCommands(_ brush: ECDFBrush?, sheet: Worksheet, rows: IndexSet) throws -> [String] {
+        guard let brush else { return [] }
+        guard brush.matches(sheet: sheet, rows: rows) else { throw SigmaError.invalid(staleBrushMessage) }
+        return graphBrushCommands(brush.mode)
+    }
+
     private func runBubblePlot() {
         do {
             let inputs = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
-            guard let x = bubbleX, let y = bubbleY, let size = bubbleSize,
+            guard let x = bubble.x, let y = bubble.y, let size = bubble.size,
                   inputs.contains(x), inputs.contains(y), inputs.contains(size) else {
                 throw SigmaError.invalid("Выберите столбцы X, Y и размеров пузырьков.")
             }
-            let groups = sheet.columns.filter { bubbleGroups.contains($0.id) }.map(\.id)
-            let panels = sheet.columns.filter { bubblePanels.contains($0.id) }.map(\.id)
+            let groups = sheet.columns.filter { bubble.groups.contains($0.id) }.map(\.id)
+            let panels = sheet.columns.filter { bubble.panels.contains($0.id) }.map(\.id)
             guard groups.count <= 3, panels.count <= 2 else {
                 throw SigmaError.invalid("Выберите не более трёх столбцов группировки и двух столбцов для панелей.")
             }
             var lines = ["BUBBLEPLOT \(y) * \(x)", "BSIZE \(size)"]
             if !groups.isEmpty { lines.append("BSYMBOL " + groups.joined(separator: " ")) }
-            if bubbleUsesSymbolSizes { lines.append("NOSCALE") }
-            else if let limit = try optionalNumber(bubbleMaximum, name: "Максимальный размер"), limit != 20 {
+            if bubble.usesSymbolSizes { lines.append("NOSCALE") }
+            else if let limit = try optionalNumber(bubble.maximum, name: "Максимальный размер"), limit != 20 {
                 lines.append("BSCALE \(limit)")
             }
             if !panels.isEmpty { lines.append("PANEL " + panels.joined(separator: " ")) }
-            if !bubbleLegend { lines.append("NOLEGEND") }
-            if bubbleLogX { lines += ["SCALE 1", "LOGS 10"] }
-            if bubbleLogY { lines += ["SCALE 2", "LOGS 10"] }
-            if bubbleRowLabels { lines += ["DATLAB", "ROWNUM"] }
-            runAnalysisCommand(lines)
+            if !bubble.legend { lines.append("NOLEGEND") }
+            if bubble.logX { lines += ["SCALE 1", "LOGS 10"] }
+            if bubble.logY { lines += ["SCALE 2", "LOGS 10"] }
+            if bubble.rowLabels { lines += ["DATLAB", "ROWNUM"] }
+            lines += try Self.marginalLabelCommands(title: bubble.title, x: bubble.xLabel, y: bubble.yLabel,
+                                                     subtitles: [bubble.subtitle], footnotes: [bubble.footnote])
+            let rows = workspace.brushedRows(for: sheet)
+            lines += try Self.bubbleBrushCommands(bubble.brush, sheet: sheet, rows: rows)
+            runAnalysisCommand(lines, brushedRows: rows)
         } catch { self.error = error.localizedDescription }
     }
 
     private func runScatter3D(surface: Bool) {
         do {
             let ids = Set(numeric.map(\.id))
-            guard let x = scatter3DX, let y = scatter3DY, x != y, ids.contains(x), ids.contains(y) else {
+            guard let x = threeDimensional.x, let y = threeDimensional.y, x != y, ids.contains(x), ids.contains(y) else {
                 throw SigmaError.invalid("Выберите разные числовые столбцы X и Y.")
             }
-            let z = numeric.filter { scatter3DResponses.contains($0.id) && $0.id != x && $0.id != y }.map(\.id)
-            guard !z.isEmpty, surface || scatter3DSymbols || scatter3DProjections else {
+            let z = numeric.filter { threeDimensional.responses.contains($0.id) && $0.id != x && $0.id != y }.map(\.id)
+            guard !z.isEmpty, surface || threeDimensional.symbols || threeDimensional.projections else {
                 throw SigmaError.invalid("Выберите отклики Z и способ отображения.")
             }
             let groups = surface ? [] : sheet.columns.map(\.id).filter {
-                scatter3DGroups.contains($0) && $0 != x && $0 != y && !z.contains($0)
+                threeDimensional.groups.contains($0) && $0 != x && $0 != y && !z.contains($0)
             }
             guard groups.count <= 3 else { throw SigmaError.invalid("Выберите до трёх столбцов группировки.") }
             let responses = z.joined(separator: " ")
@@ -6008,46 +7175,54 @@ struct AnalysisInspector: View {
             let verb = surface ? "SURFACEPLOT" : "PLTX"
             var lines = ["\(verb) (\(responses)) * \(y) * \(x)"]
             if surface {
-                if surface3DWireframe { lines.append("WIREFRAME") }
-                if let xMesh = try optionalNumber(surface3DMeshX, name: "Узлы X") { lines.append("NMESH 1 \(xMesh)") }
-                if let yMesh = try optionalNumber(surface3DMeshY, name: "Узлы Y") { lines.append("NMESH 2 \(yMesh)") }
-                if surface3DPolynomial {
+                if threeDimensional.wireframe { lines.append("WIREFRAME") }
+                if let xMesh = try optionalNumber(threeDimensional.meshX, name: "Узлы X") { lines.append("NMESH 1 \(xMesh)") }
+                if let yMesh = try optionalNumber(threeDimensional.meshY, name: "Узлы Y") { lines.append("NMESH 2 \(yMesh)") }
+                if threeDimensional.polynomial {
                     lines.append("APOLYNOMIAL")
-                    if let value = try optionalNumber(surface3DBoundary, name: "За границей сетки") { lines.append("BOUNDARY \(value)") }
+                    if let value = try optionalNumber(threeDimensional.boundary, name: "За границей сетки") { lines.append("BOUNDARY \(value)") }
                 } else {
-                    if let power = try optionalNumber(surface3DPower, name: "Степень веса") { lines.append("POWER \(power)") }
-                    if !surface3DStandardize { lines.append("NOSTANDARDIZE") }
+                    if let power = try optionalNumber(threeDimensional.power, name: "Степень веса") { lines.append("POWER \(power)") }
+                    if !threeDimensional.standardize { lines.append("NOSTANDARDIZE") }
                 }
-                if !surface3DWireframe, let value = try optionalNumber(surface3DBrightness, name: "Яркость") {
+                if !threeDimensional.wireframe, let value = try optionalNumber(threeDimensional.brightness, name: "Яркость") {
                     lines.append("LBRIGHT \(value)")
                 }
                 lines.append("SFIT")
             }
-            if surface ? surface3DSymbols : scatter3DSymbols { lines.append("SYMBOL" + suffix) }
-            if surface ? surface3DProjections : scatter3DProjections {
-                lines += ["PROJECT" + suffix, "DIRECTION \(scatter3DDirection)"]
-                if let base = try optionalNumber(scatter3DBase, name: "База проекции") { lines.append("BASE \(base)") }
+            if surface ? threeDimensional.surfaceSymbols : threeDimensional.symbols {
+                lines.append("SYMBOL" + suffix)
+                lines += try Self.threeDimensionalSymbolCommands(types: threeDimensional.symbolTypes, colors: threeDimensional.symbolColors, sheet: sheet)
+                if let size = try optionalNumber(threeDimensional.symbolSize ?? "", name: "Размер символов") { lines.append("SIZE \(size)") }
             }
-            if scatter3DBox != 1 { lines.append("VBOX \(scatter3DBox)") }
-            if !surface, !scatter3DLegend { lines.append("NOLEGEND") }
-            if !surface, scatter3DOmitMissing { lines.append("NOMISS") }
+            if surface ? threeDimensional.surfaceProjections : threeDimensional.projections {
+                lines += ["PROJECT" + suffix, "DIRECTION \(threeDimensional.direction)"]
+                if let base = try optionalNumber(threeDimensional.base, name: "База проекции") { lines.append("BASE \(base)") }
+            }
+            if threeDimensional.box != 1 { lines.append("VBOX \(threeDimensional.box)") }
+            if !surface, !threeDimensional.legend { lines.append("NOLEGEND") }
+            if !surface, threeDimensional.omitMissing { lines.append("NOMISS") }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
+    }
+
+    static func threeDimensionalSymbolCommands(types: String?, colors: String?, sheet: Worksheet) throws -> [String] {
+        try GraphBuilder.symbolCommands(types: types, colors: colors, sizes: nil, sheet: sheet)
     }
 
     private func runContourPlot() {
         do {
             let ids = Set(numeric.map(\.id))
-            guard let x = contourX, let y = contourY, x != y, ids.contains(x), ids.contains(y) else {
+            guard let x = contour.x, let y = contour.y, x != y, ids.contains(x), ids.contains(y) else {
                 throw SigmaError.invalid("Выберите разные числовые столбцы X и Y.")
             }
-            let responses = numeric.filter { $0.id != x && $0.id != y && contourResponses.contains($0.id) }
-            guard !responses.isEmpty, contourAreas || contourLines || contourSymbols else {
+            let responses = numeric.filter { $0.id != x && $0.id != y && contour.responses.contains($0.id) }
+            guard !responses.isEmpty, contour.areas || contour.lines || contour.symbols else {
                 throw SigmaError.invalid("Выберите отклики Z и хотя бы один способ отображения.")
             }
             let responseIDs = responses.map(\.id).joined(separator: " ")
             var lines = ["CONTOURPLOT (\(responseIDs)) * \(y) * \(x)"]
-            let levels = try contourLevels.split(whereSeparator: \.isWhitespace).map { token -> String in
+            let levels = try contour.levels.split(whereSeparator: \.isWhitespace).map { token -> String in
                 guard let value = try optionalNumber(String(token), name: "Уровень Z") else {
                     throw SigmaError.invalid("Укажите числовые уровни Z через пробел.")
                 }
@@ -6055,22 +7230,22 @@ struct AnalysisInspector: View {
             }
             if !levels.isEmpty {
                 lines.append("LEVELS " + levels.joined(separator: " "))
-            } else if let count = try optionalNumber(contourLevelCount, name: "Число уровней") {
+            } else if let count = try optionalNumber(contour.levelCount, name: "Число уровней") {
                 lines.append("NLEVELS \(count)")
             }
-            if let count = try optionalNumber(contourMeshX, name: "Узлы X") { lines.append("NMESH 1 \(count)") }
-            if let count = try optionalNumber(contourMeshY, name: "Узлы Y") { lines.append("NMESH 2 \(count)") }
-            if contourPolynomial {
+            if let count = try optionalNumber(contour.meshX, name: "Узлы X") { lines.append("NMESH 1 \(count)") }
+            if let count = try optionalNumber(contour.meshY, name: "Узлы Y") { lines.append("NMESH 2 \(count)") }
+            if contour.polynomial {
                 lines.append("APOLYNOMIAL")
-                if let value = try optionalNumber(contourBoundary, name: "За границей сетки") { lines.append("BOUNDARY \(value)") }
+                if let value = try optionalNumber(contour.boundary, name: "За границей сетки") { lines.append("BOUNDARY \(value)") }
             } else {
-                if let power = try optionalNumber(contourPower, name: "Степень веса") { lines.append("POWER \(power)") }
-                if !contourStandardize { lines.append("NOSTANDARDIZE") }
+                if let power = try optionalNumber(contour.power, name: "Степень веса") { lines.append("POWER \(power)") }
+                if !contour.standardize { lines.append("NOSTANDARDIZE") }
             }
-            if contourAreas { lines.append("AREA") }
-            if contourLines { lines.append("CONNECT") }
-            if contourSymbols { lines.append("SYMBOL") }
-            if !contourLegend { lines.append("NOLEGEND") }
+            if contour.areas { lines.append("AREA") }
+            if contour.lines { lines.append("CONNECT") }
+            if contour.symbols { lines.append("SYMBOL") }
+            if !contour.legend { lines.append("NOLEGEND") }
             runAnalysisCommand(lines)
         } catch { self.error = error.localizedDescription }
     }
@@ -6155,33 +7330,33 @@ struct AnalysisInspector: View {
             let valid = Set(numeric.map(\.id))
             let invalid = SigmaError.invalid("Выберите числовые столбцы для осей X и Y.")
             let arguments: String
-            if binnedAllPairs {
-                let xs = numeric.filter { binnedX.contains($0.id) }.map(\.id)
-                let ys = numeric.filter { binnedY.contains($0.id) }.map(\.id)
+            if binned.allPairs {
+                let xs = numeric.filter { binned.x.contains($0.id) }.map(\.id)
+                let ys = numeric.filter { binned.y.contains($0.id) }.map(\.id)
                 guard !xs.isEmpty, !ys.isEmpty else { throw invalid }
                 arguments = "(\(ys.joined(separator: " "))) * (\(xs.joined(separator: " ")))"
             } else {
-                arguments = try binnedPairs.map { pair in
+                arguments = try binned.pairs.map { pair in
                     guard let x = pair.x, let y = pair.y, valid.contains(x), valid.contains(y) else { throw invalid }
                     return "\(y) * \(x)"
                 }.joined(separator: " ")
             }
             var lines = ["NPLOT " + arguments, "BINNED"]
-            if let mean = binnedMean, valid.contains(mean) { lines.append("MEAN " + mean) }
-            let groups = sheet.columns.filter { binnedGroups.contains($0.id) }.map(\.id)
+            if let mean = binned.mean, valid.contains(mean) { lines.append("MEAN " + mean) }
+            let groups = sheet.columns.filter { binned.groups.contains($0.id) }.map(\.id)
             if !groups.isEmpty {
                 lines.append("MULTIPLE " + groups.joined(separator: " "))
-                if groups.count > 1, binnedIndependent { lines.append("INDEPENDENT") }
+                if groups.count > 1, binned.independent { lines.append("INDEPENDENT") }
             }
-            if binnedLogX { lines += ["SCALE 1", "LOGSK 10"] }
-            if binnedLogY { lines += ["SCALE 2", "LOGSK 10"] }
+            if binned.logX { lines += ["SCALE 1", "LOGSK 10"] }
+            if binned.logY { lines += ["SCALE 2", "LOGSK 10"] }
             lines.append("GRADIENT")
-            if binnedGradient == .diverging {
-                if let center = try optionalNumber(binnedCenter, name: "Центр шкалы") {
+            if binned.gradient == BinnedScatterPlot.Gradient.diverging.rawValue {
+                if let center = try optionalNumber(binned.center, name: "Центр шкалы") {
                     lines.append("DIVERGING \(center)")
                 }
-            } else { lines.append("SEQUENTIAL \(binnedGradient.rawValue)") }
-            let shared = zip([binnedSameX, binnedSameY, binnedSameGradient], [1, 2, 3]).compactMap { enabled, axis in
+            } else { lines.append("SEQUENTIAL \(binned.gradient)") }
+            let shared = zip([binned.sameX, binned.sameY, binned.sameGradient], [1, 2, 3]).compactMap { enabled, axis in
                 enabled ? String(axis) : nil
             }
             if !shared.isEmpty { lines.append("SAME " + shared.joined(separator: " ")) }
@@ -6294,8 +7469,8 @@ struct AnalysisInspector: View {
             switch method {
             case .timeSeriesPlot:
                 let form = timeSeriesPlotForm, source = sheet
-                let subset: TimeSeriesPlot.Subset? = hasBrushedRows && !graphBrushFilter.isEmpty
-                    ? .init(include: graphBrushFilter == "INCLUDE", rows: Set(brushedRows)) : nil
+                let rows = workspace.brushedRows(for: source)
+                let subset = try Self.graphBrushSubset(graphBrushFilter, rows: rows)
                 startAnalysis { try form.run(primary: first, in: source, subset: subset, cancellation: Task.checkCancellation) }
             case .seriesLag:
                 let columns = [first] + sheet.columns.filter { $0.id != first.id && lagOtherColumns.contains($0.id) }
@@ -7065,6 +8240,10 @@ struct AnalysisInspector: View {
             let rules = (geometric ? geometricTests : timeTests).sorted()
             let options = try ControlChartOptions(tests: Set(rules), limitWidth: number(eventWidth, name: "Ширина границ"))
             let dateInput = geometric ? geometricInput == .dates : timeInput == .dates
+            let percentiles = try SessionCommands.rareEventPercentiles(eventPercentiles, in: sheet)
+            let display = RareEventDisplaySettings(percentiles: percentiles.values,
+                lower: try optionalNumber(eventLowerBound, name: "Нижний ограничитель"),
+                upper: try optionalNumber(eventUpperBound, name: "Верхний ограничитель"))
             var parameters: [String]
             let fit: RareEventStageFit
             if geometric {
@@ -7072,7 +8251,7 @@ struct AnalysisInspector: View {
                 fit = try ControlCharts.fitRareEventStages(source.numbers, stage: selection.column, starts: selection.starts,
                                                            chronological: dateInput) { values, _ in
                     try ControlCharts.geometric(values, input: geometricInput, probability: probability, benneyan: benneyan,
-                                                options: options).stageStatistics
+                                                options: options, display: display).stageStatistics
                 }
                 let input: String = switch geometricInput {
                 case .dates: "Даты событий"
@@ -7088,7 +8267,7 @@ struct AnalysisInspector: View {
                 fit = try ControlCharts.fitRareEventStages(source.numbers, stage: selection.column, starts: selection.starts,
                                                            chronological: dateInput) { values, _ in
                     try ControlCharts.eventTime(values, input: timeInput, distribution: timeDistribution, shape: shape,
-                                                 scale: scale, options: options).stageStatistics
+                                                 scale: scale, options: options, display: display).stageStatistics
                 }
                 let input: String = switch timeInput {
                 case .dates: "Дата и время событий"
@@ -7100,9 +8279,27 @@ struct AnalysisInspector: View {
                 if let shape { parameters.append("Историческая форма \(shape.formatted())") }
                 if let scale { parameters.append("Исторический масштаб \(scale.formatted())") }
             }
-            let ids = [source.id, selection.column?.id, selection.valuesSource].compactMap { $0 }
+            var displayCount: Int?
+            if !geometric, timeShowsLastObservations {
+                let count = try integer(timeObservationCount, name: "Число наблюдений")
+                guard count > 0 else { throw SigmaError.invalid("Число наблюдений должно быть больше нуля.") }
+                displayCount = count
+            }
+            var split: RareEventSplit?
+            if !geometric {
+                switch timeSplit {
+                case .none: break
+                case .stages: split = .stages
+                case .size:
+                    let size = try integer(timeSegmentSize, name: "Наблюдений в сегменте")
+                    guard size > 0 else { throw SigmaError.invalid("Размер сегмента должен быть больше нуля.") }
+                    split = .size(size)
+                }
+            }
+            let ids = [source.id, selection.column?.id, selection.valuesSource, percentiles.source].compactMap { $0 }
             let report = fit.report(in: sheet, source: source, title: method.rawValue, parameters: parameters,
-                                    stage: selection.column, sourceIDs: ids)
+                                    stage: selection.column, sourceIDs: ids, labelsInside: !geometric && timeLabelsInside,
+                                    displayCount: displayCount, split: split, showTestResults: timeShowsTestResults)
             let outputs = fit.columns(for: availableRareEventStorage.filter(eventStorage.contains), rules: rules, benneyan: benneyan)
             if outputs.isEmpty { onRun(report) }
             else { try onStoreRareEvent(report, outputs) }
@@ -7127,7 +8324,6 @@ struct AnalysisInspector: View {
         var metrics: [AnalysisMetric] = []
         var inputs = [first.name]
         var parameters: [String] = []
-        var controlCharts: [ControlChartSeries]?
         var dispersionDiagnostic: AttributeDispersion?
         var tTestTables: [MinitabProjectTable]?
         var tTestPlots: TTestPlots?
@@ -7212,7 +8408,7 @@ struct AnalysisInspector: View {
         }
         var run = AnalysisRun(title: method.rawValue, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: inputs, parameters: parameters,
-                              metrics: metrics, controlCharts: controlCharts,
+                              metrics: metrics,
                               dispersionDiagnostic: dispersionDiagnostic)
         run.minitabTables = tTestTables
         run.tTestPlots = tTestPlots

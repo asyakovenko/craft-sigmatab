@@ -1,10 +1,14 @@
 import Foundation
 
 enum SessionExec {
+    static func localURL(_ path: String, relativeTo directory: URL) -> URL {
+        let normalized = (path.replacingOccurrences(of: "\\", with: "/") as NSString).expandingTildeInPath
+        return URL(fileURLWithPath: normalized, relativeTo: directory).standardizedFileURL
+    }
+
     static func read(_ path: String, relativeTo directory: URL) throws -> (URL, String) {
         guard !path.isEmpty, !path.contains("\0") else { throw SigmaError.invalid("Укажите имя файла Exec.") }
-        let normalized = (path.replacingOccurrences(of: "\\", with: "/") as NSString).expandingTildeInPath
-        var url = URL(fileURLWithPath: normalized, relativeTo: directory).standardizedFileURL
+        var url = localURL(path, relativeTo: directory)
         if url.pathExtension.isEmpty {
             let uppercase = url.appendingPathExtension("MTB")
             url = FileManager.default.fileExists(atPath: uppercase.path) ? uppercase : url.appendingPathExtension("mtb")

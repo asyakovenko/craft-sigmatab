@@ -48,6 +48,9 @@ struct MinitabCategoryPlotDocument: Decodable {
         let XCol: Axis?
         let YCol: Axis?
         let Rows: RowSelection?
+        let IncludeRows: RowSelection?
+        let CompressedXCol: Variable?
+        let CompressedYCol: Variable?
         let NewModifiedYCol: Variable?
     }
 
@@ -184,6 +187,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         struct PanelTree: Decodable { let Value: Node }
         struct Panel: Decodable {
             struct Frame: Decodable {
+                struct Grid: Decodable { let Show: Bool?; let MajorTickPositions: [Double]? }
                 struct Scale: Decodable {
                     struct Calculation: Decodable {
                         let AdjScaleMin: Double?
@@ -204,6 +208,17 @@ struct MinitabCategoryPlotDocument: Decodable {
                 }
                 let XScale: Scale?
                 let YScale: Scale?
+                let XGridLine: Grid?
+                let YGridLine: Grid?
+
+                private enum CodingKeys: CodingKey { case XScale, YScale, XGridLine, YGridLine }
+                init(from decoder: any Decoder) throws {
+                    let fields = try decoder.container(keyedBy: CodingKeys.self)
+                    XScale = try fields.decodeIfPresent(Scale.self, forKey: .XScale)
+                    YScale = try fields.decodeIfPresent(Scale.self, forKey: .YScale)
+                    XGridLine = try? fields.decode(Grid.self, forKey: .XGridLine)
+                    YGridLine = try? fields.decode(Grid.self, forKey: .YGridLine)
+                }
             }
             let PanelLabel: FigureStorage.Panel.Label?
             let GraphModels: [Int]?
@@ -222,6 +237,12 @@ struct MinitabCategoryPlotDocument: Decodable {
                 if let explicit, !explicit.isEmpty, explicit != "Default Axis Label" { return explicit }
                 return (AxisLabels ?? []).compactMap { $0.LabelText?.WorksheetVar?.values.TextData?.first }
                     .filter { !$0.isEmpty && $0 != "Default Axis Label" }.joined(separator: " · ")
+            }
+            var isIndex: Bool {
+                let labels = (AxisLabels ?? []).compactMap { $0.LabelText?.WorksheetVar?.values.TextData?.first }
+                    .filter { !$0.isEmpty && $0 != "Default Axis Label" }
+                if !labels.isEmpty { return labels == ["Index"] }
+                return (enteredText ?? text) == "Index"
             }
         }
         struct State: Decodable {
@@ -273,6 +294,7 @@ struct MinitabCategoryPlotDocument: Decodable {
             let JitterAttr: JitterAttributes?
             let RegionMgr: RegionManager?
             let NoBrush: RegionManager.PanelAttributes.Option?
+            let Gaps: Bool?
         }
 
         let ClassId: Int
@@ -292,6 +314,12 @@ struct MinitabCategoryPlotDocument: Decodable {
     func timeSeries(path: String, command: String, read: (String) -> Data?, sourceWorksheet: Worksheet?,
                     subtitle: String?, footnotes: [String]) -> MinitabProjectGraph.TimeSeries? {
         let footnote = footnotes.isEmpty ? nil : footnotes.joined(separator: "\n")
+        if let gaps = gappedSourceTimeSeries(path: path, sourceWorksheet: sourceWorksheet, subtitle: subtitle, footnote: footnote) {
+            return gaps
+        }
+        if Figure.FigureState?.Gaps != true, let selected = selectedSourceTimeSeries(sourceWorksheet: sourceWorksheet, subtitle: subtitle, footnote: footnote) {
+            return selected
+        }
         guard Figure.GraphModels.count == 1, Figure.Panels.count == 1,
               Figure.DataRepList.count == 1, let layer = Figure.DataRepList.first, layer.GraphType == 8,
               let model = Figure.GraphModels.first, model.ClassId == 381,
@@ -311,6 +339,19 @@ struct MinitabCategoryPlotDocument: Decodable {
               let values = sales.VarData.VarDataBody.NumericData, values.count <= WorkbookReading.maxCells,
               let rows = model.Rows?.indices(in: values.count, allowingAllRows: true),
               let horizontal = Figure.AxisLabelStates?.first else { return nil }
+        func applyGaps(to result: inout MinitabProjectGraph.TimeSeries) -> Bool {
+            guard Figure.FigureState?.Gaps == true else { return true }
+            guard case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
+                  let positions = x.VarData.VarDataBody.NumericData, positions.count == values.count else { return false }
+            if let included = model.IncludeRows, included.indices(in: values.count) != rows { return false }
+            result.positions = rows.map { positions[$0] }
+            var segment = 0
+            result.segments = rows.enumerated().map { index, row in
+                if index > 0 && row != rows[index - 1] + 1 { segment += 1 }
+                return segment
+            }
+            return result.isValid
+        }
         let sourceRows: [Int]?
         if Figure.FigureState?.NoBrush?.Value != 1, let sourceWorksheet, let uri = sourceWorksheet.minitabIdentity?.uri,
            let link = model.YCol?.variable?.WorksheetVar,
@@ -348,10 +389,10 @@ struct MinitabCategoryPlotDocument: Decodable {
         let indexScale = axis == "Index" || (horizontal.enteredText != nil && (Figure.FigureState?.TimeUnitsBitMask ?? 0) == 0)
         if stamps.isEmpty, indexScale, case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
            let positions = x.VarData.VarDataBody.NumericData, positions.count == values.count {
-            let result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: valueAxis,
+            var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis, valueAxis: valueAxis,
                 stamps: rows.map { Cell.number(positions[$0]).text }, values: rows.map { values[$0] },
                 connected: layer.shows(50), symbols: layer.shows(33), sourceRows: sourceRows)
-            return result.isValid ? result : nil
+            return applyGaps(to: &result) && result.isValid ? result : nil
         }
         guard !stamps.isEmpty, stamps.allSatisfy({ stamp in
             let data = stamp.VarData.VarDataBody
@@ -380,6 +421,122 @@ struct MinitabCategoryPlotDocument: Decodable {
                 labels: ticks.compactMap { label($0 - 1) })
             if axes.valid(count: rows.count) { result.axes = axes }
         }
+        return applyGaps(to: &result) && result.isValid ? result : nil
+    }
+
+    private func gappedSourceTimeSeries(path: String, sourceWorksheet: Worksheet?, subtitle: String?, footnote: String?)
+        -> MinitabProjectGraph.TimeSeries? {
+        guard Figure.FigureState?.Gaps == true, Figure.FigureState?.NoBrush?.Value == 0,
+              Figure.GraphModels.count == 1, Figure.Panels.count == 1,
+              Figure.DataRepList.count == 1, let layer = Figure.DataRepList.first, layer.GraphType == 8,
+              let model = Figure.GraphModels.first, model.ClassId == 381,
+              let sheet = sourceWorksheet, let uri = sheet.minitabIdentity?.uri,
+              let link = model.YCol?.variable?.WorksheetVar,
+              let target = link.wholeMatch(of: #/(\/sheets\/[0-9]+\/sheet)\/Data\/Columns\/([0-9]+)/#),
+              target.1 == uri, let offset = Int(target.2), sheet.columns.indices.contains(offset),
+              case .reference(let yReference) = model.YCol?.variable?.WorksheetVarBody,
+              let horizontal = Figure.AxisLabelStates?.first,
+              horizontal.isIndex,
+              Figure.FigureState?.StampVars?.axes?.isEmpty != false,
+              case .embedded(let x) = model.XCol?.variable?.WorksheetVarBody,
+              let positions = x.VarData.VarDataBody.NumericData else { return nil }
+        let column = sheet.columns[offset]
+        guard column.kind != .text else { return nil }
+        let snapshot: [Double]
+        if yReference == link + "/WorksheetVarBody" {
+            guard column.values.count >= column.dataRowCount else { return nil }
+            snapshot = column.values.prefix(column.dataRowCount).map { $0.number ?? WorkbookReading.minitabMissingNumber }
+        } else {
+            let prefix = "/" + path + "/Figure/GraphModels/0/YCol/Graphsheet/Columns/"
+            guard yReference.hasPrefix(prefix),
+                  let match = yReference.dropFirst(prefix.count).wholeMatch(of: #/([0-9]+)/WorksheetVarBody/#),
+                  let index = Int(match.1), let columns = model.YCol?.sheet?.Columns, columns.indices.contains(index),
+                  case .embedded(let body) = columns[index].WorksheetVarBody,
+                  let saved = body.VarData.VarDataBody.NumericData else { return nil }
+            snapshot = saved
+        }
+        guard snapshot.count <= WorkbookReading.maxCells,
+              let selected = model.IncludeRows?.indices(in: snapshot.count), !selected.isEmpty,
+              selected.allSatisfy({ positions.indices.contains($0) && positions[$0] == Double($0 + 1) }),
+              let displayedRows = model.Rows?.indices(in: positions.count, allowingAllRows: true),
+              Set(selected).isSubset(of: Set(displayedRows)) else { return nil }
+        let values = selected.map { snapshot[$0] }
+        let sourceRows: [Int]? = column.values.count >= column.dataRowCount
+            && selected.allSatisfy { $0 < column.dataRowCount && column.values[$0].number == snapshot[$0] }
+            ? selected.map { $0 + 1 } : nil
+        var segment = 0
+        var segments = [0]
+        for (previous, current) in zip(selected, selected.dropFirst()) {
+            if current != previous + 1 { segment += 1 }
+            segments.append(segment)
+        }
+        var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote,
+            timeAxis: horizontal.enteredText ?? horizontal.text,
+            valueAxis: Figure.AxisLabelStates?.dropFirst().first?.enteredText ?? column.name,
+            stamps: selected.map { String($0 + 1) }, values: values,
+            connected: layer.shows(50), symbols: layer.shows(33), sourceRows: sourceRows)
+        let selectedPositions = selected.map { positions[$0] }
+        result.positions = selectedPositions
+        result.segments = segments
+        result.axes = indexAxes(positions: selectedPositions)
+        return result.isValid ? result : nil
+    }
+
+    private func indexAxes(positions: [Double]) -> MinitabProjectGraph.TimeSeries.Axes? {
+        guard let frame = Figure.Panels.first?.Frame,
+              let x = frame.XScale?.CalcScale, let y = frame.YScale?.CalcScale,
+              let xMin = x.AdjScaleMin, let xMax = x.AdjScaleMax,
+              let yMin = y.AdjScaleMin, let yMax = y.AdjScaleMax,
+              let ticks = frame.XGridLine?.MajorTickPositions,
+              (1...2048).contains(ticks.count),
+              ticks.allSatisfy({ $0.isFinite && abs($0) <= Double(WorkbookReading.maxCells) && $0.rounded() == $0 }) else { return nil }
+        var axes = MinitabProjectGraph.TimeSeries.Axes(xMin: xMin, xMax: xMax, yMin: yMin, yMax: yMax,
+            positions: positions, ticks: ticks, labels: ticks.map { String(Int($0)) })
+        axes.xGrid = frame.XGridLine?.Show
+        axes.yGrid = frame.YGridLine?.Show
+        if let yTicks = frame.YGridLine?.MajorTickPositions,
+           (1...2048).contains(yTicks.count), yTicks.allSatisfy(\.isFinite), zip(yTicks, yTicks.dropFirst()).allSatisfy(<) {
+            axes.yTicks = yTicks
+        }
+        return axes.valid(count: positions.count) ? axes : nil
+    }
+
+    private func selectedSourceTimeSeries(sourceWorksheet: Worksheet?, subtitle: String?, footnote: String?)
+        -> MinitabProjectGraph.TimeSeries? {
+        guard Figure.GraphModels.count == 1, Figure.Panels.count == 1,
+              Figure.DataRepList.count == 1, let layer = Figure.DataRepList.first, layer.GraphType == 8,
+              let model = Figure.GraphModels.first, model.ClassId == 381,
+              Figure.FigureState?.NoBrush?.Value == 0,
+              let sheet = sourceWorksheet, let uri = sheet.minitabIdentity?.uri,
+              let link = model.YCol?.variable?.WorksheetVar,
+              let target = link.wholeMatch(of: #/(\/sheets\/[0-9]+\/sheet)\/Data\/Columns\/([0-9]+)/#),
+              target.1 == uri, let offset = Int(target.2), sheet.columns.indices.contains(offset),
+              let horizontal = Figure.AxisLabelStates?.first,
+              horizontal.isIndex,
+              Figure.FigureState?.StampVars?.axes?.isEmpty != false,
+              case .embedded(let y) = model.CompressedYCol?.WorksheetVarBody,
+              case .embedded(let x) = model.CompressedXCol?.WorksheetVarBody,
+              let values = y.VarData.VarDataBody.NumericData, let positions = x.VarData.VarDataBody.NumericData,
+              values.count <= WorkbookReading.maxCells, positions.count == values.count,
+              positions.allSatisfy({ $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber }),
+              let rows = model.Rows?.indices(in: values.count, allowingAllRows: true), rows.count == values.count else { return nil }
+        let column = sheet.columns[offset]
+        guard column.kind != .text else { return nil }
+        let selected = model.IncludeRows?.indices(in: column.dataRowCount)
+        let sourceRows: [Int]?
+        if let selected, selected.count == values.count, column.values.count >= column.dataRowCount,
+           zip(selected, values).allSatisfy({ column.values[$0.0].number == $0.1 }) {
+            sourceRows = selected.map { $0 + 1 }
+        } else { sourceRows = nil }
+        let axis = horizontal.enteredText ?? horizontal.text
+        let valueAxis = Figure.AxisLabelStates?.dropFirst().first?.enteredText ?? column.name
+        var result = MinitabProjectGraph.TimeSeries(subtitle: subtitle, footnote: footnote, timeAxis: axis,
+            valueAxis: valueAxis, stamps: positions.map { Cell.number($0).text }, values: values,
+            connected: layer.shows(50), symbols: layer.shows(33), sourceRows: sourceRows)
+        if let axes = indexAxes(positions: positions) {
+            result.positions = positions
+            result.axes = axes
+        }
         return result.isValid ? result : nil
     }
 
@@ -394,9 +551,10 @@ struct MinitabCategoryPlotDocument: Decodable {
         let symbols = model.shows(37)
         let connect = model.shows(16)
         let annotations = categories.count == 1 && figure.GraphModels.count == 1 ? intervals : [:]
+        var remaining = WorkbookReading.maxCells
         let panels = categories.compactMap { panel -> MinitabProjectGraph.Boxplot.Panel? in
             let groups = panel.leaves.enumerated().compactMap { index, leaf in
-                var decoded = group(label: leaf.label, node: leaf.node, path: path, showsMean: symbols || connect)
+                var decoded = group(label: leaf.label, node: leaf.node, path: path, showsMean: symbols || connect, remaining: &remaining)
                 if decoded?.summary != nil {
                     decoded?.confidenceInterval = annotations[index]
                 }
@@ -533,7 +691,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         return panels.sorted { $0.index < $1.index }
     }
 
-    private func group(label: String, node: Node, path: String, showsMean: Bool) -> MinitabProjectGraph.Boxplot.Group? {
+    private func group(label: String, node: Node, path: String, showsMean: Bool, remaining: inout Int) -> MinitabProjectGraph.Boxplot.Group? {
         guard let count = node.NonMissingSampleSizeAtNode, count >= 0 else { return nil }
         if count == 0 { return .init(label: label, count: 0, summary: nil) }
         func iqrCoordinate(_ values: [Double]?) -> Double? {
@@ -555,7 +713,25 @@ struct MinitabCategoryPlotDocument: Decodable {
             guard outliers.allSatisfy({ abs($0) != WorkbookReading.minitabMissingNumber }) else { return nil }
         }
         let box = BoxPlotSummary(low: low, lowerQuartile: q1, median: median, upperQuartile: q3, high: high, outliers: outliers)
-        return box.isValid ? .init(label: label, count: count, summary: box, mean: showsMean ? node.mean : nil) : nil
+        guard box.isValid else { return nil }
+        var group = MinitabProjectGraph.Boxplot.Group(label: label, count: count, summary: box, mean: showsMean ? node.mean : nil)
+        if let selection = node.IndividualRows, selection.RowCt == count, count <= remaining,
+           let assignments = node.PanelModels, assignments.count == 1, let assignment = assignments.first,
+           let column = values(panel: assignment.PanelIndex, model: assignment.ModelIndex, path: path, allowingUnmodified: true),
+           column.count <= WorkbookReading.maxCells,
+           let rows = selection.indices(in: column.count, allowingAllRows: true) {
+            let observations = rows.map { column[$0] }
+            if observations.allSatisfy({ $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber }),
+               let fitted = BoxPlotSummary.fit(observations, whiskersAtObservations: true),
+               fitted.low == box.low, fitted.lowerQuartile == box.lowerQuartile, fitted.median == box.median,
+               fitted.upperQuartile == box.upperQuartile, fitted.high == box.high,
+               fitted.outliers.sorted() == box.outliers.sorted(),
+               !showsMean || node.mean == (try? Statistics.center(observations)) {
+                group.observations = observations
+                remaining -= observations.count
+            }
+        }
+        return group
     }
 
     private func values(panel: Int, model index: Int, path: String, allowingUnmodified: Bool = false) -> [Double]? {

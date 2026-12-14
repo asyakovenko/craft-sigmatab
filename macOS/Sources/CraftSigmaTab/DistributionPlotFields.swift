@@ -1,7 +1,7 @@
 import SigmaCore
 import SwiftUI
 
-struct DistributionPlotSettings {
+struct DistributionPlotSettings: Codable, Equatable {
     var family: ContinuousDistribution = .normal
     var first = "0", second = "1", third = ""
     var valuesColumn = "", probabilitiesColumn = ""
@@ -9,6 +9,12 @@ struct DistributionPlotSettings {
     var region: ProbabilityDistributionPlot.Region?
     var byX = true
     var lower = "", upper = ""
+
+    mutating func selectFamily(_ family: ContinuousDistribution) {
+        guard family != self.family else { return }
+        self.family = family
+        resetParameters(for: family)
+    }
 
     mutating func resetParameters(for family: ContinuousDistribution) {
         first = String(family.defaults.first)
@@ -57,12 +63,13 @@ struct DistributionPlotFields: View {
     let columns: [Column]
 
     var body: some View {
-        Picker("Распределение", selection: $settings.family) {
+        Picker("Распределение", selection: Binding(get: { settings.family }, set: { family in
+            settings.selectFamily(family)
+        })) {
             ForEach(ContinuousDistribution.allCases, id: \.self) { distribution in
                 Text(distribution.title).tag(distribution)
             }
         }
-        .onChange(of: settings.family) { _, family in settings.resetParameters(for: family) }
         if settings.family == .discrete {
             columnPicker("Столбец значений", selection: $settings.valuesColumn)
             columnPicker("Столбец вероятностей", selection: $settings.probabilitiesColumn)

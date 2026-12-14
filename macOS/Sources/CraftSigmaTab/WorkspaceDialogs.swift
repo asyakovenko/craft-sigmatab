@@ -18,6 +18,11 @@ struct WorkspaceDialogLauncher {
 
     func reopen() {
         guard workspace.canReopenDialog, let dialog = workspace.project?.lastDialog, workspace.commitEditing() else { return }
+        if dialog.identifier == "analysis-inspector" {
+            guard let parameters = dialog.parameters,
+                  let name = try? JSONDecoder().decode(String.self, from: parameters),
+                  WorkspaceAnalysisMethod(rawValue: name) != nil else { return }
+        }
         if workspace.activeSheetID != dialog.worksheetID {
             workspace.selection = .sheet(dialog.worksheetID)
             workspace.activeSheetID = dialog.worksheetID
@@ -27,6 +32,12 @@ struct WorkspaceDialogLauncher {
             return
         }
         switch dialog.identifier {
+        case "analysis-inspector":
+            guard let name = try? JSONDecoder().decode(String.self, from: parameters),
+                  let method = WorkspaceAnalysisMethod(rawValue: name) else { return }
+            workspace.analysisRequest = .init(sheetID: dialog.worksheetID, method: method)
+            workspace.analysisVisible = true
+        case "graph-by-kind": openValue(GraphBuilder.Kind.self, dialog.identifier, parameters)
         case "reliability-distribution": openValue(ReliabilityDataDefinition.Procedure.self, dialog.identifier, parameters)
         case "worksheet-copy": openValue(WorksheetCopyDialog.Operation.self, dialog.identifier, parameters)
         case "conditional-format": openValue(ConditionalFormatDialog.Operation.self, dialog.identifier, parameters)
@@ -83,23 +94,32 @@ private struct RememberedDialog<Form: Codable & Equatable>: ViewModifier {
             .onAppear {
                 guard let sheet = workspace.activeSheet else { return }
                 let key = "\(identifier)/\(sheet.id)"
-                origin = .init(projectID: workspace.projectID, sheetID: sheet.id, key: key)
+                let current = Origin(projectID: workspace.projectID, sheetID: sheet.id, key: key)
+                origin = current
+                var previous: Form?
                 if let data = workspace.project?.dialogSettings?[key],
-                   let previous = try? JSONDecoder().decode(Form.self, from: data) {
-                    form = previous
+                   let saved = try? JSONDecoder().decode(Form.self, from: data) {
+                    previous = saved
+                    form = saved
                 }
                 sanitize(&form, sheet)
+                if let previous, previous != form { persist(form, origin: current) }
             }
             .onChange(of: form) { _, value in
-                guard let origin, workspace.projectID == origin.projectID, workspace.activeSheetID == origin.sheetID,
-                      let data = try? JSONEncoder().encode(value), var project = workspace.project else { return }
-                var saved = project.dialogSettings ?? [:]
-                guard saved[origin.key] != data else { return }
-                saved[origin.key] = data
-                project.dialogSettings = saved
-                workspace.project = project
-                workspace.dirty = true
+                if let origin { persist(value, origin: origin) }
             }
+    }
+
+    private func persist(_ value: Form, origin: Origin) {
+        guard workspace.projectID == origin.projectID, workspace.activeSheetID == origin.sheetID,
+              let data = try? JSONEncoder().encode(value), var project = workspace.project else { return }
+        var saved = project.dialogSettings ?? [:]
+        if let existing = saved[origin.key],
+           let previous = try? JSONDecoder().decode(Form.self, from: existing), previous == value { return }
+        saved[origin.key] = data
+        project.dialogSettings = saved
+        workspace.project = project
+        workspace.dirty = true
     }
 }
 

@@ -2,6 +2,169 @@ import XCTest
 @testable import SigmaCore
 
 final class DotPlotTests: XCTestCase {
+    func testDotPlotAxisLabelReadsTextColumnsAndKeepsTheirSources() throws {
+        let sheet = Worksheet(id: 0, name: "Axes", rowCount: 3, columns: [
+            Column(id: "C1", name: "Value", kind: .numeric, values: [.number(1), .number(2), .number(3)]),
+            Column(id: "C2", name: "Group", kind: .text, values: [.text("A"), .text("B"), .text("A")]),
+            Column(id: "C3", name: "X source", kind: .text, values: [.text("Время \"сек\""), .missing, .missing]),
+            Column(id: "C4", name: "Y source", kind: .text, values: [.text("Бригада"), .missing, .missing]),
+            Column(id: "C5", name: "Many", kind: .text, values: [.text("One"), .text("Two"), .missing]),
+            Column(id: "C6", name: "Empty", kind: .text, values: [.missing, .missing, .missing])
+        ])
+        let book = Workbook(name: "Axes", sheets: [sheet])
+        let command = "DOTPLOT C1 * C2;\nAXLABEL 1 C3;\nAXLABEL 2 C4."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        XCTAssertEqual(run.minitabSourceColumns, ["C1", "C2", "C3", "C4"])
+        func check(_ run: AnalysisRun) throws {
+            let plot = try XCTUnwrap(run.minitabTables?.first.flatMap(DotPlot.init(table:)))
+            XCTAssertEqual(plot.axis, "Время \"сек\"")
+            XCTAssertEqual(plot.category, "Бригада")
+            XCTAssertEqual(plot.groups.flatMap(\.bins).flatMap { $0.observationRows ?? [] }.sorted(), [1, 2, 3])
+        }
+        try check(run)
+        let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+        try check(try XCTUnwrap(project.runs.first))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let restored = try XCTUnwrap(WorkbookReading.openProject(file).runs.first)
+        try check(restored)
+        XCTAssertEqual(restored.minitabSourceColumns, run.minitabSourceColumns)
+        for label in ["C1", "C5", "C6", "C99"] {
+            let rejected = try SessionCommands.execute("DOTPLOT C1;\nAXLABEL 1 " + label + ".", workbook: book, sheetID: sheet.id)
+            XCTAssertNotNil(rejected.issue, label)
+            XCTAssertTrue(rejected.reports.isEmpty)
+        }
+        let literal = try SessionCommands.execute("DOTPLOT C1;\nAXLABEL 1 \"C3\".", workbook: book, sheetID: sheet.id)
+        XCTAssertEqual(literal.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:))?.axis, "C3")
+        let same = try SessionCommands.execute("DOTPLOT C1;\nAXLABEL 1 C3;\nAXLABEL 2 C3.", workbook: book, sheetID: sheet.id)
+        XCTAssertEqual(same.reports.first?.minitabSourceColumns, ["C1", "C3"])
+        let replaced = try SessionCommands.execute("DOTPLOT C1;\nAXLABEL 1 C3;\nAXLABEL 1 C4;\nAXLABEL 2 C3;\nAXLABEL 2 \"literal\".", workbook: book, sheetID: sheet.id)
+        XCTAssertNil(replaced.issue)
+        XCTAssertEqual(replaced.reports.first?.minitabSourceColumns, ["C1", "C4"])
+        let replacedPlot = try XCTUnwrap(replaced.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:)))
+        XCTAssertEqual(replacedPlot.axis, "Бригада")
+        XCTAssertEqual(replacedPlot.category, "literal")
+    }
+
+    func testDotPlotAnnotationsRejectMalformedSavedMetadata() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n1\n2\n3".utf8), name: "Annotations")
+        let output = try SessionCommands.execute("DOTPLOT C1;\nTITLE \"Value\";\nSUBTITLE \"Line\";\nFOOTNOTE \"Note\".", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let table = try XCTUnwrap(output.reports.first?.minitabTables?.first)
+        let plot = try XCTUnwrap(DotPlot(table: table))
+        XCTAssertEqual(plot.subtitles, ["Line"])
+        XCTAssertEqual(plot.footnotes, ["Note"])
+        XCTAssertTrue(plot.showsTitle)
+        XCTAssertTrue(plot.brushable)
+        let index = try XCTUnwrap(table.headers.firstIndex(of: "Подписи графика"))
+        var rows = table.rows
+        rows[0][index] = .text("{invalid}")
+        XCTAssertNil(DotPlot(table: .init(section: table.section, title: table.title, headers: table.headers, rows: rows)))
+        rows = table.rows
+        XCTAssertGreaterThan(rows.count, 1)
+        rows[1][index] = rows[0][index]
+        XCTAssertNil(DotPlot(table: .init(section: table.section, title: table.title, headers: table.headers, rows: rows)))
+        let unquoted = try SessionCommands.execute("DOTPLOT C1;\nSUBTITLE C1.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(unquoted.issue)
+        XCTAssertTrue(unquoted.reports.isEmpty)
+    }
+
+    func testExplicitTitleKeepsBrushRowsAndRejectsInvalidMarker() throws {
+        let book = try DelimitedWorkbook.read(Data("Value,Group\n1,A\n2,A\n3,B".utf8), name: "Title")
+        func table(_ suffix: String) throws -> MinitabProjectTable {
+            let result = try SessionCommands.execute("DOTPLOT C1 * C2" + suffix + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        }
+        let legacy = try table("")
+        XCTAssertFalse(try XCTUnwrap(DotPlot(table: legacy)).showsTitle)
+        let explicit = try table(";\nTITLE \"Value\"")
+        let plot = try XCTUnwrap(DotPlot(table: explicit))
+        XCTAssertTrue(plot.showsTitle)
+        XCTAssertTrue(plot.brushable)
+        XCTAssertEqual(plot.groups.flatMap(\.bins).flatMap { $0.observationRows ?? [] }.sorted(), [1, 2, 3])
+        let index = try XCTUnwrap(explicit.headers.firstIndex(of: "Явный заголовок"))
+        var bad = explicit.rows
+        bad[0][index] = .number(0)
+        XCTAssertNil(DotPlot(table: .init(section: explicit.section, title: explicit.title, headers: explicit.headers, rows: bad)))
+        bad = explicit.rows
+        XCTAssertGreaterThan(bad.count, 1)
+        bad[1][index] = .number(1)
+        XCTAssertNil(DotPlot(table: .init(section: explicit.section, title: explicit.title, headers: explicit.headers, rows: bad)))
+    }
+
+    func testLargeOffsetCutpointsKeepOriginalRowsInCorrectBins() throws {
+        let data = "Value\n1000000000000000\n1000000000000000.5\n1000000000000001\n1000000000000001.5\n1000000000000002"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Precise")
+        let output = try SessionCommands.execute("DOTPLOT C1;\nCUTPOINT 1000000000000000 1000000000000001 1000000000000002.", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:)))
+        XCTAssertEqual(plot.groups.first?.bins.map(\.count), [2, 3])
+        XCTAssertEqual(plot.groups.first?.bins.map { $0.observationRows ?? [] }, [[1, 2], [3, 4, 5]])
+    }
+
+    func testOverlaidVariablesLastKeepsCategoriesAndSourceRows() throws {
+        let csv = "Y1,Y2,Group,Subgroup,Third\n1,10,2,x,p\n2,20,10,y,q\n3,30,2,x,p"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Variables last")
+        let base = "DOTPLOT (C1 C2) * C3;\nGROUP C4 C5;\nOVERLAY"
+        let normal = try SessionCommands.execute(base + ".", workbook: book, sheetID: 0)
+        XCTAssertNil(normal.issue)
+        let normalTable = try XCTUnwrap(normal.reports.first?.minitabTables?.first)
+        XCTAssertEqual(try XCTUnwrap(DotPlot(table: normalTable)).groups.map(\.label),
+                       ["Y1 · 2 · x · p", "Y1 · 10 · y · q", "Y2 · 2 · x · p", "Y2 · 10 · y · q"])
+        let first = try SessionCommands.execute(base + ";\nVFIRST.", workbook: book, sheetID: 0)
+        XCTAssertNil(first.issue)
+        let firstPlot = try XCTUnwrap(first.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:)))
+        let normalPlot = try XCTUnwrap(DotPlot(table: normalTable))
+        XCTAssertEqual(firstPlot.groups.map(\.label), normalPlot.groups.map(\.label))
+        XCTAssertEqual(firstPlot.groups.map { $0.bins.map(\.center) }, normalPlot.groups.map { $0.bins.map(\.center) })
+        XCTAssertEqual(firstPlot.groups.map { $0.bins.map(\.count) }, normalPlot.groups.map { $0.bins.map(\.count) })
+        XCTAssertEqual(firstPlot.groups.map { $0.bins.map(\.observationRows) }, normalPlot.groups.map { $0.bins.map(\.observationRows) })
+        XCTAssertEqual(firstPlot.displayedDomain, normalPlot.displayedDomain)
+        let withoutOverlay = try SessionCommands.execute("DOTPLOT (C1 C2) * C3;\nGROUP C4 C5;\nVLAST.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(withoutOverlay.issue)
+        XCTAssertTrue(withoutOverlay.reports.isEmpty)
+
+        let result = try SessionCommands.execute(base + ";\nVLAST.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        let plot = try XCTUnwrap(DotPlot(table: table))
+        XCTAssertEqual(plot.groups.map(\.label), ["2 · x · p · Y1", "2 · x · p · Y2", "10 · y · q · Y1", "10 · y · q · Y2"])
+        XCTAssertEqual(plot.groups.map { $0.bins.flatMap { $0.observationRows ?? [] }.sorted() },
+                       [[1, 3], [1, 3], [2], [2]])
+        let project = SigmaProject(workbook: book, runs: result.reports)
+        let reopened = try SigmaProject.decode(project.encode())
+        let reopenedTable = try XCTUnwrap(reopened.runs.first?.minitabTables?.first)
+        XCTAssertEqual(reopenedTable, table)
+        XCTAssertNil(try XCTUnwrap(DotPlot(table: reopenedTable)).panelLayout)
+    }
+
+    func testMultipleResponsesWithFourGroupsRequireSeparatePlots() throws {
+        let csv = "Y1,Y2,G1,G2,G3,G4\n1,2,a,x,p,k\n2,3,b,y,q,l\n3,4,a,x,p,k"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Groups")
+        func execute(_ text: String) throws -> SessionCommands.Result {
+            try SessionCommands.execute(text, workbook: book, sheetID: 0)
+        }
+        let separate = try execute("DOTPLOT (C1 C2) * C3;\nGROUP C4 C5 C6.")
+        XCTAssertNil(separate.issue)
+        XCTAssertEqual(separate.reports.first?.minitabTables?.count, 2)
+        let first = try XCTUnwrap(separate.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:)))
+        XCTAssertEqual(first.groups.map(\.label), ["a · x · p · k", "b · y · q · l"])
+        let overlay = try execute("DOTPLOT (C1 C2) * C3;\nGROUP C4 C5 C6;\nOVERLAY.")
+        XCTAssertNotNil(overlay.issue)
+        XCTAssertTrue(overlay.reports.isEmpty)
+        let three = try execute("DOTPLOT (C1 C2) * C3;\nGROUP C4 C5;\nOVERLAY.")
+        XCTAssertNil(three.issue)
+        XCTAssertEqual(three.reports.first?.minitabTables?.count, 1)
+        let direct = try execute("DOTPLOT C1 C2 * C3 C4 C5 C6.")
+        XCTAssertNil(direct.issue)
+        XCTAssertNotNil(try execute("DOTPLOT C1 C2 * C3 C4 C5 C6;\nOVERLAY.").issue)
+        XCTAssertNotNil(try execute("DOTPLOT C1 * C3;\nGROUP C3.").issue)
+    }
+
     func testBrushingUsesOriginalRowsInEachPanel() throws {
         let data = "Value,Panel,Weight\n2,B,1\n*,A,1\n1,A,2\n1,B,1\n3,A,0\n2,A,1"
         let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Dot brush")
@@ -19,6 +182,16 @@ final class DotPlotTests: XCTestCase {
         XCTAssertNil(filtered.issue)
         let plot = try XCTUnwrap(filtered.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:)))
         XCTAssertEqual(plot.groups.first?.bins.compactMap(\.observationRows), [[4], [6]])
+        let excluded = try SessionCommands.execute("DOTPLOT C1;\nCUTPOINT 0 2 4;\nEXCLUDE;\nBRUSHED.", workbook: book,
+                                                   sheetID: sheet.id, brushedSelections: [sheet.id: selected])
+        XCTAssertNil(excluded.issue)
+        let complement = try XCTUnwrap(excluded.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:)))
+        XCTAssertEqual(complement.groups.flatMap(\.bins).compactMap(\.observationRows).flatMap { $0 }.sorted(), [1, 3, 5])
+        let stale = SessionCommands.BrushedSelection(revision: UUID(), rows: [4, 6])
+        let rejected = try SessionCommands.execute("DOTPLOT C1;\nEXCLUDE;\nBRUSHED.", workbook: book,
+                                                   sheetID: sheet.id, brushedSelections: [sheet.id: stale])
+        XCTAssertNotNil(rejected.issue)
+        XCTAssertTrue(rejected.reports.isEmpty)
     }
 
     func testAggregatedDotSymbolsDoNotSupportBrushing() throws {

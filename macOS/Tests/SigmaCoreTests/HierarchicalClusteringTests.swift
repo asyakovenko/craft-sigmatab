@@ -31,7 +31,8 @@ final class HierarchicalClusteringTests: XCTestCase {
     }
 
     func testPublishedCollegeAdmissionsAndFixedSimilarityScale() throws {
-        let spreadsheet = try XCTUnwrap(sample("CollegeAdmissions.MWX").sheets.first)
+        let workbook = try sample("CollegeAdmissions.MWX")
+        let spreadsheet = try XCTUnwrap(workbook.sheets.first)
         let fit = try HierarchicalClustering.fit(spreadsheet.columns, mode: .variables, linkage: .average, partition: .count(3))
         let distances = [0.120669, 0.136904, 0.253700, 0.403775]
         let similarities = [93.9666, 93.1548, 87.3150, 79.8113]

@@ -3,6 +3,100 @@ import XCTest
 @testable import SigmaCore
 
 final class CategoryPlotTests: XCTestCase {
+    func testBoxplotKeepsSummaryWhenSavedObservationsDisagree() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4\n".utf8), name: "Box")
+        let result = try SessionCommands.execute("BOXPLOT C1.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabGraphs?.first?.boxplots?.first)
+        let original = try XCTUnwrap(plot.panels.first?.groups.first)
+        let document = try MinitabCategoryPlotWriting.document(plot, title: "Box", base: "/commands/1", index: 0,
+                                                                worksheetID: "", worksheetName: "Box")
+        func decode(_ figure: [String: Any]) throws -> MinitabProjectGraph.Boxplot.Group {
+            let bytes = try JSONSerialization.data(withJSONObject: figure)
+            let decoded = try JSONDecoder().decode(MinitabCategoryPlotDocument.self, from: bytes)
+            return try XCTUnwrap(decoded.boxplot(path: String(document.figurePath.dropFirst()))?.panels.first?.groups.first)
+        }
+        XCTAssertEqual(try decode(document.figure).observations, original.observations)
+        var root = document.figure
+        var figure = try XCTUnwrap(root["Figure"] as? [String: Any])
+        var models = try XCTUnwrap(figure["GraphModels"] as? [[String: Any]])
+        var xAxis = try XCTUnwrap(models[0]["XCol"] as? [String: Any])
+        var graphsheet = try XCTUnwrap(xAxis["Graphsheet"] as? [String: Any])
+        var columns = try XCTUnwrap(graphsheet["Columns"] as? [[String: Any]])
+        var body = try XCTUnwrap(columns[0]["WorksheetVarBody"] as? [String: Any])
+        var variable = try XCTUnwrap(body["VarData"] as? [String: Any])
+        var data = try XCTUnwrap(variable["VarDataBody"] as? [String: Any])
+        var values = try XCTUnwrap(data["NumericData"] as? [Double])
+        values[0] = 0.5
+        data["NumericData"] = values
+        variable["VarDataBody"] = data
+        body["VarData"] = variable
+        columns[0]["WorksheetVarBody"] = body
+        graphsheet["Columns"] = columns
+        xAxis["Graphsheet"] = graphsheet
+        models[0]["XCol"] = xAxis
+        figure["GraphModels"] = models
+        root["Figure"] = figure
+        let damaged = try decode(root)
+        XCTAssertEqual(damaged.summary, original.summary)
+        XCTAssertNil(damaged.observations)
+    }
+
+    func testBoxplotMPXRestoresWeightedObservationsWithUnsortedOutliers() throws {
+        var values = Array(repeating: 10.0, count: 70)
+        values[2] = 100
+        values[65] = -80
+        let sheet = Worksheet(id: 1, name: "Box", rowCount: values.count, columns: [
+            Column(id: "C1", name: "X", kind: .numeric, values: values.map(Cell.number)),
+            Column(id: "C2", name: "Weight", kind: .numeric,
+                   values: values.indices.map { .number($0 == 2 ? 2 : 1) })
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute("BOXPLOT C1;\nFREQUENCY C2.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let original = try XCTUnwrap(result.reports.first?.minitabGraphs?.first?.boxplots?.first?.panels.first?.groups.first)
+        let graph = try XCTUnwrap(run.minitabGraphs?.first)
+        func alteredGraph(changeObservation: Bool) throws -> MinitabProjectGraph {
+            var root = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(graph)) as? [String: Any])
+            var plots = try XCTUnwrap(root["boxplots"] as? [[String: Any]])
+            var panels = try XCTUnwrap(plots[0]["panels"] as? [[String: Any]])
+            var groups = try XCTUnwrap(panels[0]["groups"] as? [[String: Any]])
+            var summary = try XCTUnwrap(groups[0]["summary"] as? [String: Any])
+            summary["outliers"] = try XCTUnwrap(summary["outliers"] as? [Double]).reversed().map { $0 }
+            groups[0]["summary"] = summary
+            if changeObservation {
+                var observations = try XCTUnwrap(groups[0]["observations"] as? [Double])
+                observations[0] = 9
+                groups[0]["observations"] = observations
+            }
+            panels[0]["groups"] = groups
+            plots[0]["panels"] = panels
+            root["boxplots"] = plots
+            return try JSONDecoder().decode(MinitabProjectGraph.self, from: JSONSerialization.data(withJSONObject: root))
+        }
+        let same = MinitabReportArchive.Outputs(all: ["same"], objects: [.init(id: "same", content: .graph(try alteredGraph(changeObservation: false)))], run: run)
+        XCTAssertEqual(same.selected[.graph(0)], "same")
+        let different = MinitabReportArchive.Outputs(all: ["different"], objects: [.init(id: "different", content: .graph(try alteredGraph(changeObservation: true)))], run: run)
+        XCTAssertNil(different.selected[.graph(0)])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { if FileManager.default.fileExists(atPath: file.path) { try? FileManager.default.removeItem(at: file) } }
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        project.reports = [.init(title: "Box", items: [.init(.output(runID: run.id, selection: .graph(0), caption: ""))])]
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let restored = try WorkbookReading.openProject(file)
+        XCTAssertEqual(restored.reports, project.reports)
+        let group = try XCTUnwrap(restored.runs.first?.minitabGraphs?.first?.boxplots?.first?.panels.first?.groups.first)
+        XCTAssertEqual(group.observations, original.observations)
+        XCTAssertEqual(group.observations?.count, 71)
+        XCTAssertEqual(group.summary?.outliers, [100, 100, -80])
+        try MinitabProjectWriting.encode(restored).write(to: file)
+        let twice = try WorkbookReading.openProject(file)
+        XCTAssertEqual(twice.reports, project.reports)
+        XCTAssertEqual(twice.runs.first?.minitabGraphs?.first?.boxplots?.first?.panels.first?.groups.first?.observations,
+                       original.observations)
+    }
+
     func testIndividualPlotSelectsOriginalBrushedRowsAndRecordsReplay() throws {
         let book = try DelimitedWorkbook.read(Data("Yield,Shift,Weight\n5,A,2\n*,B,1\n5,A,1\n8,B,1\n9,B,0".utf8), name: "Points")
         let sheet = book.sheets[0]

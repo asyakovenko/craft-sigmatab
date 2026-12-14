@@ -1,4 +1,5 @@
 import CoreTransferable
+import PDFKit
 import SigmaCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -79,7 +80,7 @@ struct ProjectReportView<AnalysisContent: View>: View {
 
     var reportContent: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(report.title).font(.system(size: 28, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text(report.title).font(isPrinting ? .custom("Helvetica", size: 28).weight(.semibold) : .system(size: 28, weight: .semibold)).accessibilityAddTraits(.isHeader)
             if !isPrinting {
                 HStack {
                     Button("Переименовать") { draft = .init(field: .title, text: report.title) }
@@ -111,6 +112,91 @@ struct ProjectReportView<AnalysisContent: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    @MainActor
+    func printDocument() throws -> PDFDocument {
+        let hasPaginatedOutput = report.items.contains {
+            if case .output(_, .figure, _) = $0.content { return true }
+            if case .output(_, .table, _) = $0.content { return true }
+            return false
+        }
+        guard hasPaginatedOutput else { return try WorkspacePrinting.report(reportContent) }
+        var parts: [WorkspacePrinting.ReportPart] = [
+            .view(AnyView(Text(report.title).font(.custom("Helvetica", size: 28).weight(.semibold)).accessibilityAddTraits(.isHeader)), keepTogether: false)
+        ]
+        for (index, item) in report.items.enumerated() {
+            if case .output(let id, .table(let tableIndex), let caption) = item.content,
+               let tables = project.runs.first(where: { $0.id == id })?.minitabTables,
+               tables.indices.contains(tableIndex) {
+                parts.append(.table(tables[tableIndex]))
+                if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
+                if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
+            } else if case .output(let id, .figure, let caption) = item.content,
+               let run = project.runs.first(where: { $0.id == id }),
+               let figure = ResultOutputExport.reportFigure(run) {
+                parts.append(.view(AnyView(Text(run.title).font(.custom("Helvetica", size: 13).weight(.semibold))), keepTogether: false))
+                parts += printableFigure(figure, run: run).map { .view($0.view, keepTogether: $0.keepTogether) }
+                if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
+                if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
+            } else {
+                parts.append(.view(AnyView(itemContent(item, at: index)), keepTogether: false))
+            }
+        }
+        return try WorkspacePrinting.reportParts(parts)
+    }
+
+    private func printableFigure(_ figure: ResultOutputExport.Part, run: AnalysisRun) -> [(view: AnyView, keepTogether: Bool)] {
+        switch figure {
+        case .ecdf(let tables):
+            let panels = EmpiricalCDF.panels(in: tables)
+            let plots = panels.isEmpty ? EmpiricalCDF(tables: tables).map { [$0] } ?? [] : panels.map(\.plot)
+            guard let first = plots.first else { return [(AnyView(missingOutput), false)] }
+            var parts: [(view: AnyView, keepTogether: Bool)] = []
+            if !first.subtitles.isEmpty { parts.append((AnyView(ECDFPanelHeader(plot: first, showTitle: false)), false)) }
+            let columns = panels.isEmpty ? 1 : min(3, max(1, panels[0].layout.columns ?? 1))
+            if plots.contains(where: { $0.series.count > 10 }) {
+                for index in plots.indices {
+                    for start in stride(from: 0, to: plots[index].series.count, by: 10) {
+                        let range = start..<min(start + 10, plots[index].series.count)
+                        parts.append((AnyView(VStack(alignment: .leading, spacing: 5) {
+                            if !panels.isEmpty, !panels[index].name.isEmpty { Text(panels[index].name).font(.custom("Helvetica", size: 12)) }
+                            EmpiricalCDFView(plot: plots[index], inputs: run.inputs, brushing: nil,
+                                              legendRange: range, showAnnotations: false)
+                        }), true))
+                    }
+                }
+            } else {
+                for start in stride(from: 0, to: plots.count, by: columns) {
+                    let end = min(start + columns, plots.count)
+                    parts.append((AnyView(HStack(alignment: .top, spacing: 14) {
+                        ForEach(start..<end, id: \.self) { index in
+                            VStack(alignment: .leading, spacing: 5) {
+                                if !panels.isEmpty, !panels[index].name.isEmpty { Text(panels[index].name).font(.custom("Helvetica", size: 12)) }
+                                EmpiricalCDFView(plot: plots[index], inputs: run.inputs, brushing: nil, showAnnotations: false)
+                            }.frame(minWidth: 220, maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    }), true))
+                }
+            }
+            if !first.footnotes.isEmpty { parts.append((AnyView(ECDFPanelFootnotes(plot: first)), false)) }
+            return parts
+        case .marginalPlot(let tables):
+            guard let plot = MarginalPlot(tables: tables) else { return [(AnyView(missingOutput), false)] }
+            if plot.groupLabels.count > 10 {
+                return stride(from: 0, to: plot.groupLabels.count, by: 10).map { start in
+                    let range = start..<min(start + 10, plot.groupLabels.count)
+                    return (AnyView(MarginalPlotView(plot: plot, accent: .workspaceAccent,
+                                                     legendRange: range, isDocumentImage: true)), true)
+                }
+            }
+            return [(AnyView(MarginalPlotView(plot: plot, accent: .workspaceAccent, isDocumentImage: true)), true)]
+        case .binnedScatter(let tables):
+            return BinnedScatterPlot.plots(in: tables).map { (AnyView(BinnedScatterPlotView(plot: $0.plot)), true) }
+        case .twoVarianceSummary(let summary):
+            return [(AnyView(TwoVarianceSummaryView(summary: summary)), true)]
+        default: return [(AnyView(missingOutput), false)]
+        }
+    }
+
     private func itemContent(_ item: Item, at index: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if !isPrinting {
@@ -139,7 +225,7 @@ struct ProjectReportView<AnalysisContent: View>: View {
             }
             switch item.content {
             case .text(let text):
-                Text(text).textSelection(.enabled)
+                Text(text).font(isPrinting ? .custom("Helvetica", size: 13) : nil).textSelection(.enabled)
             case .analysis(let id, let caption):
                 if let run = project.runs.first(where: { $0.id == id }) {
                     analysisContent(run)
@@ -147,10 +233,10 @@ struct ProjectReportView<AnalysisContent: View>: View {
                     Label("Исходный результат недоступен", systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.secondary)
                 }
-                if !caption.isEmpty { Text(caption).font(.callout).foregroundStyle(.secondary) }
+                if !caption.isEmpty { Text(caption).font(isPrinting ? .custom("Helvetica", size: 12) : .callout).foregroundStyle(.secondary) }
             case .output(let id, let selection, let caption):
                 outputContent(selection, run: project.runs.first(where: { $0.id == id }))
-                if !caption.isEmpty { Text(caption).font(.callout).foregroundStyle(.secondary) }
+                if !caption.isEmpty { Text(caption).font(isPrinting ? .custom("Helvetica", size: 12) : .callout).foregroundStyle(.secondary) }
             }
             if index < report.items.count - 1 { Divider() }
         }
@@ -162,13 +248,30 @@ struct ProjectReportView<AnalysisContent: View>: View {
 
     @ViewBuilder
     private func outputMenu(_ run: AnalysisRun) -> some View {
+        let figure = ResultOutputExport.reportFigure(run)
         if let tables = run.minitabTables, !tables.isEmpty {
-            Section("Таблицы") {
-                ForEach(tables.indices, id: \.self) { index in
-                    Button(tables[index].title ?? tables[index].section ?? "Таблица \(index + 1)") {
-                        appendOutput(.table(index), runID: run.id)
+            let indices = tables.indices.filter { index in
+                switch figure {
+                case .ecdf?: return !EmpiricalCDF.isPlotTable(tables[index])
+                case .marginalPlot?: return !MarginalPlot.isPlotTable(tables[index])
+                case .binnedScatter?: return false
+                case .twoVarianceSummary?: return !TwoVarianceSummary.isPlotTable(tables[index])
+                default: return true
+                }
+            }
+            if !indices.isEmpty {
+                Section("Таблицы") {
+                    ForEach(indices, id: \.self) { index in
+                        Button(tables[index].title ?? tables[index].section ?? "Таблица \(index + 1)") {
+                            appendOutput(.table(index), runID: run.id)
+                        }
                     }
                 }
+            }
+        }
+        if figure != nil {
+            Section("Графики") {
+                Button("График результата") { appendOutput(.figure, runID: run.id) }
             }
         }
         if let graphs = run.minitabGraphs, !graphs.isEmpty {
@@ -188,7 +291,7 @@ struct ProjectReportView<AnalysisContent: View>: View {
         case .table(let index):
             if let tables = run?.minitabTables, tables.indices.contains(index) {
                 let table = tables[index]
-                if let title = table.title ?? table.section { Text(title).font(.headline) }
+                if let title = table.title ?? table.section { Text(title).font(isPrinting ? .custom("Helvetica", size: 13).weight(.semibold) : .headline) }
                 DisplayedDataTable(table: table)
             } else {
                 missingOutput
@@ -199,6 +302,49 @@ struct ProjectReportView<AnalysisContent: View>: View {
             } else {
                 missingOutput
             }
+        case .figure:
+            if let run, let figure = ResultOutputExport.reportFigure(run) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(run.title).font(isPrinting ? .custom("Helvetica", size: 13).weight(.semibold) : .headline)
+                    figureContent(figure, run: run)
+                }
+            } else {
+                missingOutput
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func figureContent(_ figure: ResultOutputExport.Part, run: AnalysisRun) -> some View {
+        switch figure {
+        case .ecdf(let tables):
+            let panels = EmpiricalCDF.panels(in: tables)
+            if let first = panels.first {
+                VStack(alignment: .leading, spacing: 10) {
+                    ECDFPanelHeader(plot: first.plot, showTitle: false)
+                    panelGrid(count: panels.count, layout: first.layout) { index in
+                        let panel = panels[index]
+                        if !panel.name.isEmpty { Text(panel.name).font(isPrinting ? .custom("Helvetica", size: 12) : .subheadline) }
+                        EmpiricalCDFView(plot: panel.plot, inputs: run.inputs, brushing: nil, showAnnotations: false)
+                    }
+                    ECDFPanelFootnotes(plot: first.plot)
+                }
+            } else if let plot = EmpiricalCDF(tables: tables) {
+                VStack(alignment: .leading, spacing: 10) {
+                    ECDFPanelHeader(plot: plot, showTitle: false)
+                    EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil, showAnnotations: false)
+                    ECDFPanelFootnotes(plot: plot)
+                }
+            } else { missingOutput }
+        case .marginalPlot(let tables):
+            if let plot = MarginalPlot(tables: tables) {
+                MarginalPlotView(plot: plot, accent: .workspaceAccent, isDocumentImage: isPrinting)
+            } else { missingOutput }
+        case .binnedScatter(let tables):
+            ForEach(BinnedScatterPlot.plots(in: tables), id: \.index) { BinnedScatterPlotView(plot: $0.plot) }
+        case .twoVarianceSummary(let summary):
+            TwoVarianceSummaryView(summary: summary)
+        default: missingOutput
         }
     }
 

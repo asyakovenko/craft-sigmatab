@@ -139,6 +139,23 @@ public struct VariabilityChart {
         table.section == settingsSection || table.section == sampleSection
     }
 
+    public static func safeForExport(_ tables: [MinitabProjectTable]) -> Bool {
+        guard tables.count == 3, tables.map(\.section) == [settingsSection, cellSection, sampleSection],
+              tables.allSatisfy({ (try? $0.validate()) != nil }),
+              let plot = VariabilityChart(tables: tables),
+              tables[1].title == "Статистика по сочетаниям факторов", tables[2].title == nil,
+              case .text(let flags) = tables[0].rows[0][1], case .text(let dates) = tables[0].rows[0][9] else { return false }
+        let actual = flags.split(separator: " ").map(String.init)
+        let expected = plot.settings.displayOptions + (plot.settings.allByCombinations ? [] : ["INDT"])
+        guard Set(actual).count == actual.count, Set(actual) == Set(expected),
+              dates.split(separator: " ").allSatisfy({ $0 == "-" || Column.DateDisplay(rawValue: String($0)) != nil }),
+              (tables[0].rows[0][5] == .missing) == (tables[0].rows[0][6] == .missing),
+              tables[0].rows[0][8] == .missing || plot.meanDeviation.map({ $0.isFinite && $0 >= 0 }) == true,
+              !plot.settings.logarithmic || (plot.bounds.lowerBound > 0 && plot.groups.allSatisfy({ $0.observations.allSatisfy { $0.value > 0 } })) else { return false }
+        let rows = plot.groups.flatMap { $0.observations.map(\.row) }
+        return Set(rows).count == rows.count
+    }
+
     public init?(tables: [MinitabProjectTable]) {
         guard let settings = tables.first(where: { $0.section == Self.settingsSection }),
               settings.headers == Self.settingsHeaders, settings.rows.count == 1,

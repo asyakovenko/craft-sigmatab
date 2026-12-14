@@ -5,6 +5,8 @@ struct VariabilityChartView: View {
     let plot: VariabilityChart
     let accent: Color
     let brushing: GraphBrushing?
+    var groupRange: Range<Int>? = nil
+    var highlightedRows: IndexSet = []
     @State private var brushingEnabled = false
 
     private struct Layout {
@@ -20,8 +22,9 @@ struct VariabilityChartView: View {
         let bottom: CGFloat
         let step: CGFloat
         let groupCount: Int
+        let firstGroup: Int
 
-        init(plot: VariabilityChart, size: CGSize, deviations: Bool) {
+        init(plot: VariabilityChart, size: CGSize, deviations: Bool, groupRange: Range<Int>?) {
             domain = deviations ? (plot.deviationBounds ?? 0...1) : plot.bounds
             logarithmic = plot.settings.logarithmic && !deviations
             low = logarithmic ? log10(domain.lowerBound) : domain.lowerBound
@@ -30,13 +33,14 @@ struct VariabilityChartView: View {
             span = high / unit - low / unit
             padding = span > 0 ? span * 0.06 : 0.05
             bottom = size.height - CGFloat(plot.factors.count) * 22 - 4
-            groupCount = plot.groups.count
+            groupCount = groupRange?.count ?? plot.groups.count
+            firstGroup = groupRange?.lowerBound ?? 0
             step = (size.width - left - 12) / CGFloat(groupCount)
         }
 
-        var frame: CGRect { CGRect(x: left, y: top, width: x(groupCount) - left, height: bottom - top) }
+        var frame: CGRect { CGRect(x: left, y: top, width: CGFloat(groupCount) * step, height: bottom - top) }
 
-        func x(_ boundary: Int) -> CGFloat { left + CGFloat(boundary) * step }
+        func x(_ boundary: Int) -> CGFloat { left + CGFloat(boundary - firstGroup) * step }
 
         func y(_ value: Double) -> CGFloat {
             let transformed = logarithmic ? log10(value) : value
@@ -52,40 +56,39 @@ struct VariabilityChartView: View {
             if let activeBrush {
                 GraphBrushControls(brushing: activeBrush, sourceRows: sourceRows, active: $brushingEnabled)
             }
-            chart(deviations: false, brushing: activeBrush)
+            chart(deviations: false, brushing: activeBrush, selected: activeBrush?.rows ?? highlightedRows)
             if plot.settings.deviations {
                 if plot.deviationBounds == nil {
                     Text("Для стандартного отклонения нужны повторные наблюдения.").foregroundStyle(.secondary)
                 } else {
-                    chart(deviations: true, brushing: nil)
+                    chart(deviations: true, brushing: nil, selected: [])
                 }
             }
         }
     }
 
-    private func chart(deviations: Bool, brushing: GraphBrushing?) -> some View {
+    private func chart(deviations: Bool, brushing: GraphBrushing?, selected: IndexSet) -> some View {
         let heading = plot.settings.multiVari ? "Средние по уровням факторов · " + plot.response : deviations ? "Стандартное отклонение · \(plot.response)" : "Средние и разброс · \(plot.response)"
         return VStack(alignment: .leading, spacing: 6) {
             Text(heading).font(.subheadline.weight(.medium)).accessibilityAddTraits(.isHeader)
             GeometryReader { geometry in
-                let width = max(geometry.size.width, CGFloat(plot.groups.count) * 26 + 100)
-                let layout = Layout(plot: plot, size: CGSize(width: width, height: geometry.size.height), deviations: deviations)
-                ScrollView(.horizontal) {
-                    Canvas { context, _ in
-                        draw(context, layout: layout, deviations: deviations, selected: brushing?.rows ?? [])
-                    }
-                    .frame(width: width)
-                    .overlay {
-                        if brushingEnabled, let brushing {
-                            GraphBrushOverlay(frame: layout.frame, points: {
-                                plot.groups.enumerated().flatMap { index, group in
-                                    group.observations.map { ($0.row, position(of: $0, group: index, layout: layout)) }
-                                }
-                            }, update: brushing.update)
-                        }
-                    }
-                    .accessibilityLabel(heading)
+                let width = groupRange == nil ? max(geometry.size.width, CGFloat(plot.groups.count) * 26 + 100) : geometry.size.width
+                let layout = Layout(plot: plot, size: CGSize(width: width, height: geometry.size.height), deviations: deviations, groupRange: groupRange)
+                let canvas = Canvas { context, _ in
+                    draw(context, layout: layout, deviations: deviations, selected: selected)
                 }
+                .frame(width: width)
+                .overlay {
+                    if brushingEnabled, let brushing {
+                        GraphBrushOverlay(frame: layout.frame, points: {
+                            plot.groups.enumerated().flatMap { index, group in
+                                group.observations.map { ($0.row, position(of: $0, group: index, layout: layout)) }
+                            }
+                        }, update: brushing.update)
+                    }
+                }
+                .accessibilityLabel(heading)
+                if groupRange == nil { ScrollView(.horizontal) { canvas } } else { canvas }
             }
             .frame(height: 215 + CGFloat(plot.factors.count) * 22)
             if !deviations && (plot.settings.multiVari || !plot.settings.factorMeans.isEmpty) {
@@ -130,7 +133,8 @@ struct VariabilityChartView: View {
             let rect = CGRect(x: at.x - radius, y: at.y - radius, width: radius * 2, height: radius * 2)
             context.fill(Path(ellipseIn: rect), with: .color(color))
         }
-        let end = x(plot.groups.count)
+        let visible = groupRange ?? plot.groups.indices
+        let end = x(visible.upperBound)
         for tick in 0...(layout.span > 0 ? 4 : 0) {
             let fraction = Double(tick) / 4
             let value = tick == 0 ? domain.lowerBound : tick == 4 ? domain.upperBound
@@ -146,7 +150,9 @@ struct VariabilityChartView: View {
             let rowY = bottom + 11 + CGFloat(plot.factors.count - 1 - factor) * 22
             text(plot.factors[factor], at: CGPoint(x: left - 7, y: rowY), anchor: .trailing)
             for band in bands {
-                let start = x(band.range.lowerBound), finish = x(band.range.upperBound)
+                let lower = max(band.range.lowerBound, visible.lowerBound), upper = min(band.range.upperBound, visible.upperBound)
+                guard lower < upper else { continue }
+                let start = x(lower), finish = x(upper)
                 let label = plot.label(band.level, at: factor)
                 text(label, at: CGPoint(x: (start + finish) / 2, y: rowY), width: max(1, finish - start - 5))
                 let drawsDivider = factor == 0 && !deviations
@@ -164,7 +170,8 @@ struct VariabilityChartView: View {
 
         var previous: CGPoint?
         var highlighted = Path()
-        for (index, group) in plot.groups.enumerated() {
+        for index in visible {
+            let group = plot.groups[index]
             let center = x(index) + step / 2
             guard let measure = deviations ? group.deviation : group.mean else {
                 previous = nil
@@ -217,20 +224,24 @@ struct VariabilityChartView: View {
                         var path = Path()
                         path.move(to: previousPoint)
                         path.addLine(to: point)
-                        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.5, dash: factor == 1 ? [5, 3] : []))
+                        var clipped = context
+                        clipped.clip(to: Path(layout.frame))
+                        clipped.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.5, dash: factor == 1 ? [5, 3] : []))
                     }
                     let rect = CGRect(x: center - 3.5, y: point.y - 3.5, width: 7, height: 7)
-                    switch factor {
-                    case 0: symbol(point, 3.5, color)
-                    case 1: context.fill(Path(rect), with: .color(color))
-                    default:
-                        var marker = Path()
-                        marker.move(to: CGPoint(x: center, y: rect.minY))
-                        marker.addLine(to: CGPoint(x: rect.maxX, y: factor == 2 ? point.y : rect.maxY))
-                        if factor == 2 { marker.addLine(to: CGPoint(x: center, y: rect.maxY)) }
-                        marker.addLine(to: CGPoint(x: rect.minX, y: factor == 2 ? point.y : rect.maxY))
-                        marker.closeSubpath()
-                        context.fill(marker, with: .color(color))
+                    if layout.frame.contains(point) {
+                        switch factor {
+                        case 0: symbol(point, 3.5, color)
+                        case 1: context.fill(Path(rect), with: .color(color))
+                        default:
+                            var marker = Path()
+                            marker.move(to: CGPoint(x: center, y: rect.minY))
+                            marker.addLine(to: CGPoint(x: rect.maxX, y: factor == 2 ? point.y : rect.maxY))
+                            if factor == 2 { marker.addLine(to: CGPoint(x: center, y: rect.maxY)) }
+                            marker.addLine(to: CGPoint(x: rect.minX, y: factor == 2 ? point.y : rect.maxY))
+                            marker.closeSubpath()
+                            context.fill(marker, with: .color(color))
+                        }
                     }
                     previousPoint = point
                     previousParent = parent

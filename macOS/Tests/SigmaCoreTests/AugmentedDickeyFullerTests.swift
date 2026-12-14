@@ -62,7 +62,8 @@ final class AugmentedDickeyFullerTests: XCTestCase {
     }
 
     func testMissingSeriesBoundariesAndInvalidInput() throws {
-        let series = try XCTUnwrap(sample().sheets[0].columns.first { $0.name == "Sales" })
+        let workbook = try sample()
+        let series = try XCTUnwrap(workbook.sheets[0].columns.first { $0.name == "Sales" })
         var offset = series
         offset.values = [.missing, .missing] + offset.values + [.missing]
         let result = try AugmentedDickeyFuller.test(offset)

@@ -259,7 +259,7 @@ struct FishboneView: View {
         }
     }
 
-    private var annotatedDiagram: some View {
+    var annotatedDiagram: some View {
         diagram.overlay {
             GeometryReader { geometry in
                 Canvas { context, size in

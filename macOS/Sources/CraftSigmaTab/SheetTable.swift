@@ -41,7 +41,7 @@ struct SheetTable: NSViewRepresentable {
     enum BlockEdit {
         case clear(IndexSet, [String])
         case cut(IndexSet, [String])
-        case paste(String, IndexSet, [String], [Column.Kind]?)
+        case paste(String, IndexSet, [String], [Column.Kind]?, Data?)
     }
 
     let sheet: Worksheet
@@ -175,9 +175,10 @@ struct SheetTable: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate, NSMenuDelegate {
         weak var table: WorksheetTableView?
         var input: SheetTable
-        func selectionText(_ rows: IndexSet, ids: [String]) -> (String, [String])? {
+        func selectionText(_ rows: IndexSet, ids: [String]) -> (String, [String], Data?)? {
             let columns = input.sheet.visibleColumns.filter { ids.contains($0.id) }
             guard !columns.isEmpty, !rows.isEmpty else { return nil }
+            let storedEnds = columns.map { $0.kind == .text ? 0 : $0.dataRowCount }
             var result = ""
             for row in rows {
                 guard row < input.sheet.rowCount else { return nil }
@@ -185,7 +186,7 @@ struct SheetTable: NSViewRepresentable {
                 for (index, column) in columns.enumerated() {
                     if index > 0 { result += "\t" }
                     let cell = column.values[row]
-                    let value = cell == .missing ? "" : column.editingText(for: cell)
+                    let value = cell == .missing ? (row < storedEnds[index] ? "*" : "") : column.editingText(for: cell)
                     if value.isEmpty || value.contains(where: { $0 == "\"" || $0 == "\t" || $0.isNewline }) {
                         result += "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
                     } else {
@@ -193,7 +194,8 @@ struct SheetTable: NSViewRepresentable {
                     }
                 }
             }
-            return (result, columns.map(\.kind.rawValue))
+            let dates = try? input.sheet.dateClipboardData(rows: rows, columns: columns.map(\.id), text: result)
+            return (result, columns.map(\.kind.rawValue), dates)
         }
 
         @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
@@ -533,7 +535,7 @@ final class WorksheetTableView: NSTableView {
         let column: Int
     }
 
-    var selectionText: ((IndexSet, [String]) -> (String, [String])?)?
+    var selectionText: ((IndexSet, [String]) -> (String, [String], Data?)?)?
     var applyEdit: ((SheetTable.BlockEdit) -> Void)?
     var canChange: (([String]) -> Bool)?
     var editCell: ((Position) -> Void)?
@@ -541,6 +543,7 @@ final class WorksheetTableView: NSTableView {
     private var end: Position?
 
     private static let kindsType = NSPasteboard.PasteboardType("com.craft.sigmatab.column-kinds")
+    private static let datesType = NSPasteboard.PasteboardType("com.craft.sigmatab.date-values.v1")
 
     private var visibleIndexes: [Int] {
         tableColumns.indices.filter { $0 > 0 && !tableColumns[$0].isHidden }
@@ -677,21 +680,24 @@ final class WorksheetTableView: NSTableView {
         applyEdit?(.clear(selectedRowIndexes, ids))
     }
 
-    @objc func paste(_ sender: Any?) {
+    @objc func paste(_ sender: Any?) { paste(from: .general) }
+
+    func paste(from pasteboard: NSPasteboard) {
         guard canChange?([]) == true else { return }
-        let pasteboard = NSPasteboard.general
         guard let text = pasteboard.string(forType: .tabularText) ?? pasteboard.string(forType: .string) else { return }
         let kinds = (pasteboard.propertyList(forType: Self.kindsType) as? [String])?.compactMap(Column.Kind.init(rawValue:))
         let ids = selectedRowIndexes.isEmpty ? [] : targetColumns
-        applyEdit?(.paste(text, selectedRowIndexes, ids, kinds))
+        let dates = pasteboard.data(forType: Self.datesType)
+        applyEdit?(.paste(text, selectedRowIndexes, ids, kinds, dates))
     }
 
-    private func copySelection(to pasteboard: NSPasteboard) -> Bool {
-        guard let (text, kinds) = selectionText?(selectedRowIndexes, targetColumns) else { return false }
+    func copySelection(to pasteboard: NSPasteboard) -> Bool {
+        guard let (text, kinds, dates) = selectionText?(selectedRowIndexes, targetColumns) else { return false }
         let item = NSPasteboardItem()
         item.setString(text, forType: .tabularText)
         item.setString(text, forType: .string)
         item.setPropertyList(kinds, forType: Self.kindsType)
+        if let dates { item.setData(dates, forType: Self.datesType) }
         pasteboard.clearContents()
         return pasteboard.writeObjects([item])
     }

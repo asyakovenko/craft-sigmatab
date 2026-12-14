@@ -7,3 +7,6 @@ dist/
 graphify-out/
 .ruff_cache/
 .DS_Store
+/macOS/Tests/Fixtures/TimeSeriesRowsRange.mpx
+/macOS/Tests/Fixtures/TimeSeriesGapsExclude.mpx
+/macOS/Tests/Fixtures/TimeSeriesGapsChanged.mpx

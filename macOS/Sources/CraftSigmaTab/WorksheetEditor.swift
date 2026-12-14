@@ -493,9 +493,9 @@ struct WorksheetEditor: View {
             workspace.editSheet(sheet.id, action: "Очистить ячейки") { try $0.clearCells(rows: rows, columns: columns) }
         case let .cut(rows, columns):
             workspace.editSheet(sheet.id, action: "Вырезать ячейки") { try $0.deleteRows(rows, in: columns) }
-        case let .paste(text, rows, columns, kinds):
+        case let .paste(text, rows, columns, kinds, dates):
             workspace.editSheet(sheet.id, action: "Вставить ячейки") {
-                try $0.pasteCells(text, rows: rows, columns: columns, sourceKinds: kinds)
+                try $0.pasteCells(text, rows: rows, columns: columns, sourceKinds: kinds, dateClipboardData: dates)
             }
         }
     }

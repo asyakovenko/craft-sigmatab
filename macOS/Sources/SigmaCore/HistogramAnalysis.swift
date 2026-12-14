@@ -153,6 +153,10 @@ public enum HistogramAnalysis {
 }
 
 public struct FittedHistogram {
+    public static func barsSettingKey(runID: UUID, index: Int) -> String {
+        "result-histogram-bars/\(runID.uuidString)/\(index)"
+    }
+
     static let section = "HISTOGRAM · Нормальная плотность"
 
     public struct Group {

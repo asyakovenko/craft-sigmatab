@@ -75,6 +75,110 @@ struct WorkspacePrintDialog: View {
 
 @MainActor
 enum WorkspacePrinting {
+    enum ReportPart {
+        case view(AnyView, keepTogether: Bool)
+        case table(MinitabProjectTable)
+    }
+
+    static func reportParts(_ parts: [ReportPart]) throws -> PDFDocument {
+        let output = PDFDocument()
+        var pending: [AnyView] = []
+        func content(_ views: [AnyView]) -> some View {
+            VStack(alignment: .leading, spacing: 18) {
+                ForEach(views.indices, id: \.self) { views[$0] }
+            }.padding(24).frame(maxWidth: .infinity, alignment: .leading)
+        }
+        func height(_ views: [AnyView]) -> CGFloat {
+            let renderer = ImageRenderer(content: content(views).padding(.top, 2).frame(width: 786)
+                .fixedSize(horizontal: false, vertical: true)
+                .environment(\.workspacePrintLayout, true).environment(\.colorScheme, .light))
+            var height = CGFloat.infinity
+            renderer.render { size, _ in height = size.height }
+            return height
+        }
+        func append(_ views: [AnyView]) throws {
+            guard !views.isEmpty else { return }
+            let document = try report(content(views))
+            for index in 0..<document.pageCount {
+                guard let page = document.page(at: index)?.copy() as? PDFPage else {
+                    throw SigmaError.invalid("Не удалось подготовить страницу отчёта.")
+                }
+                output.insert(page, at: output.pageCount)
+            }
+        }
+        for part in parts {
+            switch part {
+            case .view(let view, let keepTogether):
+                if keepTogether {
+                    let size = height([view])
+                    guard size.isFinite, size <= 539 else {
+                        throw SigmaError.invalid("График отчёта не помещается на странице. Уменьшите число подписей или панелей.")
+                    }
+                }
+                let combined = pending.isEmpty ? 0 : height(pending + [view])
+                if !pending.isEmpty, !combined.isFinite || combined > 539 {
+                    try append(pending)
+                    pending.removeAll()
+                }
+                pending.append(view)
+            case .table(let table):
+                guard !table.headers.isEmpty, table.rows.allSatisfy({ $0.count == table.headers.count }) else {
+                    throw SigmaError.invalid("Таблица отчёта повреждена.")
+                }
+                func fragment(_ start: Int, _ end: Int, columns: Range<Int>, first: Bool) -> AnyView {
+                    AnyView(VStack(alignment: .leading, spacing: 8) {
+                        if first, let title = table.title ?? table.section {
+                            Text(title).font(.custom("Helvetica", size: 13).weight(.semibold))
+                        }
+                        AnalysisResultsTable(header: Array(table.headers[columns]), rows: table.rows[start..<end].map { row in
+                            row[columns].map { $0 == .missing ? "*" : $0.text }
+                        })
+                    })
+                }
+                var first = true
+                for columnStart in stride(from: 0, to: table.headers.count, by: 7) {
+                    let columns = columnStart..<min(columnStart + 7, table.headers.count)
+                    var start = 0
+                    repeat {
+                        let minimumEnd = min(start + 1, table.rows.count)
+                        let minimum = fragment(start, minimumEnd, columns: columns, first: first)
+                        var size = height(pending + [minimum])
+                        if !pending.isEmpty && (!size.isFinite || size > 539) {
+                            try append(pending)
+                            pending.removeAll()
+                            size = height([minimum])
+                        }
+                        guard size.isFinite, size <= 539 else {
+                            throw SigmaError.invalid("Строка таблицы отчёта не помещается на странице.")
+                        }
+                        var low = minimumEnd
+                        var high = min(start + 100, table.rows.count)
+                        while low < high {
+                            let middle = (low + high + 1) / 2
+                            let measured = height(pending + [fragment(start, middle, columns: columns, first: first)])
+                            if measured.isFinite && measured <= 539 { low = middle }
+                            else { high = middle - 1 }
+                        }
+                        pending.append(fragment(start, low, columns: columns, first: first))
+                        start = low
+                        first = false
+                        if start < table.rows.count {
+                            try append(pending)
+                            pending.removeAll()
+                        }
+                    } while start < table.rows.count
+                    if columns.upperBound < table.headers.count {
+                        try append(pending)
+                        pending.removeAll()
+                    }
+                }
+            }
+        }
+        try append(pending)
+        guard output.pageCount > 0 else { throw SigmaError.invalid("Отчёт пуст.") }
+        return output
+    }
+
     static func run(_ document: PDFDocument, title: String, landscape: Bool = false) throws {
         let info = NSPrintInfo.shared.copy() as! NSPrintInfo
         info.orientation = landscape ? .landscape : .portrait
@@ -92,6 +196,9 @@ enum WorkspacePrinting {
         let firstColumnWidth: CGFloat = options.rowLabels ? 45 : 0
         let headerLines = [options.columnLabels, options.columnNames].filter { $0 }.count
         let bands = stride(from: 0, to: max(1, columns.count), by: 7)
+        let titleFont = NSFont(name: "Helvetica-Bold", size: 14) ?? .boldSystemFont(ofSize: 14)
+        let headerFont = NSFont(name: "Helvetica-Bold", size: 9) ?? .boldSystemFont(ofSize: 9)
+        let cellFont = NSFont(name: "Helvetica", size: 9) ?? .systemFont(ofSize: 9)
         return try pdf(width: 842, height: 595) { context, paper in
             for firstColumn in bands {
                 let band = columns.dropFirst(firstColumn).prefix(7)
@@ -100,14 +207,14 @@ enum WorkspacePrinting {
                     context.beginPDFPage(nil)
                     let titleY = paper.height - 41
                     draw(title, at: CGPoint(x: 28, y: titleY), width: paper.width - 56,
-                         font: .boldSystemFont(ofSize: 14), in: context)
+                         font: titleFont, in: context)
                     var y = titleY - 20
                     for header in 0..<headerLines {
                         let labels = options.columnLabels && header == 0
                         for (index, column) in band.enumerated() {
                             let x = 28 + firstColumnWidth + CGFloat(index) * columnWidth
                             draw(labels ? column.id : column.name, at: CGPoint(x: x + 4, y: y),
-                                 width: columnWidth - 8, font: .boldSystemFont(ofSize: 9), in: context)
+                                 width: columnWidth - 8, font: headerFont, in: context)
                         }
                         y -= 15
                     }
@@ -131,7 +238,7 @@ enum WorkspacePrinting {
                         for (index, column) in band.enumerated() where column.values.indices.contains(row) {
                             let x = 28 + firstColumnWidth + CGFloat(index) * columnWidth
                             draw(column.displayText(for: column.values[row]), at: CGPoint(x: x + 4, y: y),
-                                 width: columnWidth - 8, font: .systemFont(ofSize: 9), in: context)
+                                 width: columnWidth - 8, font: cellFont, in: context)
                         }
                         y -= 15
                     }
@@ -166,24 +273,53 @@ enum WorkspacePrinting {
 
     static func report<Content: View>(_ content: Content) throws -> PDFDocument {
         let width: CGFloat = 786
-        let renderer = ImageRenderer(content: content.frame(width: width).fixedSize(horizontal: false, vertical: true)
+        let renderer = ImageRenderer(content: content.padding(.top, 2).frame(width: width).fixedSize(horizontal: false, vertical: true)
             .environment(\.workspacePrintLayout, true)
             .environment(\.colorScheme, .light))
-        return try pdf(width: 842, height: 595) { context, paper in
-            let bounds = paper.insetBy(dx: 28, dy: 28)
-            renderer.render { size, draw in
-                guard size.height.isFinite, size.height > 0 else { return }
-                for offset in stride(from: CGFloat.zero, to: size.height, by: bounds.height) {
-                    context.beginPDFPage(nil)
-                    context.saveGState()
-                    context.clip(to: bounds)
-                    context.translateBy(x: bounds.minX, y: bounds.maxY - size.height + offset)
-                    draw(context)
-                    context.restoreGState()
-                    context.endPDFPage()
+        var renderingError: Error?
+        let document: PDFDocument
+        do {
+            document = try pdf(width: 842, height: 595) { context, paper in
+                let bounds = paper.insetBy(dx: 28, dy: 28)
+                renderer.render { size, draw in
+                    guard size.height.isFinite, size.height > 0 else { return }
+                    do {
+                        var offset: CGFloat = 0
+                        while offset < size.height {
+                            var lower = bounds.minY
+                            if size.height - offset > bounds.height {
+                                // Move a page break above any text line it would cut.
+                                let probe = try pdf(width: paper.width, height: paper.height) { temporary, _ in
+                                    temporary.beginPDFPage(nil)
+                                    temporary.translateBy(x: bounds.minX, y: bounds.maxY - size.height + offset)
+                                    draw(temporary)
+                                    temporary.endPDFPage()
+                                }
+                                if let page = probe.page(at: 0),
+                                   let selection = page.selection(for: CGRect(x: bounds.minX, y: 0,
+                                       width: bounds.width, height: paper.height)) {
+                                    let crossing = selection.selectionsByLine().map { $0.bounds(for: page) }
+                                        .filter { $0.minY < bounds.minY && $0.maxY > bounds.minY }
+                                    if let top = crossing.map(\.maxY).max() { lower = max(lower, top + 1) }
+                                }
+                            }
+                            let advance = bounds.maxY - lower
+                            guard advance > 1 else { throw SigmaError.invalid("Строка отчёта не помещается на странице.") }
+                            context.beginPDFPage(nil)
+                            context.saveGState()
+                            context.clip(to: CGRect(x: bounds.minX, y: lower, width: bounds.width, height: advance))
+                            context.translateBy(x: bounds.minX, y: bounds.maxY - size.height + offset)
+                            draw(context)
+                            context.restoreGState()
+                            context.endPDFPage()
+                            offset += advance
+                        }
+                    } catch { renderingError = error }
                 }
             }
-        }
+        } catch { throw renderingError ?? error }
+        if let renderingError { throw renderingError }
+        return document
     }
 
     private static func pdf(width: CGFloat, height: CGFloat,

@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 extension Cell {
     public var editingText: String {
@@ -10,16 +11,71 @@ extension Cell {
     }
 }
 
+private struct DateClipboardColumn: Codable {
+    let display: Column.DateDisplay
+    let format: Column.DateFormatWords?
+    let cells: [Cell]
+}
+
+private struct DateClipboard: Codable {
+    let text: String
+    let columns: [DateClipboardColumn?]
+}
+
+private struct PackedDateClipboardColumn: Codable {
+    let display: Column.DateDisplay
+    let format: Column.DateFormatWords?
+    let cells: Data
+}
+
+private struct PackedDateClipboard: Codable {
+    let version: Int
+    let textDigest: Data
+    let columns: [PackedDateClipboardColumn?]
+}
+
 extension Worksheet {
     public mutating func editCell(row: Int, columnID: String, text: String) throws {
         let index = try columnIndex(columnID)
         try requireUnassigned(columnID)
         guard (0..<rowCount).contains(row) else { throw SigmaError.invalid("Строка отсутствует на листе.") }
-        let column = columns[index]
+        var column = columns[index]
+        if column.kind == .numeric, column.dataRowCount == 0, Self.unformattedNumeric(column),
+           let display = Self.inferredDateDisplay([text]) {
+            column.kind = .dateSerial
+            column.dateDisplay = display
+        }
         let value = try Self.cellValue(text, for: column)
-        Self.applyPercentageFormat(text, to: &columns[index], whenEmpty: column.values.allSatisfy { $0 == .missing })
+        let wasEmpty = column.values.allSatisfy { $0 == .missing }
+        Self.applyPercentageFormat(text, to: &column, whenEmpty: wasEmpty)
+        columns[index] = column
         let explicitMissing = value == .missing && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         writeCell(value, row: row, column: index, explicitMissing: explicitMissing)
+    }
+
+    private static func unformattedNumeric(_ column: Column) -> Bool {
+        column.numericNotation == nil && column.fixedDecimalPlaces == nil && column.currencyFormat == nil
+    }
+
+    private static func inferredDateDisplay(_ values: [String]) -> Column.DateDisplay? {
+        var inferred: Column.DateDisplay?
+        for raw in values where !DelimitedWorkbook.isMissingNumber(raw) {
+            let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let display: Column.DateDisplay
+            if value.wholeMatch(of: #/[+-]?[0-9]+:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,3})?)?/#) != nil,
+               WorksheetDates.editedSerial(value, display: .elapsedHours) != nil {
+                display = .elapsedHours
+            } else if WorksheetDates.parse(value) != nil {
+                if value.wholeMatch(of: #/[0-9]{1,2}:[0-9]{2}(?::[0-9]{2}(?:[.,][0-9]{1,3})?)?[ ]*(?i:AM|PM)/#) != nil {
+                    display = .time
+                } else { display = value.contains(":") ? .dateTime : .date }
+            } else { return nil }
+            if let existing = inferred, existing != display {
+                guard (existing == .date || existing == .dateTime) && (display == .date || display == .dateTime) else { return nil }
+                inferred = .dateTime
+            } else { inferred = display }
+        }
+        return inferred
     }
 
     private static func cellValue(_ text: String, for column: Column) throws -> Cell {
@@ -70,10 +126,96 @@ extension Worksheet {
         if !changed.isEmpty { recordColumnEdit(changed) }
     }
 
+    public func dateClipboardData(rows: IndexSet, columns ids: [String], text: String) throws -> Data? {
+        guard !rows.isEmpty, rows.last.map({ $0 < rowCount }) == true,
+              !ids.isEmpty, rows.count <= WorkbookReading.maxCells / ids.count,
+              Set(ids).count == ids.count, text.utf8.count <= WorkbookReading.maxFile else { return nil }
+        let selected = try ids.map { columns[try columnIndex($0)] }
+        guard selected.contains(where: { $0.kind == .dateSerial }) else { return nil }
+        let dates = selected.map { column -> DateClipboardColumn? in
+            guard column.kind == .dateSerial else { return nil }
+            return DateClipboardColumn(display: column.dateDisplay ?? .dateTime, format: column.importedDateFormat,
+                                       cells: rows.map { column.values[$0] })
+        }
+        let dateCells = rows.count * dates.compactMap { $0 }.count
+        if text.utf8.count + dateCells * 50 <= WorkbookReading.maxFile {
+            let data = try JSONEncoder().encode(DateClipboard(text: text, columns: dates))
+            if data.count <= WorkbookReading.maxFile { return data }
+        }
+        let missing = UInt64(0x7ff8_0000_0000_0000)
+        let packed = try dates.map { column -> PackedDateClipboardColumn? in
+            guard let column else { return nil }
+            var bytes = Data(capacity: column.cells.count * MemoryLayout<UInt64>.size)
+            for cell in column.cells {
+                let bits: UInt64
+                switch cell {
+                case .missing: bits = missing
+                case .number(let value):
+                    guard value.isFinite else { throw SigmaError.invalid("Некорректное значение даты в буфере обмена.") }
+                    bits = value.bitPattern
+                case .text: throw SigmaError.invalid("Некорректный тип даты в буфере обмена.")
+                }
+                var littleEndian = bits.littleEndian
+                withUnsafeBytes(of: &littleEndian) { bytes.append(contentsOf: $0) }
+            }
+            return PackedDateClipboardColumn(display: column.display, format: column.format, cells: bytes)
+        }
+        let data = try JSONEncoder().encode(PackedDateClipboard(version: 2, textDigest: Data(SHA256.hash(data: Data(text.utf8))), columns: packed))
+        return data.count <= WorkbookReading.maxFile ? data : nil
+    }
+
+    private static func validDateClipboard(_ data: Data?, text: String, kinds: [Column.Kind]?,
+                                           width: Int, height: Int) -> DateClipboard? {
+        guard let data, data.count <= WorkbookReading.maxFile, let kinds, kinds.count == width,
+              width > 0, width <= 2048, height <= WorkbookReading.maxCells / width else { return nil }
+        let payload: DateClipboard
+        if let legacy = try? JSONDecoder().decode(DateClipboard.self, from: data) {
+            payload = legacy
+        } else if let packed = try? JSONDecoder().decode(PackedDateClipboard.self, from: data),
+                  packed.version == 2, packed.textDigest == Data(SHA256.hash(data: Data(text.utf8))),
+                  packed.columns.count == width {
+            let missing = UInt64(0x7ff8_0000_0000_0000)
+            var columns: [DateClipboardColumn?] = []
+            for column in packed.columns {
+                guard let column else { columns.append(nil); continue }
+                guard column.cells.count == height * MemoryLayout<UInt64>.size else { return nil }
+                let cells: [Cell] = column.cells.withUnsafeBytes { bytes in
+                    (0..<height).map { index in
+                        let bits = UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: index * 8, as: UInt64.self))
+                        return bits == missing ? .missing : .number(Double(bitPattern: bits))
+                    }
+                }
+                columns.append(DateClipboardColumn(display: column.display, format: column.format, cells: cells))
+            }
+            payload = DateClipboard(text: text, columns: columns)
+        } else { return nil }
+        guard payload.text == text, payload.columns.count == width else { return nil }
+        for (kind, column) in zip(kinds, payload.columns) {
+            guard (kind == .dateSerial) == (column != nil) else { return nil }
+            guard let column else { continue }
+            guard column.cells.count == height else { return nil }
+            if let format = column.format {
+                guard format.modern.count == 5, format.legacy14.map({ $0.count == 3 }) ?? true,
+                      format.legacy17.map({ $0.count == 4 }) ?? true else { return nil }
+            }
+            for cell in column.cells {
+                switch cell {
+                case .missing: break
+                case .number(let value):
+                    guard value.isFinite, WorksheetDates.normalized(value, as: column.display) != nil else { return nil }
+                case .text: return nil
+                }
+            }
+        }
+        return payload
+    }
+
     public mutating func pasteCells(_ text: String, rows selectedRows: IndexSet, columns selectedIDs: [String],
-                                    sourceKinds: [Column.Kind]? = nil) throws {
+                                    sourceKinds: [Column.Kind]? = nil, dateClipboardData: Data? = nil) throws {
         let fields = try DelimitedWorkbook.clipboardRows(text)
         guard let width = fields.first?.count, width > 0 else { return }
+        let dateClipboard = Self.validDateClipboard(dateClipboardData, text: text, kinds: sourceKinds,
+                                                    width: width, height: fields.count)
         let visible = visibleColumns.map(\.id)
         guard selectedRows.last.map({ $0 < max(rowCount, 1) }) != false,
               selectedIDs.allSatisfy(visible.contains), Set(selectedIDs).count == selectedIDs.count else {
@@ -96,7 +238,8 @@ extension Worksheet {
             let source = visible.count - column + offset
             let values = fields.map { $0[source] }
             let kind = sourceKinds?.count == width ? sourceKinds?[source] : nil
-            try draft.addColumn(name: "", kind: kind ?? DelimitedWorkbook.clipboardKind(values))
+            let inferred = sourceKinds?.count != width ? Self.inferredDateDisplay(values) : nil
+            try draft.addColumn(name: "", kind: kind ?? (inferred == nil ? DelimitedWorkbook.clipboardKind(values) : .numeric))
         }
         let ids = repeats && !selectedIDs.isEmpty ? selectedIDs : Array(draft.visibleColumns.dropFirst(column).prefix(width).map(\.id))
         var changed: [String] = []
@@ -109,11 +252,32 @@ extension Worksheet {
             var wasEmpty = column.dataRowCount == 0
             if wasEmpty, column.kind == .numeric {
                 let kind = sourceKinds?.count == width ? sourceKinds?[source] : nil
-                column.kind = kind ?? DelimitedWorkbook.clipboardKind(values)
+                if sourceKinds?.count != width, Self.unformattedNumeric(column), let display = Self.inferredDateDisplay(values) {
+                    column.kind = .dateSerial
+                    column.dateDisplay = display
+                } else if Self.unformattedNumeric(column) {
+                    column.kind = kind ?? DelimitedWorkbook.clipboardKind(values)
+                }
+            }
+            if wasEmpty, column.kind == .dateSerial, column.dateDisplay == nil,
+               let copied = dateClipboard?.columns[source] {
+                column.dateDisplay = copied.display
+                column.importedDateFormat = copied.format
             }
             for (position, row) in targetRows.enumerated() {
                 let value = values[position % values.count]
-                let parsed = try Self.cellValue(value, for: column)
+                let parsed: Cell
+                if column.kind == .text, sourceKinds?.count == width,
+                   sourceKinds?[source] != .text, value == "*" {
+                    parsed = .missing
+                } else if column.kind == .dateSerial, let copied = dateClipboard?.columns[source] {
+                    let cell = copied.cells[position % copied.cells.count]
+                    if case .number(let number) = cell,
+                       WorksheetDates.normalized(number, as: column.dateDisplay ?? .dateTime) == nil {
+                        throw SigmaError.invalid("Значение даты или времени не подходит для столбца «\(column.name)».")
+                    }
+                    parsed = cell
+                } else { parsed = try Self.cellValue(value, for: column) }
                 column.values[row] = parsed
                 Self.applyPercentageFormat(value, to: &column, whenEmpty: wasEmpty)
                 if parsed != .missing { wasEmpty = false }

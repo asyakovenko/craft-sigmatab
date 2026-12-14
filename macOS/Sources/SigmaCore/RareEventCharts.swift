@@ -1,5 +1,56 @@
 import Foundation
 
+public struct RareEventDisplaySettings: Sendable {
+    public let percentiles: [Double]
+    public let lower: Double?
+    public let upper: Double?
+
+    public init(percentiles: [Double] = [], lower: Double? = nil, upper: Double? = nil) {
+        self.percentiles = percentiles
+        self.lower = lower
+        self.upper = upper
+    }
+
+    fileprivate func lines(count: Int, limits: ControlLimits, quantile: (Double) -> Double) throws -> [RareEventDisplayLine]? {
+        guard percentiles.allSatisfy({ $0.isFinite && $0 > 0 && $0 < 100 }) else {
+            throw SigmaError.invalid("Задайте процентили строго между 0 и 100.")
+        }
+        guard [lower, upper].compactMap({ $0 }).allSatisfy({ $0.isFinite && $0 > 0 }),
+              (lower ?? 0) <= (upper ?? .infinity) else {
+            throw SigmaError.invalid("Ограничители должны быть положительными. Нижний не может превышать верхний.")
+        }
+        var lines: [RareEventDisplayLine] = []
+        if let lower, lower > limits.lower {
+            lines.append(.init(kind: .lower, start: 1, end: count, value: lower))
+        }
+        if let upper, upper < limits.upper {
+            lines.append(.init(kind: .upper, start: 1, end: count, value: upper))
+        }
+        for percentile in Set(percentiles).sorted() {
+            let value = quantile(log1p(-percentile / 100))
+            guard value.isFinite else { throw Statistics.rangeError }
+            guard value != limits.center else { continue }
+            let clipped = value < limits.center ? max(value, lower ?? value) : min(value, upper ?? value)
+            lines.append(.init(kind: .percentile, start: 1, end: count, value: clipped, percentile: percentile))
+        }
+        return lines.isEmpty ? nil : lines
+    }
+}
+
+public struct RareEventDisplayLine: Codable, Equatable, Sendable {
+    public enum Kind: String, Codable, Sendable {
+        case lower = "LB"
+        case upper = "UB"
+        case percentile = "PL"
+    }
+
+    public let kind: Kind
+    public let start: Int
+    public let end: Int
+    public let value: Double
+    public internal(set) var percentile: Double? = nil
+}
+
 public struct GeometricChartResult: Sendable {
     public let series: ControlChartSeries
     public let intervals: Int
@@ -115,14 +166,38 @@ public struct RareEventStageFit: Sendable {
     }
 
     public func report(in sheet: Worksheet, source: Column, title: String, parameters: [String] = [],
-                       stage: Column?, sourceIDs: [String]) -> AnalysisRun {
+                       stage: Column?, sourceIDs: [String], labelsInside: Bool = false, displayCount: Int? = nil,
+                       split: RareEventSplit? = nil, showTestResults: Bool = true) -> AnalysisRun {
         let stageDescription = stage.map { ["Стадии по \($0.name)"] } ?? []
+        var reportCharts = charts
+        for index in reportCharts.indices where reportCharts[index].kind == .t {
+            if labelsInside { reportCharts[index].rareEventLabelsInside = true }
+            reportCharts[index].rareEventDisplayCount = displayCount
+            reportCharts[index].rareEventSplit = split
+        }
         var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
-                              inputs: [source.name], parameters: parameters + stageDescription, metrics: metrics, controlCharts: charts)
-        run.minitabTables = stageTable.map { [$0] }
+                              inputs: [source.name], parameters: parameters + stageDescription, metrics: metrics, controlCharts: reportCharts)
+        var tables = stageTable.map { [$0] } ?? []
+        if showTestResults, let table = timeChartTestResults() { tables.append(table) }
+        run.minitabTables = tables.isEmpty ? nil : tables
         var seen = Set<String>()
         run.minitabSourceColumns = sourceIDs.filter { seen.insert($0).inserted }
         return run
+    }
+
+    private func timeChartTestResults() -> MinitabProjectTable? {
+        var pointsByTest: [Int: [String]] = [:]
+        for chart in charts where chart.kind == .t {
+            for point in chart.points where !point.tests.isEmpty {
+                let label = String(point.index)
+                for test in point.tests { pointsByTest[test, default: []].append(label) }
+            }
+        }
+        guard !pointsByTest.isEmpty else { return nil }
+        let rows: [[Cell]] = pointsByTest.sorted { $0.key < $1.key }.map { test, points in
+            [.number(Double(test)), .text(points.joined(separator: ", "))]
+        }
+        return .init(section: nil, title: "Результаты тестов карты T", headers: ["Тест", "Сигнальные точки"], rows: rows)
     }
 }
 
@@ -171,7 +246,8 @@ extension ControlCharts {
     }
 
     public static func geometric(_ data: [Double?], input: GeometricInput, probability: Double? = nil,
-                                 benneyan: Bool = true, options: ControlChartOptions = .init(tests: [1, 2])) throws -> GeometricChartResult {
+                                 benneyan: Bool = true, options: ControlChartOptions = .init(tests: [1, 2]),
+                                 display: RareEventDisplaySettings = .init()) throws -> GeometricChartResult {
         try options.validate()
         let values: [Double?]
         switch input {
@@ -212,8 +288,9 @@ extension ControlCharts {
         guard limits.upper.isFinite else { throw Statistics.rangeError }
         let length = benneyan ? ceil(log(tail) / log(rate)) : nil
         let samples = values.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: limits) }
-        let chart = series(.g, samples, tests: options.orderedTests, unit: input == .dates ? .days : .opportunities,
+        var chart = series(.g, samples, tests: options.orderedTests, unit: input == .dates ? .days : .opportunities,
                            benneyanLength: length.flatMap(Int.init(exactly:)))
+        chart.rareEventDisplayLines = try display.lines(count: samples.count, limits: limits, quantile: quantile)
         return GeometricChartResult(series: chart, intervals: actual.count,
                                     missing: values.count - actual.count - (input == .dates ? 1 : 0),
                                     probability: rate, benneyanLength: length)
@@ -221,7 +298,8 @@ extension ControlCharts {
 
     public static func eventTime(_ data: [Double?], input: EventTimeInput, distribution: EventTimeDistribution = .weibull,
                                  shape: Double? = nil, scale: Double? = nil,
-                                 options: ControlChartOptions = .init(tests: [1, 2])) throws -> EventTimeChartResult {
+                                 options: ControlChartOptions = .init(tests: [1, 2]),
+                                 display: RareEventDisplaySettings = .init()) throws -> EventTimeChartResult {
         try options.validate()
         let values = try input == .dates ? dateIntervals(data, wholeDays: false) : data
         let actual = try Statistics.observations(values)
@@ -247,7 +325,8 @@ extension ControlCharts {
         let limits = try percentiles(options.limitWidth)
         let zones = try (one: percentiles(1), two: percentiles(2))
         let samples = values.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: limits) }
-        let chart = series(.t, samples, tests: options.orderedTests, unit: input == .hours ? .hours : .days, zoneLimits: zones)
+        var chart = series(.t, samples, tests: options.orderedTests, unit: input == .hours ? .hours : .days, zoneLimits: zones)
+        chart.rareEventDisplayLines = try display.lines(count: samples.count, limits: limits, quantile: quantile)
         return EventTimeChartResult(series: chart, intervals: actual.count,
                                     missing: values.count - actual.count - (input == .dates ? 1 : 0),
                                     shape: fitted.shape, scale: fitted.scale)

@@ -3,18 +3,33 @@ import SwiftUI
 
 struct CorrelogramView: View {
     let plot: Correlogram
+    var rowRange: Range<Int>? = nil
+    var columnRange: Range<Int>? = nil
 
     private let cellWidth = 70.0
     private let cellHeight = 35.0
     private let rowLabelWidth = 100.0
+    private var rows: Range<Int> { rowRange ?? plot.coefficients.indices }
+    private var columns: Range<Int> { columnRange ?? plot.xLabels.indices }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let panel = plot.panel { Text(panel).font(.subheadline) }
-            ScrollView(.horizontal) {
+            if rowRange != nil, columnRange != nil {
+                if rows.count < plot.yLabels.count || columns.count < plot.xLabels.count {
+                    Text("Строки \(rows.lowerBound + 1)–\(rows.upperBound), столбцы \(columns.lowerBound + 1)–\(columns.upperBound)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 HStack(alignment: .top, spacing: 14) {
                     matrix
                     legend
+                }
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: 14) {
+                        matrix
+                        legend
+                    }
                 }
             }
         }
@@ -23,21 +38,25 @@ struct CorrelogramView: View {
     private var matrix: some View {
         let range = plot.colorRange
         return LazyVStack(alignment: .leading, spacing: 1) {
-            ForEach(plot.coefficients.indices, id: \.self) { row in
+            ForEach(rows, id: \.self) { row in
                 HStack(spacing: 1) {
                     Text(plot.yLabels[row])
                         .lineLimit(2)
                         .frame(width: rowLabelWidth, alignment: .trailing)
                         .padding(.trailing, 4)
-                    ForEach(plot.coefficients[row].indices, id: \.self) { column in
-                        cell(row: row, column: column, range: range)
+                    ForEach(columnRange == nil ? plot.coefficients[row].indices : columns, id: \.self) { column in
+                        if column < plot.coefficients[row].count {
+                            cell(row: row, column: column, range: range)
+                        } else {
+                            Color.clear.frame(width: cellWidth, height: cellHeight).accessibilityHidden(true)
+                        }
                     }
                 }
                 .frame(height: cellHeight)
             }
             HStack(alignment: .top, spacing: 1) {
                 Color.clear.frame(width: rowLabelWidth + 4, height: 1)
-                ForEach(plot.xLabels.indices, id: \.self) { index in
+                ForEach(columns, id: \.self) { index in
                     Text(plot.xLabels[index])
                         .lineLimit(2)
                         .frame(width: cellWidth)
@@ -46,7 +65,7 @@ struct CorrelogramView: View {
             .padding(.top, 4)
         }
         .font(.caption)
-        .frame(width: rowLabelWidth + 4 + Double(plot.xLabels.count) * (cellWidth + 1), alignment: .leading)
+        .frame(width: rowLabelWidth + 4 + Double(columns.count) * (cellWidth + 1), alignment: .leading)
     }
 
     private func cell(row: Int, column: Int, range: ClosedRange<Double>) -> some View {

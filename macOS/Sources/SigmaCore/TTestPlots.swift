@@ -119,6 +119,23 @@ public struct TTestPlots: Codable, Equatable, Sendable {
         }
     }
 
+    /// The report already renders these imported snapshots using the annotated t-test plots.
+    public func duplicates(_ graph: MinitabProjectGraph) -> Bool {
+        if kinds.contains(.boxplot), graph.title == Kind.boxplot.title, graph.boxplots?.count == 1,
+           graph.boxplots?.first?.panels.first?.groups.map(\.label) == samples.map(\.label) { return true }
+        if kinds.contains(.individual), graph.title == Kind.individual.title,
+           let individual = graph.individualValuePlots, individual.count == 1,
+           let panels = individual.first?.panels, panels.count == 1,
+           panels[0].groups.map(\.label) == samples.map(\.label),
+           panels[0].groups.map(\.values) == samples.map(\.values) { return true }
+        guard let histograms = graph.histograms, histograms.count == 1, let histogram = histograms.first else { return false }
+        return samples.contains { sample in
+            guard let bins = sample.bins else { return false }
+            return graph.title == Kind.histogram.title + " · " + sample.label
+                && histogram.xAxis == sample.label && histogram.panels.count == 1 && histogram.panels.first?.bins == bins
+        }
+    }
+
     private static let section = "Craft SigmaTab · Графики t-теста"
     private static let summaryTitle = "Оценки на графиках"
     private static let summaryHeaders = ["Выборка", "Среднее", "Нижняя граница ДИ", "Верхняя граница ДИ",

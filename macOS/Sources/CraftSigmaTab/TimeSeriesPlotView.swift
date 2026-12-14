@@ -8,12 +8,33 @@ struct TimeSeriesPlotView: View {
     var store: (([Column]) -> Void)? = nil
     var allowExport = true
     var brushing: GraphBrushing? = nil
+    var cursor: ((Int, [Int]) -> Binding<Int?>)? = nil
     @State private var brushingEnabled = false
     @State private var facetIndex = 0
     @State private var seriesPage = 0
     @State private var exportIssue: String?
     private let pageSize = 6
     private let facetsPerPage = 9
+    static func cursorKey(facet: Int, indices: [Int]) -> String {
+        "\(facet):" + indices.map(String.init).joined(separator: ",")
+    }
+
+    static func inspection(result: TimeSeriesPlot.Result, facet: TimeSeriesPlot.Facet, indices: [Int], selected: Int?) -> String {
+        let categorical = result.options.categoricalLinePlot == true
+        guard let selected else { return categorical ? "Позиций: \(facet.rows.count)" : "\(facet.rows.count) периодов" }
+        let row = result.usesOriginalIndex ? selected : facet.rows[selected]
+        guard !result.usesOriginalIndex || facet.rows.binaryContains(row) else { return "Строка \(row + 1) вне выборки" }
+        let labels = result.options.timeAxis.scale?.labels(for: row + 1).compactMap { $0 }.joined(separator: " · ")
+        let group = result.groupIDs.map { result.grouping.joined(separator: " / ") + " " + result.groupNames[$0[row]] }
+        let values = indices.map { index in
+            let series = result.series[index]
+            let cell = series.values.indices.contains(row) ? series.values[row] : .missing
+            let raw = series.name + " " + series.displayText(for: cell)
+            guard let estimate = result.smoothers?.first?.values[index][row] else { return raw }
+            return raw + " · LOWESS " + series.displayText(for: .number(estimate))
+        }
+        return ([categorical ? nil : "Строка \(row + 1)", labels, group].compactMap { $0 } + values).joined(separator: " · ")
+    }
 
     private var facet: TimeSeriesPlot.Facet { result.facets[facetIndex] }
     private var comparesFacets: Bool {
@@ -71,9 +92,9 @@ struct TimeSeriesPlotView: View {
                 GraphBrushControls(brushing: brushing, sourceRows: rows, active: $brushingEnabled)
             }
             if comparesFacets {
-                TimeSeriesFacetGrid(result: result, facets: visibleFacets, brushing: brushing, brushingEnabled: brushingEnabled)
+                TimeSeriesFacetGrid(result: result, facets: visibleFacets, brushing: brushing, brushingEnabled: brushingEnabled, cursor: cursor)
             } else {
-                TimeSeriesFigure(result: result, facet: facet, charts: charts, brushing: brushing, brushingEnabled: brushingEnabled)
+                TimeSeriesFigure(result: result, facet: facet, charts: charts, brushing: brushing, brushingEnabled: brushingEnabled, cursor: cursor)
                     .id(facetIndex * result.series.count + seriesPage)
             }
         }
@@ -93,8 +114,8 @@ struct TimeSeriesPlotView: View {
 
     @MainActor private func save() {
         let data = comparesFacets
-            ? TimeSeriesFacetGrid(result: result, facets: visibleFacets).pngData()
-            : TimeSeriesFigure(result: result, facet: facet, charts: charts).pngData()
+            ? TimeSeriesFacetGrid(result: result, facets: visibleFacets, cursor: cursor).pngData()
+            : TimeSeriesFigure(result: result, facet: facet, charts: charts, cursor: cursor).pngData()
         guard let data else {
             exportIssue = "Не удалось сформировать изображение."
             return
@@ -150,6 +171,10 @@ struct TimeSeriesFacetGrid: View {
     let facets: ArraySlice<TimeSeriesPlot.Facet>
     var brushing: GraphBrushing? = nil
     var brushingEnabled = false
+    var legendRange: Range<Int>? = nil
+    var groupLegendRange: Range<Int>? = nil
+    var cursor: ((Int, [Int]) -> Binding<Int?>)? = nil
+    var highlightedRows: IndexSet = []
 
     var body: some View {
         let indices = result.options.area == nil ? [0] : Array(result.series.indices)
@@ -160,17 +185,17 @@ struct TimeSeriesFacetGrid: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(facet.title).font(.headline).accessibilityAddTraits(.isHeader)
                         TimeSeriesPanel(result: result, facet: facet, indices: indices, showTime: true,
-                                        brushing: brushing, brushingEnabled: brushingEnabled)
+                                        brushing: brushing, brushingEnabled: brushingEnabled, cursor: cursor?(facet.id, indices), highlightedRows: highlightedRows)
                             .frame(height: 172)
                     }
                 }
             }
             if result.options.showLegend, let area = result.options.area {
-                TimeSeriesLegend(ids: indices, names: result.series.map(\.name), band: true, area: area)
+                TimeSeriesLegend(ids: indices, names: result.series.map(\.name), band: true, area: area, range: legendRange)
             } else if result.options.showLegend, let ids = result.groupIDs {
                 let visible = Set(facets.lazy.flatMap(\.rows).map { ids[$0] }).sorted()
                 TimeSeriesLegend(ids: visible, names: result.groupNames, band: false,
-                                 heading: result.grouping.joined(separator: " / "))
+                                 heading: result.grouping.joined(separator: " / "), range: groupLegendRange)
             }
             if let footnote = result.options.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
         }
@@ -187,6 +212,11 @@ struct TimeSeriesFigure: View {
     let charts: [[Int]]
     var brushing: GraphBrushing? = nil
     var brushingEnabled = false
+    var legendRange: Range<Int>? = nil
+    var groupLegendRange: Range<Int>? = nil
+    var cursor: ((Int, [Int]) -> Binding<Int?>)? = nil
+    var highlightedRows: IndexSet = []
+    var isFinalSeriesPage = true
 
     private static let colors: [Color] = [.blue, .purple, .teal, .pink, .indigo, .orange, .brown, .green]
 
@@ -204,8 +234,8 @@ struct TimeSeriesFigure: View {
                 let height: CGFloat = result.options.area != nil ? 235 : charts.count > 1 ? 238 : brushing == nil ? 320 : 264
                 if columns.count == 1 { Text(result.series[columns[0]].name).font(.headline) }
                 TimeSeriesPanel(result: result, facet: facet, indices: columns,
-                                showTime: result.options.layout != .panels || index == charts.count - 1,
-                                brushing: brushing, brushingEnabled: brushingEnabled)
+                                showTime: result.options.layout != .panels || (isFinalSeriesPage && index == charts.count - 1),
+                                brushing: brushing, brushingEnabled: brushingEnabled, cursor: cursor?(facet.id, columns), highlightedRows: highlightedRows)
                     .frame(height: height)
             }
             if result.options.showLegend, let overlaid = charts.first, overlaid.count > 1 {
@@ -213,7 +243,7 @@ struct TimeSeriesFigure: View {
                     result.usesSecondaryScale(index) ? column.name + " · правая ось" : column.name
                 }
                 TimeSeriesLegend(ids: overlaid, names: names, band: result.options.area != nil,
-                                 heading: result.options.seriesLegendTitle ?? "", area: result.options.area)
+                                 heading: result.options.seriesLegendTitle ?? (legendRange == nil ? "" : "Ряды"), area: result.options.area, range: legendRange)
             }
             if result.options.showLegend, let smoothers = result.smoothers {
                 ForEach(smoothers.indices, id: \.self) { index in
@@ -231,7 +261,7 @@ struct TimeSeriesFigure: View {
             }
             if result.options.showLegend, !stageIDs.isEmpty {
                 TimeSeriesLegend(ids: stageIDs, names: result.groupNames, band: charts.contains { $0.count > 1 },
-                                 heading: result.grouping.joined(separator: " / "))
+                                 heading: result.grouping.joined(separator: " / "), range: groupLegendRange)
             }
             if let footnote = result.options.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
         }
@@ -277,6 +307,7 @@ private struct TimeSeriesLegend: View {
     let band: Bool
     var heading = ""
     var area: TimeSeriesPlot.AreaOptions?
+    var range: Range<Int>? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -291,7 +322,8 @@ private struct TimeSeriesLegend: View {
     }
 
     @ViewBuilder private var keys: some View {
-        ForEach(ids.prefix(16), id: \.self) { id in
+        let visible = range.map { Array(ids[$0]) } ?? Array(ids.prefix(16))
+        ForEach(visible, id: \.self) { id in
             HStack(spacing: 5) {
                 let color = TimeSeriesFigure.color(id)
                 if let area {
@@ -312,7 +344,9 @@ private struct TimeSeriesLegend: View {
                 Text(names[id]).font(.caption)
             }
         }
-        if ids.count > 16 { Text("+\(ids.count - 16)").font(.caption) }
+        if let range, ids.count > range.count {
+            Text("Легенда \(range.lowerBound + 1)–\(range.upperBound) из \(ids.count)").font(.caption)
+        } else if range == nil && ids.count > 16 { Text("+\(ids.count - 16)").font(.caption) }
     }
 }
 
@@ -323,7 +357,10 @@ private struct TimeSeriesPanel: View {
     let showTime: Bool
     let brushing: GraphBrushing?
     let brushingEnabled: Bool
-    @State private var selected: Int?
+    var cursor: Binding<Int?>? = nil
+    var highlightedRows: IndexSet = []
+    @State private var localSelection: Int?
+    private var selected: Int? { cursor == nil ? localSelection : cursor?.wrappedValue }
 
     private var length: Int { result.usesOriginalIndex ? result.rowCount : facet.rows.count }
 
@@ -335,7 +372,8 @@ private struct TimeSeriesPanel: View {
                     let frame = plotFrame(geometry.size)
                     guard frame.width > 0, length > 0 else { return }
                     let fraction = max(0, min(1, (event.location.x - frame.minX) / frame.width))
-                    selected = Int((fraction * Double(length - 1)).rounded())
+                    let value = Int((fraction * Double(length - 1)).rounded())
+                    if let cursor { cursor.wrappedValue = value } else { localSelection = value }
                 })
                 .allowsHitTesting(!brushingEnabled || brushing == nil)
             if brushingEnabled, let brushing {
@@ -349,22 +387,7 @@ private struct TimeSeriesPanel: View {
     }
 
     private var inspection: String {
-        let categorical = result.options.categoricalLinePlot == true
-        guard let selected else { return categorical ? "Позиций: \(facet.rows.count)" : "\(facet.rows.count) периодов" }
-        let row = result.usesOriginalIndex ? selected : facet.rows[selected]
-        guard !result.usesOriginalIndex || facet.rows.binaryContains(row) else {
-            return "Строка \(row + 1) вне выборки"
-        }
-        let labels = result.options.timeAxis.scale?.labels(for: row + 1).compactMap { $0 }.joined(separator: " · ")
-        let group = result.groupIDs.map { result.grouping.joined(separator: " / ") + " " + result.groupNames[$0[row]] }
-        let values = indices.map { index in
-            let series = result.series[index]
-            let cell = series.values.indices.contains(row) ? series.values[row] : .missing
-            let raw = series.name + " " + series.displayText(for: cell)
-            guard let estimate = result.smoothers?.first?.values[index][row] else { return raw }
-            return raw + " · LOWESS " + series.displayText(for: .number(estimate))
-        }
-        return ([categorical ? nil : "Строка \(row + 1)", labels, group].compactMap { $0 } + values).joined(separator: " · ")
+        TimeSeriesPlotView.inspection(result: result, facet: facet, indices: indices, selected: selected)
     }
 
     private func plotFrame(_ size: CGSize) -> CGRect {
@@ -524,7 +547,7 @@ private struct TimeSeriesPanel: View {
         }
         let groupedRows = Dictionary(grouping: facet.rows.enumerated()) { result.groupIDs?[$0.element] ?? 0 }
         let visibleGroups = groupedRows.keys.sorted()
-        let selectedRows = brushing?.rows ?? []
+        let selectedRows = brushing?.rows ?? highlightedRows
         var highlights = Path()
         for index in indices where options.area == nil {
             guard let yScale = result.usesSecondaryScale(index) ? right : left else { continue }

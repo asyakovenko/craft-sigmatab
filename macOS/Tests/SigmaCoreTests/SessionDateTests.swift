@@ -85,6 +85,59 @@ final class SessionDateTests: XCTestCase {
         XCTAssertEqual(invalid.workbook, result.workbook)
     }
 
+    func testPackedElapsedFlagIsIndependentOfTwelveHourClock() throws {
+        let clock12: [UInt32] = [0x020d20c2, 0, 0, 0, 0x3a0000]
+        let dateClock12: [UInt32] = [0x01091044, 0x20d10c, 0, 0, 0x3a002f]
+        let elapsedHours: [UInt32] = [0x420d20c2, 0, 0x20000000, 0, 0x3a0000]
+        let elapsedMinutes: [UInt32] = [0x420e20d2, 0, 0x20000000, 0, 0x3a0000]
+        XCTAssertEqual(WorksheetDates.importedDisplay(clock12), .time)
+        XCTAssertEqual(WorksheetDates.importedDisplay(dateClock12), .dateTime)
+        XCTAssertEqual(WorksheetDates.importedDisplay(elapsedHours), .elapsedHours)
+        XCTAssertEqual(WorksheetDates.importedDisplay(elapsedMinutes), .elapsedMinutes)
+    }
+
+    func testTwelveHourPackedFormatsRemainAbsoluteAfterNativeImport() throws {
+        let cases: [(Column.DateDisplay, [UInt32], Double)] = [
+            (.time, [0x020d20c2, 0, 0, 0, 0x3a0000], 0.75),
+            (.dateTime, [0x01091044, 0x20d10c, 0, 0, 0x3a002f], 45_659.5)
+        ]
+        for (display, words, value) in cases {
+            var column = Column(id: "C1", name: "Timestamp", kind: .dateSerial,
+                                values: [.number(value)], dateDisplay: display)
+            column.importedDateFormat = .init(modern: words, legacy14: nil, legacy17: nil)
+            let sheet = Worksheet(id: 0, name: "Time", rowCount: 1, columns: [column])
+            let project = SigmaProject(workbook: Workbook(name: "Time", sheets: [sheet]), runs: [])
+            for (data, isProject) in [(try MinitabWorksheetWriting.encode(sheet), false),
+                                      (try MinitabProjectWriting.encode(project), true)] {
+                let reopened = try WorkbookReading.readMinitab(data, isProject: isProject)
+                let restored = try XCTUnwrap(reopened.sheets.first?.columns.first)
+                XCTAssertEqual(restored.dateDisplay, display)
+                XCTAssertEqual(restored.values.first?.number, value)
+                XCTAssertEqual(restored.importedDateFormat?.modern, words)
+            }
+        }
+    }
+
+    func testElapsedColumnsRoundTripNativeFilesWithElapsedFlag() throws {
+        for display in [Column.DateDisplay.elapsedHours, .elapsedMinutes] {
+            let values: [Cell] = [.number(-1.5), .number(2.25), .missing]
+            let column = Column(id: "C1", name: "Duration", kind: .dateSerial, values: values, dateDisplay: display)
+            let sheet = Worksheet(id: 0, name: "Duration", rowCount: values.count, columns: [column])
+            let project = SigmaProject(workbook: Workbook(name: "Duration", sheets: [sheet]), runs: [])
+            for (data, isProject) in [(try MinitabWorksheetWriting.encode(sheet), false),
+                                      (try MinitabProjectWriting.encode(project), true)] {
+                let reopened = try WorkbookReading.readMinitab(data, isProject: isProject)
+                let restored = try XCTUnwrap(reopened.sheets.first?.columns.first)
+                XCTAssertEqual(restored.dateDisplay, display)
+                XCTAssertEqual(restored.values, values)
+                XCTAssertEqual(restored.values.map(restored.displayText(for:)), values.map(column.displayText(for:)))
+            }
+            let words = MinitabWorksheetWriting.dateFormat(display).modern
+            XCTAssertEqual(words[2] & 0x20000000, 0x20000000)
+            XCTAssertEqual(words[0] & 0x40000000, 0x40000000)
+        }
+    }
+
     func testPublishedSerialsDateTimeAndElapsedFormatting() throws {
         let workbook = try book("Start,End\n2015-11-29 16:27,2015-11-29 16:55\n11/29/2015 4:33PM,11/29/2015 4:41PM\ninvalid,2015-11-29 17:00\n")
         let result = try run("""

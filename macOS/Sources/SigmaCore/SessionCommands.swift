@@ -139,6 +139,19 @@ public enum SessionCommands {
         }
     }
 
+    public struct WorksheetExport: Sendable {
+        public let destination: URL
+        public let data: Data
+
+        public func write() throws {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: destination.path)
+            if attributes?[.type] as? FileAttributeType == .typeSymbolicLink {
+                throw SigmaError.invalid("WSAVE не заменяет символические ссылки.")
+            }
+            try data.write(to: destination, options: .atomic)
+        }
+    }
+
     public struct Result: Sendable {
         public let workbook: Workbook
         public let worksheet: Worksheet
@@ -146,6 +159,8 @@ public enum SessionCommands {
         public let updatedReports: [AnalysisRun]
         public let history: [Record]
         public let graphExports: [GraphExport]
+        public let worksheetExports: [WorksheetExport]
+        public let workingDirectory: URL?
         public let lastColumnID: String?
         public let issue: String?
         public let updatesFormulaModeOrAllSheets: Bool
@@ -154,6 +169,94 @@ public enum SessionCommands {
 
     private typealias Command = SessionSyntax.Command
     private typealias Token = SessionSyntax.Token
+
+    private static func worksheetTextExportOptions(_ clauses: ArraySlice<SessionSyntax.Line>, separator: Character,
+                                                   utf16: Bool) throws -> DelimitedWorkbook.WriteOptions {
+        var options = DelimitedWorkbook.WriteOptions(separator: separator, utf16: utf16)
+        let lines = Array(clauses)
+        var position = 0
+        var seen = Set<String>()
+        let fields: [String: Character] = ["TAB": "\t", "COMMA": ",", "SEMICOLON": ";", "PERIOD": ".", "SPACE": " "]
+        let qualifiers: [String: Character] = ["DOUBLEQUOTE": "\"", "SINGLEQUOTE": "'"]
+        while position < lines.count {
+            let option = lines[position]
+            position += 1
+            guard option.tokens.count == 1, option.tokens.first?.quoted == false,
+                  seen.insert(option.verb).inserted else {
+                throw SigmaError.invalid("Проверьте параметры текстового WSAVE. Каждый параметр можно указать один раз.")
+            }
+            if option.verb == "NOVNAMES" {
+                options.includesHeaders = false
+                continue
+            }
+            if option.verb == "MISSING" {
+                var found = false
+                while position < lines.count, ["TEXT", "NUMERIC"].contains(lines[position].verb) {
+                    let value = lines[position]
+                    position += 1
+                    guard value.tokens.count == 3, value.tokens.first?.quoted == false,
+                          seen.insert("MISSING." + value.verb).inserted,
+                          value.tokens[1].quoted else {
+                        throw SigmaError.invalid("Для MISSING укажите TEXT или NUMERIC с двумя значениями по одному разу.")
+                    }
+                    if value.verb == "TEXT" {
+                        guard value.tokens[1].value == " ", value.tokens[2].quoted,
+                              !value.tokens[2].value.contains("\0") else {
+                            throw SigmaError.invalid("Для MISSING TEXT поддерживается исходный пробел и текст замены в кавычках.")
+                        }
+                        options.missingText = value.tokens[2].value
+                    } else {
+                        let replacement = value.tokens[2]
+                        guard value.tokens[1].value == "*",
+                              (replacement.quoted && replacement.value == "*") ||
+                              (!replacement.quoted && replacement.number?.isFinite == true) else {
+                            throw SigmaError.invalid("Для MISSING NUMERIC укажите '*' и число или '*'.")
+                        }
+                        options.missingNumeric = replacement.value
+                    }
+                    found = true
+                }
+                guard found else { throw SigmaError.invalid("После MISSING укажите TEXT или NUMERIC.") }
+                continue
+            }
+            guard position < lines.count, lines[position].tokens.first?.quoted == false else {
+                throw SigmaError.invalid("После \(option.verb) укажите значение на отдельной строке.")
+            }
+            let value = lines[position]
+            position += 1
+            let custom: Character?
+            if value.verb == "CUSTOM", value.tokens.count == 2, value.tokens[1].quoted,
+               value.tokens[1].value.count == 1 {
+                custom = value.tokens[1].value.first
+            } else {
+                guard value.tokens.count == 1 else {
+                    throw SigmaError.invalid("Для CUSTOM заключите один символ в кавычки.")
+                }
+                custom = nil
+            }
+            switch option.verb {
+            case "FIELD":
+                guard let separator = custom ?? fields[value.verb] else {
+                    throw SigmaError.invalid("Для FIELD укажите TAB, COMMA, SEMICOLON, PERIOD, SPACE или CUSTOM.")
+                }
+                options.separator = separator
+            case "TDELIMITER":
+                let qualifier = custom ?? qualifiers[value.verb]
+                guard qualifier != nil || value.verb == "NONE" else {
+                    throw SigmaError.invalid("Для TDELIMITER укажите DOUBLEQUOTE, SINGLEQUOTE, NONE или CUSTOM.")
+                }
+                options.qualifier = qualifier
+            case "DECSP":
+                guard value.verb == "COMMA" || value.verb == "PERIOD" else {
+                    throw SigmaError.invalid("Для DECSP укажите COMMA или PERIOD.")
+                }
+                options.decimalComma = value.verb == "COMMA"
+            default:
+                throw SigmaError.invalid("Текстовый WSAVE не поддерживает параметр \(option.verb).")
+            }
+        }
+        return options
+    }
 
     private enum Verb: String, CaseIterable {
         case oneT = "ONET", pairT = "PAIR", twoT = "TWOT", separateT = "TWOSAMPLE", oneZ = "ONEZ"
@@ -396,7 +499,7 @@ public enum SessionCommands {
                                            availableModels: [AnalysisRun] = [],
                                            precedingHistory: [Record] = [],
                                            initialRandomState: MinitabRandomState? = nil,
-                                           execDirectory: URL? = nil,
+                                           execDirectory: URL? = nil, workingDirectory: URL? = nil,
                                            brushedSelections: [Int: BrushedSelection] = [:]) async throws -> Result {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return try await withTaskCancellationHandler {
@@ -407,6 +510,7 @@ public enum SessionCommands {
                         let result = try execute(source, workbook: workbook, sheetID: sheetID,
                                                  availableModels: availableModels, precedingHistory: precedingHistory,
                                                  initialRandomState: initialRandomState, execDirectory: execDirectory,
+                                                 workingDirectory: workingDirectory,
                                                  brushedSelections: brushedSelections) {
                             if cancelled.withLock({ $0 }) { throw CancellationError() }
                         }
@@ -428,7 +532,8 @@ public enum SessionCommands {
     public static func execute(_ source: String, workbook: Workbook, sheetID initialSheetID: Int,
                                availableModels: [AnalysisRun] = [], precedingHistory: [Record] = [],
                                initialRandomState: MinitabRandomState? = nil,
-                               execDirectory: URL? = nil, brushedSelections: [Int: BrushedSelection] = [:],
+                               execDirectory: URL? = nil, workingDirectory: URL? = nil,
+                               brushedSelections: [Int: BrushedSelection] = [:],
                                cancellation: () throws -> Void = {}) throws -> Result {
         var sheetID = initialSheetID
         guard var sheet = workbook.sheets.first(where: { $0.id == sheetID }) else {
@@ -439,6 +544,8 @@ public enum SessionCommands {
         var updatedReports: [AnalysisRun] = []
         var history: [Record] = []
         var graphExports: [GraphExport] = []
+        var worksheetExports: [WorksheetExport] = []
+        var selectedDirectory = execDirectory == nil ? nil : workingDirectory
         var lastColumnID: String?
         var randomState = initialRandomState
         var updatesFormulaModeOrAllSheets = false
@@ -779,6 +886,96 @@ public enum SessionCommands {
 
         func applyGeneral(_ command: Command, verb: Verb?, inline: ArraySlice<Substring>?, historyText: String?,
                           sourceDirectory: URL?, bootstrapSeed: Int?) throws {
+            if command.main.verb == "CD", command.main.tokens.first?.quoted == false {
+                guard let sourceDirectory else {
+                    throw SigmaError.invalid("Для CD требуется локальный каталог сценариев.")
+                }
+                let arguments = command.main.tokens.dropFirst()
+                guard command.subcommands.isEmpty, arguments.count <= 1 else {
+                    throw SigmaError.invalid("Для CD укажите один путь к каталогу.")
+                }
+                if let path = arguments.first?.value {
+                    guard !path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !path.contains("\0") else {
+                        throw SigmaError.invalid("Для CD укажите существующий каталог.")
+                    }
+                    let destination = SessionExec.localURL(path, relativeTo: sourceDirectory)
+                    var isDirectory: ObjCBool = false
+                    guard FileManager.default.fileExists(atPath: destination.path, isDirectory: &isDirectory),
+                          isDirectory.boolValue else {
+                        throw SigmaError.invalid("Каталог «\(path)» не найден или недоступен.")
+                    }
+                    selectedDirectory = destination
+                } else {
+                    var report = AnalysisRun(title: "Текущий каталог", worksheet: sheet.name, worksheetID: sheet.id,
+                                             worksheetRevision: sheet.dataRevision, inputs: [], parameters: [], metrics: [])
+                    report.minitabTables = [.init(section: nil, title: nil, headers: ["Каталог"],
+                                                   rows: [[.text(sourceDirectory.path)]])]
+                    report.minitabCommandLines = [command.text]
+                    reports.append(report)
+                }
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
+            if ["WSAVE", "WSAV"].contains(command.main.verb), command.main.tokens.first?.quoted == false {
+                guard let sourceDirectory else {
+                    throw SigmaError.invalid("Для WSAVE требуется локальный каталог сценариев.")
+                }
+                let arguments = command.main.tokens.dropFirst()
+                guard arguments.count == 1, let name = arguments.first, name.quoted,
+                      !name.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !name.value.contains("\0") else {
+                    throw SigmaError.invalid("Для WSAVE укажите одно имя файла в кавычках.")
+                }
+                let clauses = command.subcommands
+                let format = clauses.map(\.verb)
+                let suffix: String
+                var delimited: DelimitedWorkbook.WriteOptions?
+                if format.isEmpty {
+                    suffix = "MWX"
+                } else {
+                    guard clauses.count >= 2, format[0] == "FTYPE",
+                          clauses.prefix(2).allSatisfy({ $0.tokens.count == 1 && $0.tokens.first?.quoted == false }) else {
+                        throw SigmaError.invalid("Для WSAVE укажите FTYPE и название формата на отдельных строках.")
+                    }
+                    switch format[1] {
+                    case "XLSX":
+                        guard clauses.count == 2 || (clauses.count == 3 && format[2] == "NOVNAMES" &&
+                                clauses[2].tokens.count == 1 && clauses[2].tokens.first?.quoted == false) else {
+                            throw SigmaError.invalid("Для XLSX доступен только NOVNAMES без аргументов.")
+                        }
+                        suffix = "xlsx"
+                    case "U8CSV", "UCSV", "U8TEXT", "UTEXT":
+                        let csv = format[1].hasSuffix("CSV")
+                        suffix = csv ? "csv" : "txt"
+                        delimited = try worksheetTextExportOptions(clauses.dropFirst(2), separator: csv ? "," : "\t",
+                                                                  utf16: !format[1].hasPrefix("U8"))
+                    default:
+                        throw SigmaError.invalid("Для FTYPE доступны форматы XLSX, U8CSV, UCSV, U8TEXT и UTEXT.")
+                    }
+                }
+                let path = name.value.replacingOccurrences(of: "\\", with: "/")
+                guard !path.hasSuffix("/"), ![".", ".."].contains((path as NSString).lastPathComponent) else {
+                    throw SigmaError.invalid("Для WSAVE укажите имя файла, а не каталога.")
+                }
+                var destination = SessionExec.localURL(path, relativeTo: sourceDirectory)
+                if destination.pathExtension.isEmpty { destination.appendPathExtension(suffix) }
+                guard destination.pathExtension.caseInsensitiveCompare(suffix) == .orderedSame else {
+                    throw SigmaError.invalid("Расширение файла WSAVE должно соответствовать выбранному формату \(suffix.uppercased()).")
+                }
+                let data: Data
+                if let delimited {
+                    data = try DelimitedWorkbook.encode(sheet, options: delimited, cancellation: cancellation)
+                } else if suffix == "xlsx" {
+                    data = try ExcelWorksheetWriting.encode(sheet, includesHeaders: format.last != "NOVNAMES", cancellation: cancellation)
+                } else {
+                    data = try MinitabWorksheetWriting.encode(sheet, runs: availableModels + reports,
+                                                               manualFormulas: working.usesManualFormulas)
+                }
+                try cancellation()
+                worksheetExports.append(WorksheetExport(destination: destination, data: data))
+                history.append(Record(text: command.text, worksheet: sheet.name))
+                return
+            }
             if command.main.verb == "ODBC", command.main.tokens.first?.quoted == false {
                 var draft = sheet
                 let result = try databaseQuery(command, sheet: &draft, relativeTo: sourceDirectory, cancellation: cancellation)
@@ -1183,7 +1380,9 @@ public enum SessionCommands {
                     lastColumnID = column
                 }
                 var report = result.report(in: source, sourceColumns: sources)
-                if verb == .areaGraph { report.minitabCommandLines = command.text.components(separatedBy: .newlines) }
+                if verb == .areaGraph || MinitabTimeSeriesWriting.usesSubsetSnapshot(result) {
+                    report.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                }
                 reports.append(report)
                 if let path { graphExports.append(GraphExport(path: path, plot: .timeSeries(result))) }
                 history.append(Record(text: command.text, worksheet: source.name))
@@ -2308,13 +2507,14 @@ public enum SessionCommands {
             let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             var offset = 0
             func applyCommand(_ command: Command) throws {
+                let directory = selectedDirectory ?? file?.deletingLastPathComponent() ?? execDirectory
                 guard command.main.tokens.first?.quoted == false,
                       command.main.verb == "EXEC" || command.main.verb == "EXECUTE" else {
-                    try apply(command, sourceDirectory: file?.deletingLastPathComponent() ?? execDirectory)
+                    try apply(command, sourceDirectory: directory)
                     return
                 }
                 currentLine = command.main.number
-                guard let directory = file?.deletingLastPathComponent() ?? execDirectory else {
+                guard let directory else {
                     throw SigmaError.invalid("Для EXECUTE требуется локальный каталог сценариев.")
                 }
                 let args = Array(command.main.tokens.dropFirst())
@@ -2414,7 +2614,8 @@ public enum SessionCommands {
         do {
             try interpret(source)
             return Result(workbook: working, worksheet: sheet, reports: reports, updatedReports: updatedReports,
-                          history: history, graphExports: graphExports, lastColumnID: lastColumnID,
+                          history: history, graphExports: graphExports, worksheetExports: worksheetExports,
+                          workingDirectory: selectedDirectory, lastColumnID: lastColumnID,
                           issue: nil, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets, randomState: randomState)
         } catch is CancellationError {
             throw CancellationError()
@@ -2422,7 +2623,8 @@ public enum SessionCommands {
             let issue = (error as? AtLine)?.localizedDescription
                 ?? AtLine(number: currentLine, detail: error.localizedDescription).localizedDescription
             return Result(workbook: working, worksheet: sheet, reports: reports, updatedReports: updatedReports,
-                          history: history, graphExports: graphExports, lastColumnID: lastColumnID,
+                          history: history, graphExports: graphExports, worksheetExports: worksheetExports,
+                          workingDirectory: selectedDirectory, lastColumnID: lastColumnID,
                           issue: issue, updatesFormulaModeOrAllSheets: updatesFormulaModeOrAllSheets, randomState: randomState)
         }
     }
@@ -4157,16 +4359,29 @@ public enum SessionCommands {
     private static func empiricalCDF(_ command: Command, arguments: [Token], sheet: Worksheet,
                                      cancellation: () throws -> Void) throws -> [AnalysisRun] {
         let input = try expandColumns(arguments).map { try column($0, in: sheet) }
-        guard !input.isEmpty, input.allSatisfy({ $0.kind == .numeric }), Set(input.map(\.id)).count == input.count else {
-            throw SigmaError.invalid("Для ECDF выберите разные числовые столбцы.")
+        guard !input.isEmpty, input.allSatisfy({ $0.kind != .text }), Set(input.map(\.id)).count == input.count else {
+            throw SigmaError.invalid("Для ECDF выберите разные числовые столбцы или столбцы даты и времени.")
         }
         var groups: [Column] = []
+        var panelColumns: [Column]?
+        var emptyPanelSeen = false, groupedPanelSeen = false
+        var splitPanels = false
+        var variablesFirst: Bool?
+        var panelLayout = MinitabProjectGraph.IndividualValuePlot.PanelLayout()
         var frequency: Column?
         var scale: EmpiricalCDF.Scale?
         var family: EmpiricalCDF.Fit?
-        var parameters: [Double]?
-        var hasFit = false, overlay = false, omitMissing = false
+        var parameters: [Double?]?
+        var hasFit = false, overlay = false, omitMissing = false, majorGrid = true, noFrame = false
         var customTitle: String?
+        var subtitles: [String] = [], footnotes: [String] = []
+        var axisLabels: [Int: String] = [:], labelSources: [Int: String] = [:]
+        var xReferenceLines: [Double] = [], yReferenceLines: [Double] = [], referenceSources: [String] = []
+        var scaleAxis: Int?, scaleLimits: [Double?] = [nil, nil, nil, nil]
+        var sameAxes = Set<Int>()
+        var tickPositions: [[Double]?] = [nil, nil], tickCounts: [Int?] = [nil, nil], tickSources: [String] = []
+        var minorTickCounts: [Int?] = [nil, nil], minorGrids = [false, false]
+        var axisDisplays: [MarginalPlot.AxisDisplay?] = Array(repeating: nil, count: 4)
         var referenceRequests: [EmpiricalCDF.ReferenceRequest] = []
         var referenceIndex: Int?
         var seen = Set<String>()
@@ -4175,8 +4390,10 @@ public enum SessionCommands {
             let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ECDF.")
             let tokens = Array(clause.tokens.dropFirst())
             guard !clause.tokens[0].quoted else { throw invalid }
-            if !["PTILES", "DVALUE", "PSHOW"].contains(clause.verb) {
+            if !["PANEL", "PTILES", "DVALUE", "PSHOW", "AXLABEL", "SUBTITLE", "FOOTNOTE", "REFERENCE", "SCALE", "MIN", "MAX", "TICK", "NMAJOR", "NMINOR", "MGRID", "NOMGRID", "LDISPLAY", "HDISPLAY"].contains(clause.verb) {
                 guard seen.insert(clause.verb).inserted else { throw invalid }
+                referenceIndex = nil
+            } else if ["PANEL", "AXLABEL", "SUBTITLE", "FOOTNOTE", "REFERENCE", "SCALE", "MIN", "MAX", "TICK", "NMAJOR", "NMINOR", "MGRID", "NOMGRID", "LDISPLAY", "HDISPLAY"].contains(clause.verb) {
                 referenceIndex = nil
             }
             switch clause.verb {
@@ -4206,8 +4423,12 @@ public enum SessionCommands {
                 guard tokens.isEmpty, family == nil else { throw invalid }
                 family = .normal
             case "HPARAMETERS":
-                parameters = try tokens.compactMap { try scalarArgument($0, sheet: sheet) }
-                guard parameters?.count == tokens.count, !tokens.isEmpty else { throw invalid }
+                guard !tokens.isEmpty else { throw invalid }
+                parameters = try tokens.map { token in
+                    if token.value == "*" { return nil }
+                    guard let value = try scalarArgument(token, sheet: sheet) else { throw invalid }
+                    return value
+                }
             case "FREQUENCY":
                 guard tokens.count == 1 else { throw invalid }
                 let col = try column(tokens[0], in: sheet)
@@ -4216,9 +4437,137 @@ public enum SessionCommands {
             case "OVERLAY", "NOMISS":
                 guard tokens.isEmpty else { throw invalid }
                 if clause.verb == "OVERLAY" { overlay = true } else { omitMissing = true }
+            case "PANEL":
+                let columns = try expandColumns(tokens).map { try column($0, in: sheet) }
+                guard columns.count <= 3, Set(columns.map(\.id)).count == columns.count else { throw invalid }
+                if columns.isEmpty {
+                    guard !emptyPanelSeen else { throw invalid }
+                    emptyPanelSeen = true
+                    if panelColumns == nil { panelColumns = [] }
+                } else {
+                    guard !groupedPanelSeen else { throw invalid }
+                    groupedPanelSeen = true
+                    panelColumns = columns
+                }
+            case "SEPARATE":
+                let columns = try expandColumns(tokens).map { try column($0, in: sheet) }
+                guard columns.count <= 3, Set(columns.map(\.id)).count == columns.count else { throw invalid }
+                splitPanels = true
+                if !columns.isEmpty {
+                    guard !groupedPanelSeen else { throw invalid }
+                    groupedPanelSeen = true
+                    panelColumns = columns
+                }
+            case "VFIRST", "VLAST":
+                guard tokens.isEmpty, panelColumns != nil, variablesFirst == nil else { throw invalid }
+                variablesFirst = clause.verb == "VFIRST"
+            case "RC":
+                guard panelColumns != nil, tokens.count == 2 else { throw invalid }
+                panelLayout.rows = try seriesInteger(tokens[0], sheet: sheet)
+                panelLayout.columns = try seriesInteger(tokens[1], sheet: sheet)
+                guard panelLayout.isValid(for: 1) else { throw invalid }
+            case "MARGIN":
+                guard panelColumns != nil, tokens.count == 1,
+                      let value = try scalarArgument(tokens[0], sheet: sheet), value.isFinite, (0...0.25).contains(value) else { throw invalid }
+                panelLayout.margin = value
+            case "NOGRID":
+                guard tokens.isEmpty else { throw invalid }
+                majorGrid = false
+            case "NOFRAME":
+                guard tokens.isEmpty else { throw invalid }
+                noFrame = true
+            case "NOSEPSUBTITLE", "NODSUBTITLE":
+                guard tokens.isEmpty else { throw invalid }
+            case "SAME":
+                let axes = try tokens.map { try seriesInteger($0, sheet: sheet) }
+                guard !axes.isEmpty, axes.count <= 2, Set(axes).count == axes.count,
+                      axes.allSatisfy({ (1...2).contains($0) }) else { throw invalid }
+                sameAxes = Set(axes)
+            case "SCALE":
+                guard tokens.count == 1 else { throw invalid }
+                let axis = try seriesInteger(tokens[0], sheet: sheet)
+                guard (1...2).contains(axis) else { throw invalid }
+                scaleAxis = axis
+            case "MIN", "MAX":
+                guard let axis = scaleAxis, tokens.count == 1,
+                      let value = try scalarArgument(tokens[0], sheet: sheet), value.isFinite else { throw invalid }
+                let index = (axis - 1) * 2 + (clause.verb == "MAX" ? 1 : 0)
+                guard scaleLimits[index] == nil else { throw invalid }
+                scaleLimits[index] = value
+            case "TICK":
+                guard let axis = scaleAxis, !tokens.isEmpty, tickPositions[axis - 1] == nil, tickCounts[axis - 1] == nil else { throw invalid }
+                let values: [Double]
+                if tokens.count == 1, tokens[0].number == nil, let input = try? column(tokens[0], in: sheet) {
+                    guard input.kind != .text else { throw invalid }
+                    values = input.sampleNumbers.compactMap { $0 }
+                    if !tickSources.contains(input.id) { tickSources.append(input.id) }
+                } else {
+                    guard tokens.allSatisfy({ !$0.quoted }) else { throw invalid }
+                    values = try ToleranceSampleSize.expandList(tokens.map(\.value)) { value in
+                        guard let number = try scalarArgument(Token(value: value), sheet: sheet) else { throw invalid }
+                        return number
+                    }
+                }
+                // shortcut: до 2048 делений на ось; расширять после проверки производительности графика.
+                guard (1...2048).contains(values.count), values.allSatisfy(\.isFinite) else { throw invalid }
+                tickPositions[axis - 1] = values
+            case "NMAJOR":
+                guard let axis = scaleAxis, tokens.count == 1, tickPositions[axis - 1] == nil, tickCounts[axis - 1] == nil else { throw invalid }
+                let count = try seriesInteger(tokens[0], sheet: sheet)
+                guard (2...2048).contains(count) else { throw invalid }
+                tickCounts[axis - 1] = count
+            case "NMINOR":
+                guard let axis = scaleAxis, tokens.count == 1, minorTickCounts[axis - 1] == nil else { throw invalid }
+                let count = try seriesInteger(tokens[0], sheet: sheet)
+                guard (0...WorkbookReading.maxCells).contains(count) else { throw invalid }
+                minorTickCounts[axis - 1] = count
+            case "MGRID":
+                guard tokens.count == 1 else { throw invalid }
+                let axis = try seriesInteger(tokens[0], sheet: sheet)
+                guard (1...2).contains(axis) else { throw invalid }
+                minorGrids[axis - 1] = true
+            case "NOMGRID":
+                guard tokens.isEmpty else { throw invalid }
+                minorGrids = [false, false]
+            case "LDISPLAY", "HDISPLAY":
+                guard let axis = scaleAxis, tokens.count == 4 else { throw invalid }
+                let index = (axis - 1) * 2 + (clause.verb == "HDISPLAY" ? 1 : 0)
+                guard axisDisplays[index] == nil else { throw invalid }
+                let values = try tokens.map { try seriesInteger($0, sheet: sheet) }
+                guard values.allSatisfy({ $0 == 0 || $0 == 1 }) else { throw invalid }
+                axisDisplays[index] = .init(line: values[0] == 1, majorTicks: values[1] == 1,
+                                             majorLabels: values[2] == 1, minorTicks: values[3] == 1)
             case "TITLE":
                 guard tokens.count == 1, tokens[0].quoted, !tokens[0].value.isEmpty else { throw invalid }
                 customTitle = tokens[0].value
+            case "SUBTITLE", "FOOTNOTE":
+                guard tokens.count == 1, tokens[0].quoted else { throw invalid }
+                if clause.verb == "SUBTITLE" { subtitles.append(tokens[0].value) }
+                else { footnotes.append(tokens[0].value) }
+            case "AXLABEL":
+                guard tokens.count == 2 else { throw invalid }
+                let axis = try seriesInteger(tokens[0], sheet: sheet)
+                guard axis == 1 || axis == 2 else { throw invalid }
+                let label = try graphAxisLabel(tokens[1], in: sheet)
+                axisLabels[axis] = label.text
+                labelSources[axis] = label.source
+            case "REFERENCE":
+                guard tokens.count >= 2 else { throw invalid }
+                let axis = try seriesInteger(tokens[0], sheet: sheet)
+                guard axis == 1 || axis == 2 else { throw invalid }
+                var lines = axis == 1 ? xReferenceLines : yReferenceLines
+                for token in tokens.dropFirst() {
+                    if let value = try scalarArgument(token, sheet: sheet) { lines.append(value) }
+                    else {
+                        let input = try column(token, in: sheet)
+                        guard input.kind != .text else { throw invalid }
+                        lines += input.sampleNumbers.compactMap { $0 }
+                        if !referenceSources.contains(input.id) { referenceSources.append(input.id) }
+                    }
+                    guard lines.count <= 2048 else { throw invalid }
+                }
+                guard lines.allSatisfy(\.isFinite) else { throw invalid }
+                if axis == 1 { xReferenceLines = lines } else { yReferenceLines = lines }
             default:
                 guard let fit = CapabilityDistribution(rawValue: clause.verb), tokens.isEmpty, family == nil else { throw invalid }
                 family = .other(fit)
@@ -4235,25 +4584,226 @@ public enum SessionCommands {
         if let parameters {
             switch family ?? .normal {
             case .normal:
-                guard parameters.count == 2, parameters[1] > 0 else {
-                    throw SigmaError.invalid("Для нормальной кривой укажите среднее и положительное стандартное отклонение.")
+                guard parameters.count == 2, parameters[0].map(\.isFinite) ?? true,
+                      parameters[1].map({ $0.isFinite && $0 > 0 }) ?? true,
+                      parameters[0] == nil || parameters[1] != nil else {
+                    throw SigmaError.invalid("Для нормальной кривой задайте положительное стандартное отклонение и при необходимости среднее.")
                 }
-            case .other:
-                break
+            case .other(let family):
+                guard parameters.count == family.parameters.count else {
+                    throw SigmaError.invalid("Проверьте число исторических параметров распределения.")
+                }
+                if parameters.contains(where: { $0 == nil }) && !parameters.allSatisfy({ $0 == nil }) {
+                    guard let distribution = GroupedProbabilityPlot.Distribution(rawValue: family.rawValue) else {
+                        throw SigmaError.invalid("Частичные исторические параметры этого распределения пока не поддерживаются.")
+                    }
+                    _ = try distribution.historicalOptions(parameters)
+                }
             }
         }
-        return try (overlay ? [input] : input.map { [$0] }).map { columns in
+        if parameters?.allSatisfy({ $0 == nil }) == true { parameters = nil }
+        func makeTables(_ columns: [Column], rows: IndexSet?, panelGroups: [(Column, Cell)] = [], groupSubtitle: String? = nil) throws -> [MinitabProjectTable] {
+            let localLimits: [Double?] = scaleLimits.enumerated().map { sameAxes.contains($0.offset / 2 + 1) ? nil : $0.element }
+            return try EmpiricalCDF.tables(columns: columns, groups: groups, frequency: frequency,
+                                     scale: scale ?? .percent, fit: hasFit ? family ?? .normal : nil,
+                                     parameters: parameters, omitMissing: omitMissing,
+                                     selectedRows: rows, referenceRequests: referenceRequests,
+                                     graphTitle: customTitle, xAxisLabel: axisLabels[1], yAxisLabel: axisLabels[2],
+                                     subtitles: subtitles + (seen.isDisjoint(with: ["NOSEPSUBTITLE", "NODSUBTITLE"]) ? (groupSubtitle.map { [$0] } ?? []) : []), footnotes: footnotes,
+                                     xReferenceLines: xReferenceLines, yReferenceLines: yReferenceLines, majorGrid: majorGrid, noFrame: noFrame,
+                                     scaleLimits: localLimits, tickPositions: tickPositions, tickCounts: tickCounts,
+                                     minorTickCounts: minorTickCounts, minorGrids: minorGrids,
+                                     axisDisplays: axisDisplays, panelSourceGroups: panelGroups, cancellation: cancellation)
+        }
+        func sources(_ columns: [Column], panels: [Column] = []) -> [String] {
+            var result = (columns + groups + (frequency.map { [$0] } ?? [])).map(\.id)
+            var extra = panels.map(\.id)
+            extra += [1, 2].compactMap { labelSources[$0] }
+            extra += referenceSources
+            extra += tickSources
+            extra += subset.sources
+            for id in extra where !result.contains(id) {
+                result.append(id)
+            }
+            return result
+        }
+        func shareScales(_ runs: [AnalysisRun]) throws -> [AnalysisRun] {
+            guard !sameAxes.isEmpty else { return runs }
+            func plots(_ tables: [MinitabProjectTable]) throws -> [EmpiricalCDF] {
+                if tables.contains(where: EmpiricalCDF.isPanelTable) {
+                    let panels = EmpiricalCDF.panels(in: tables)
+                    guard !panels.isEmpty else { throw Statistics.rangeError }
+                    return panels.map(\.plot)
+                }
+                guard let plot = EmpiricalCDF(tables: tables) else { throw Statistics.rangeError }
+                return [plot]
+            }
+            var all: [EmpiricalCDF] = []
+            for run in runs {
+                try cancellation()
+                guard let tables = run.minitabTables else { throw Statistics.rangeError }
+                all += try plots(tables)
+            }
+            guard !all.isEmpty else { throw Statistics.rangeError }
+            var limits = scaleLimits
+            if sameAxes.contains(1) {
+                let domain = EmpiricalCDF.automaticXDomain(all.flatMap(\.series))
+                limits[0] = limits[0] ?? domain.lowerBound
+                limits[1] = limits[1] ?? domain.upperBound
+            }
+            if sameAxes.contains(2) {
+                limits[2] = limits[2] ?? all.map(\.yDomain.lowerBound).min()
+                limits[3] = limits[3] ?? all.map(\.yDomain.upperBound).max()
+            }
+            var totalCells = 0
+            return try runs.map { run in
+                try cancellation()
+                guard let tables = run.minitabTables else { throw Statistics.rangeError }
+                var updated = run
+                if tables.contains(where: EmpiricalCDF.isPanelTable) {
+                    let panels = EmpiricalCDF.panels(in: tables)
+                    guard !panels.isEmpty else { throw Statistics.rangeError }
+                    updated.minitabTables = try panels.flatMap { panel in
+                        try cancellation()
+                        return [tables[panel.range.lowerBound]] + (try EmpiricalCDF.settingScaleLimits(limits, in: Array(tables[(panel.range.lowerBound + 1)..<panel.range.upperBound])))
+                    }
+                } else {
+                    updated.minitabTables = try EmpiricalCDF.settingScaleLimits(limits, in: tables)
+                }
+                guard let updatedTables = updated.minitabTables else { throw Statistics.rangeError }
+                totalCells += updatedTables.reduce(0) { $0 + $1.rows.count * $1.headers.count }
+                guard totalCells <= WorkbookReading.maxCells else { throw Statistics.rangeError }
+                return updated
+            }
+        }
+        guard !splitPanels || (panelColumns?.isEmpty == false) else {
+            throw SigmaError.invalid("Для отдельных графиков выберите столбцы групп.")
+        }
+        if let panelColumns {
+            guard Set(groups.map(\.id)).isDisjoint(with: Set(panelColumns.map(\.id))) else {
+                throw SigmaError.invalid("Для групп и панелей выберите разные столбцы.")
+            }
+            guard variablesFirst == nil || (input.count > 1 && !overlay && !panelColumns.isEmpty && !splitPanels) else {
+                throw SigmaError.invalid("VFIRST и VLAST требуют панелей по переменным и категориям.")
+            }
+            func cell(_ column: Column, _ row: Int) -> Cell {
+                column.values.indices.contains(row) ? column.values[row] : .missing
+            }
+            var partitions: [[Cell]: IndexSet] = [:]
+            let candidates = subset.rows ?? IndexSet(integersIn: 0..<sheet.rowCount)
+            for (offset, row) in candidates.enumerated() {
+                if offset.isMultiple(of: 1024) { try cancellation() }
+                guard row < sheet.rowCount, input.contains(where: { cell($0, row).number != nil }) else { continue }
+                let key = panelColumns.map { cell($0, row) }
+                if omitMissing && (key.contains(.missing) || groups.contains(where: { cell($0, row) == .missing })) { continue }
+                if let frequency {
+                    guard let weight = cell(frequency, row).number, weight != 0 else { continue }
+                }
+                guard partitions[key] != nil || partitions.count < 1024 else {
+                    throw SigmaError.invalid("Слишком много панелей ECDF для текущей версии.")
+                }
+                partitions[key, default: []].insert(row)
+            }
+            let order = partitions.keys.sorted { first, second in
+                guard let index = first.indices.first(where: { first[$0] != second[$0] }) else { return false }
+                if first[index] == .missing { return false }
+                if second[index] == .missing { return true }
+                let levels = panelColumns[index].levelOrder ?? []
+                let left = levels.firstIndex(of: first[index]) ?? levels.count
+                let right = levels.firstIndex(of: second[index]) ?? levels.count
+                return left == right ? Cell.levelPrecedes(first[index], second[index]) : left < right
+            }
+            if splitPanels {
+                guard emptyPanelSeen || (panelLayout.rows == nil && panelLayout.margin == nil) else {
+                    throw SigmaError.invalid("Для RC или MARGIN включите панели по переменным.")
+                }
+                var reports: [AnalysisRun] = [], cells = 0
+                for key in order {
+                    try cancellation()
+                    guard let rows = partitions[key] else { continue }
+                    let active = input.filter { column in rows.contains { cell(column, $0).number != nil } }
+                    let groupName = zip(panelColumns, key).map { $0.name + " = " + $1.text }.joined(separator: ", ")
+                    let groupValues = Array(zip(panelColumns, key))
+                    let sets = emptyPanelSeen || overlay ? [active] : active.map { [$0] }
+                    for columns in sets where !columns.isEmpty {
+                        // shortcut: максимум 1024 отдельных графика; расширять после проверки производительности.
+                        guard reports.count < 1024 else { throw SigmaError.invalid("Слишком много отдельных графиков ECDF для текущей версии.") }
+                        let resultName = input.count > 1 && !emptyPanelSeen && !overlay ? columns[0].name + " · " + groupName : groupName
+                        var tables: [MinitabProjectTable] = []
+                        if emptyPanelSeen {
+                            let panels = overlay ? [columns] : columns.map { [$0] }
+                            guard (1...1024).contains(panels.count), panelLayout.isValid(for: panels.count) else { throw SigmaError.invalid("Заданная сетка не вмещает панели ECDF.") }
+                            for (index, panel) in panels.enumerated() {
+                                let name = !overlay && input.count > 1 ? panel[0].name : ""
+                                tables.append(EmpiricalCDF.panelMarker(index: index, name: name, layout: panelLayout))
+                                tables += try makeTables(panel, rows: rows, panelGroups: groupValues, groupSubtitle: resultName)
+                            }
+                        } else {
+                            tables = try makeTables(columns, rows: rows, panelGroups: groupValues, groupSubtitle: resultName)
+                        }
+                        cells += tables.reduce(0) { $0 + $1.rows.count * $1.headers.count }
+                        guard cells <= WorkbookReading.maxCells else { throw Statistics.rangeError }
+                        let sourceInput = emptyPanelSeen || overlay ? input : columns
+                        var run = AnalysisRun(title: (customTitle ?? "Эмпирическая функция распределения") + " · " + resultName,
+                                              worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
+                                              inputs: sourceInput.map(\.name), metrics: [])
+                        run.minitabTables = tables
+                        run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+                        run.minitabSourceColumns = sources(sourceInput, panels: panelColumns)
+                        reports.append(run)
+                    }
+                }
+                guard !reports.isEmpty else { throw SigmaError.invalid("Нет данных для отдельных графиков ECDF.") }
+                return try shareScales(reports)
+            }
+            var batches: [(name: String, columns: [Column], rows: IndexSet, groups: [(Column, Cell)])] = []
+            for key in order {
+                guard let rows = partitions[key] else { continue }
+                let active = input.filter { column in rows.contains { cell(column, $0).number != nil } }
+                let name = zip(panelColumns, key).map { $0.name + " = " + $1.text }.joined(separator: ", ")
+                for columns in (overlay ? [active] : active.map { [$0] }) where !columns.isEmpty {
+                    guard batches.count < 1024 else { throw SigmaError.invalid("Слишком много панелей ECDF для текущей версии.") }
+                    let label = !overlay && input.count > 1 ? ([columns[0].name] + (name.isEmpty ? [] : [name])).joined(separator: " · ") : name
+                    batches.append((label, columns, rows, Array(zip(panelColumns, key))))
+                }
+            }
+            if variablesFirst == true {
+                let positions = Dictionary(uniqueKeysWithValues: input.enumerated().map { ($0.element.id, $0.offset) })
+                batches = batches.enumerated().sorted { left, right in
+                    let l = positions[left.element.columns[0].id, default: input.count]
+                    let r = positions[right.element.columns[0].id, default: input.count]
+                    return l == r ? left.offset < right.offset : l < r
+                }.map(\.element)
+            }
+            // shortcut: максимум 1024 панелей; расширять после проверки производительности и макета.
+            guard (1...1024).contains(batches.count), panelLayout.isValid(for: batches.count) else {
+                throw SigmaError.invalid("Нет данных для панелей ECDF или заданная сетка их не вмещает.")
+            }
+            var tables: [MinitabProjectTable] = [], cells = 0
+            for (index, batch) in batches.enumerated() {
+                try cancellation()
+                let items = [EmpiricalCDF.panelMarker(index: index, name: batch.name, layout: panelLayout)]
+                    + (try makeTables(batch.columns, rows: batch.rows, panelGroups: batch.groups))
+                cells += items.reduce(0) { $0 + $1.rows.count * $1.headers.count }
+                guard cells <= WorkbookReading.maxCells else { throw Statistics.rangeError }
+                tables += items
+            }
+            var run = AnalysisRun(title: customTitle ?? "Эмпирическая функция распределения", worksheet: sheet.name,
+                                  worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: input.map(\.name), metrics: [])
+            run.minitabTables = tables
+            run.minitabCommandLines = command.text.components(separatedBy: .newlines)
+            run.minitabSourceColumns = sources(input, panels: panelColumns)
+            return try shareScales([run])
+        }
+        let runs = try (overlay ? [input] : input.map { [$0] }).map { columns in
             var run = AnalysisRun(title: customTitle ?? "Эмпирическая функция распределения", worksheet: sheet.name,
                                   worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: columns.map(\.name), metrics: [])
-            run.minitabTables = try EmpiricalCDF.tables(columns: columns, groups: groups, frequency: frequency,
-                                                        scale: scale ?? .percent, fit: hasFit ? family ?? .normal : nil,
-                                                        parameters: parameters, omitMissing: omitMissing,
-                                                        selectedRows: subset.rows,
-                                                        referenceRequests: referenceRequests, cancellation: cancellation)
+            run.minitabTables = try makeTables(columns, rows: subset.rows)
             run.minitabCommandLines = command.text.components(separatedBy: .newlines)
-            run.minitabSourceColumns = (columns + groups + (frequency.map { [$0] } ?? [])).map(\.id)
+            run.minitabSourceColumns = sources(columns)
             return run
         }
+        return try shareScales(runs)
     }
 
     private struct DistributionPlotInput {
@@ -4542,6 +5092,8 @@ public enum SessionCommands {
         var remaining = WorkbookReading.maxCells
         try forEachXYPair(arguments, sheet: sheet, invalid: invalid) { x, y in
             try cancellation()
+            // Each successful pair needs at least one nonempty result panel.
+            guard pairs.count < WorkbookReading.maxCells / BinnedScatterPlot.minimumPanelCells else { throw Statistics.rangeError }
             remaining -= max(1, x.values.count, x.storedRowCount ?? 0)
             guard remaining >= 0 else { throw Statistics.rangeError }
             pairs.append((x: x, y: y))
@@ -4612,6 +5164,25 @@ public enum SessionCommands {
         }
     }
 
+    private static func graphAxisLabel(_ token: Token, in sheet: Worksheet) throws -> (text: String, source: String?) {
+        if token.quoted { return (token.value, nil) }
+        let source = try column(token, in: sheet)
+        let invalid = SigmaError.invalid("Для подписи оси укажите текстовый столбец с одним непустым значением.")
+        guard source.kind == .text else { throw invalid }
+        var value: String?
+        for cell in source.values {
+            switch cell {
+            case .missing, .text(""): break
+            case .text(let text):
+                guard value == nil else { throw invalid }
+                value = text
+            case .number: throw invalid
+            }
+        }
+        guard let value else { throw invalid }
+        return (value, source.id)
+    }
+
     private static func xyPlot(_ command: Command, verb: Verb, y: Column, x: Column, sheet: Worksheet,
                                cancellation: () throws -> Void) throws -> AnalysisRun {
         var options = MarginalPlot.Options()
@@ -4621,22 +5192,52 @@ public enum SessionCommands {
         var bubbles = BubblePlot.Options()
         var sizeColumn: Column?, colorColumn: Column?
         var currentAxis: Int?
+        var tickSources: [Column] = []
+        var referenceSources: [Column] = []
+        var labelSources: [Int: String] = [:]
+        var filterSources: [String] = []
         var title: String?
         var frequency: Column?
         var symbolColumns: [Column]?
         var regressionColumns: [Column]?
         var selection: (exclude: Bool, rows: Set<Int>)?
         var pendingExclusion: Bool?
+        var marginalSymbol = false
+        var plotSymbol = false
+        var symbolSources: [String] = []
         var used = Set<String>()
         for clause in command.subcommands where !clause.tokens.isEmpty {
             let args = Array(clause.tokens.dropFirst())
             let invalid = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
             guard !clause.tokens[0].quoted else { throw invalid }
             let repeatable = ["AXLABEL", "REFERENCE", "MGRID", "NOMGRID", "NOGRID"].contains(clause.verb)
-                || (isBubble && ["SCALE", "MIN", "MAX", "LOGS", "LOGE"].contains(clause.verb))
+                || (!isBubble && ["SUBTITLE", "FOOTNOTE"].contains(clause.verb))
+                || ["SCALE", "MIN", "MAX"].contains(clause.verb)
+                || (!isBubble && ["TICK", "NMAJOR", "NMINOR", "LDISPLAY", "HDISPLAY"].contains(clause.verb))
+                || (isBubble && ["LOGS", "LOGE"].contains(clause.verb))
             guard repeatable || used.insert(clause.verb).inserted else { throw invalid }
             guard pendingExclusion == nil || ["ROWS", "WHERE"].contains(clause.verb) else { throw invalid }
+            if !["TYPE", "COLOR", "SIZE"].contains(clause.verb) {
+                marginalSymbol = verb == .marginalPlot && clause.verb == "SYMBOL"
+                plotSymbol = verb == .scatterPlot && clause.verb == "SYMBOL"
+            }
+            func symbolValues() throws -> [Double?] {
+                guard !args.isEmpty else { throw invalid }
+                if args.count == 1, try scalarArgument(args[0], sheet: sheet) == nil {
+                    let source = try column(args[0], in: sheet)
+                    guard source.kind == .numeric, !source.sampleNumbers.isEmpty else { throw invalid }
+                    symbolSources.append(source.id)
+                    return source.sampleNumbers
+                }
+                return try args.map {
+                    guard let value = try scalarArgument($0, sheet: sheet), value.isFinite else { throw invalid }
+                    return value
+                }
+            }
             switch clause.verb {
+            case "HLABEL":
+                guard !scatter, args.isEmpty else { throw invalid }
+                options.showsHistogramLabels = true
             case "OPTION":
                 guard !scatter, args.count == 1, let style = MarginalPlot.Style(rawValue: try seriesInteger(args[0], sheet: sheet)) else { throw invalid }
                 options.style = style
@@ -4657,6 +5258,11 @@ public enum SessionCommands {
                 guard args.count == 1, args[0].quoted, !args[0].value.isEmpty else { throw invalid }
                 title = args[0].value
             case "SYMBOL", "REGRESS":
+                if verb == .marginalPlot, clause.verb == "SYMBOL" {
+                    guard args.isEmpty else { throw invalid }
+                    symbolColumns = []
+                    break
+                }
                 guard verb == .scatterPlot else { throw invalid }
                 let groups = try expandColumns(args).map { try column($0, in: sheet) }
                 guard groups.count <= 3, Set(groups.map(\.id)).count == groups.count else { throw invalid }
@@ -4665,10 +5271,10 @@ public enum SessionCommands {
             case "AXLABEL":
                 guard args.count == 2 else { throw invalid }
                 let axis = try seriesInteger(args[0], sheet: sheet)
-                let label = args[1].quoted ? args[1].value : try column(args[1], in: sheet).name
-                if axis == 1 { options.xLabel = label }
-                else if axis == 2 { options.yLabel = label }
-                else { throw invalid }
+                guard axis == 1 || axis == 2 else { throw invalid }
+                let label = try graphAxisLabel(args[1], in: sheet)
+                labelSources[axis] = label.source
+                if axis == 1 { options.xLabel = label.text } else { options.yLabel = label.text }
             case "REFERENCE":
                 guard args.count >= 2 else { throw invalid }
                 let axis = try seriesInteger(args[0], sheet: sheet)
@@ -4676,7 +5282,12 @@ public enum SessionCommands {
                 var positions = axis == 1 ? options.xReferences : options.yReferences
                 for token in args.dropFirst() {
                     if let number = try scalarArgument(token, sheet: sheet) { positions.append(number) }
-                    else { positions += try column(token, in: sheet).sampleNumbers.compactMap { $0 } }
+                    else {
+                        let input = try column(token, in: sheet)
+                        guard input.kind != .text else { throw invalid }
+                        positions += input.sampleNumbers.compactMap { $0 }
+                        if !referenceSources.contains(where: { $0.id == input.id }) { referenceSources.append(input) }
+                    }
                     guard positions.count <= 2_048 else { throw invalid }
                 }
                 guard positions.allSatisfy(\.isFinite) else { throw invalid }
@@ -4708,6 +5319,21 @@ public enum SessionCommands {
                 guard isBubble, !used.contains("BSCALE"), args.isEmpty else { throw invalid }
                 bubbles.usesSymbolSizes = true
             case "COLOR":
+                if plotSymbol {
+                    let values = try symbolValues()
+                    options.symbolColors = try values.map { value in
+                        guard let value else { return nil }
+                        guard let code = Int(exactly: value), BubblePlot.validColor(code) else { throw invalid }
+                        return code
+                    }
+                    break
+                }
+                if marginalSymbol {
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                          let code = Int(exactly: value), BubblePlot.validColor(code) else { throw invalid }
+                    options.symbolColor = code
+                    break
+                }
                 guard isBubble, !args.isEmpty else { throw invalid }
                 if args.count == 1, try scalarArgument(args[0], sheet: sheet) == nil {
                     colorColumn = try column(args[0], in: sheet)
@@ -4721,6 +5347,32 @@ public enum SessionCommands {
                     return code
                 }
                 guard !bubbles.colorCodes.isEmpty else { throw invalid }
+            case "TYPE", "SIZE":
+                if plotSymbol {
+                    let values = try symbolValues()
+                    if clause.verb == "TYPE" {
+                        options.symbolTypes = try values.map { value in
+                            guard let value else { return nil }
+                            guard let type = Int(exactly: value), (1...30).contains(type) else { throw invalid }
+                            return type
+                        }
+                    } else {
+                        options.symbolSizes = try values.map { value in
+                            guard let value else { return nil }
+                            guard value.isFinite, (0.01...100).contains(value) else { throw invalid }
+                            return value
+                        }
+                    }
+                    break
+                }
+                guard marginalSymbol, args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), value.isFinite else { throw invalid }
+                if clause.verb == "TYPE" {
+                    guard let type = Int(exactly: value), (1...30).contains(type) else { throw invalid }
+                    options.symbolType = type
+                } else {
+                    guard (0.01...100).contains(value) else { throw invalid }
+                    options.symbolSize = value
+                }
             case "PANEL":
                 guard isBubble else { throw invalid }
                 bubbles.panels = try expandColumns(args).map { try column($0, in: sheet) }
@@ -4731,12 +5383,70 @@ public enum SessionCommands {
                 bubbles.layout.columns = try seriesInteger(args[1], sheet: sheet)
                 guard bubbles.layout.isValid(for: 1) else { throw invalid }
             case "SCALE":
-                guard isBubble, args.count == 1 else { throw invalid }
+                guard args.count == 1 else { throw invalid }
                 let axis = try seriesInteger(args[0], sheet: sheet)
                 guard (1...2).contains(axis) else { throw invalid }
                 currentAxis = axis
+            case "TICK":
+                guard !isBubble, let axis = currentAxis, !args.isEmpty,
+                      (axis == 1 ? options.xTicks : options.yTicks) == nil,
+                      (axis == 1 ? options.xMajorTickCount : options.yMajorTickCount) == nil else { throw invalid }
+                let values: [Double]
+                if args.count == 1, args[0].number == nil, let input = try? column(args[0], in: sheet) {
+                    guard input.kind != .text else { throw invalid }
+                    values = input.sampleNumbers.compactMap { $0 }
+                    tickSources.append(input)
+                } else {
+                    guard args.allSatisfy({ !$0.quoted }) else { throw invalid }
+                    values = try ToleranceSampleSize.expandList(args.map(\.value)) { value in
+                        guard let number = try scalarArgument(Token(value: value), sheet: sheet) else { throw invalid }
+                        return number
+                    }
+                }
+                // shortcut: до 2048 делений на ось; расширять после проверки производительности графика.
+                guard (1...2048).contains(values.count), values.allSatisfy(\.isFinite) else { throw invalid }
+                if axis == 1 { options.xTicks = values } else { options.yTicks = values }
+            case "NMAJOR":
+                guard !isBubble, let axis = currentAxis, args.count == 1,
+                      (axis == 1 ? options.xTicks : options.yTicks) == nil,
+                      (axis == 1 ? options.xMajorTickCount : options.yMajorTickCount) == nil else { throw invalid }
+                let count = try seriesInteger(args[0], sheet: sheet)
+                // shortcut: до 2048 делений на ось; расширять после проверки производительности графика.
+                guard (2...2048).contains(count) else { throw invalid }
+                if axis == 1 { options.xMajorTickCount = count } else { options.yMajorTickCount = count }
+            case "NMINOR":
+                guard !isBubble, let axis = currentAxis, args.count == 1,
+                      (axis == 1 ? options.xMinorTickCount : options.yMinorTickCount) == nil else { throw invalid }
+                let count = try seriesInteger(args[0], sheet: sheet)
+                guard (0...WorkbookReading.maxCells).contains(count) else { throw invalid }
+                if axis == 1 { options.xMinorTickCount = count } else { options.yMinorTickCount = count }
+            case "LDISPLAY", "HDISPLAY":
+                let high = clause.verb == "HDISPLAY"
+                guard !isBubble, let axis = currentAxis, args.count == 4,
+                      (high ? (axis == 1 ? options.xHighDisplay : options.yHighDisplay)
+                            : (axis == 1 ? options.xLowDisplay : options.yLowDisplay)) == nil else { throw invalid }
+                let values = try args.map { try seriesInteger($0, sheet: sheet) }
+                guard values.allSatisfy({ $0 == 0 || $0 == 1 }) else { throw invalid }
+                let display = MarginalPlot.AxisDisplay(line: values[0] == 1, majorTicks: values[1] == 1,
+                                                       majorLabels: values[2] == 1, minorTicks: values[3] == 1)
+                if high {
+                    if axis == 1 { options.xHighDisplay = display } else { options.yHighDisplay = display }
+                } else {
+                    if axis == 1 { options.xLowDisplay = display } else { options.yLowDisplay = display }
+                }
             case "MIN", "MAX", "LOGS", "LOGE":
-                guard isBubble, let axis = currentAxis else { throw invalid }
+                guard let axis = currentAxis else { throw invalid }
+                if !isBubble {
+                    guard ["MIN", "MAX"].contains(clause.verb), args.count == 1,
+                          let value = try scalarArgument(args[0], sheet: sheet), value.isFinite else { throw invalid }
+                    switch (axis, clause.verb) {
+                    case (1, "MIN"): guard options.xMinimum == nil else { throw invalid }; options.xMinimum = value
+                    case (1, "MAX"): guard options.xMaximum == nil else { throw invalid }; options.xMaximum = value
+                    case (2, "MIN"): guard options.yMinimum == nil else { throw invalid }; options.yMinimum = value
+                    default: guard options.yMaximum == nil else { throw invalid }; options.yMaximum = value
+                    }
+                    continue
+                }
                 var settings = axis == 1 ? bubbles.x : bubbles.y
                 if clause.verb == "LOGE" {
                     guard args.isEmpty, settings.logBase == nil else { throw invalid }
@@ -4769,9 +5479,12 @@ public enum SessionCommands {
                     bubbles.labelsY = !bubbles.labelsRow
                 }
             case "SUBTITLE", "FOOTNOTE":
-                guard isBubble, args.count == 1, args[0].quoted else { throw invalid }
-                if clause.verb == "SUBTITLE" { bubbles.subtitle = args[0].value }
-                else { bubbles.footnote = args[0].value }
+                guard args.count == 1, args[0].quoted else { throw invalid }
+                if isBubble {
+                    if clause.verb == "SUBTITLE" { bubbles.subtitle = args[0].value }
+                    else { bubbles.footnote = args[0].value }
+                } else if clause.verb == "SUBTITLE" { options.subtitles.append(args[0].value) }
+                else { options.footnotes.append(args[0].value) }
             case "LEGEND", "NOLEGEND", "NOMISS", "NOEMPTY", "NOALTERNATE":
                 guard isBubble, args.isEmpty, !(used.contains("LEGEND") && used.contains("NOLEGEND")) else { throw invalid }
                 if clause.verb == "NOLEGEND" { bubbles.showsLegend = false }
@@ -4784,7 +5497,9 @@ public enum SessionCommands {
                 let rows: Set<Int>
                 if clause.verb == "WHERE" {
                     guard args.count == 1, args[0].quoted else { throw invalid }
-                    let condition = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    let evaluation = try SessionCalculator.evaluateFormulaWithSources(args[0].value, in: sheet, cancellation: cancellation)
+                    let condition = evaluation.value
+                    filterSources = evaluation.columns
                     guard condition.kind == .numeric else { throw invalid }
                     rows = Set((0..<x.dataRowCount).compactMap { (condition.element(at: $0).number ?? 0) != 0 ? $0 + 1 : nil })
                 } else {
@@ -4802,6 +5517,7 @@ public enum SessionCommands {
             throw SigmaError.invalid("Для значков и групповых линий укажите один и тот же набор столбцов группировки.")
         }
         options.groupColumns = (symbolColumns?.isEmpty == false ? symbolColumns : regressionColumns) ?? []
+        options.symbolGroupMode = symbolColumns?.isEmpty == false
         options.regress = regressionColumns != nil
         options.regressByGroup = regressionColumns?.isEmpty == false
         options.showsSymbols = symbolColumns != nil || !options.regress
@@ -4812,7 +5528,12 @@ public enum SessionCommands {
                                   worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
             run.minitabTables = try BubblePlot.tables(x: x, y: y, size: sizeColumn, selection: selection,
                                                      scatter: options, options: bubbles, cancellation: cancellation)
-            run.minitabSourceColumns = sources.map(\.id)
+            var sourceIDs = sources.map(\.id) + referenceSources.map(\.id).filter { id in !sources.contains(where: { $0.id == id }) }
+            for axis in [1, 2] {
+                if let id = labelSources[axis], !sourceIDs.contains(id) { sourceIDs.append(id) }
+            }
+            for id in filterSources where !sourceIDs.contains(id) { sourceIDs.append(id) }
+            run.minitabSourceColumns = sourceIDs
             run.minitabCommandLines = command.text.components(separatedBy: .newlines)
             return run
         }
@@ -4820,7 +5541,13 @@ public enum SessionCommands {
                               worksheetRevision: sheet.dataRevision, inputs: [y.name, x.name] + options.groupColumns.map(\.name), metrics: [])
         run.minitabTables = try MarginalPlot.tables(x: x, y: y, frequency: frequency, selectedRows: selection?.rows,
                                                     exclude: selection?.exclude ?? false, options: options, cancellation: cancellation)
-        run.minitabSourceColumns = [y.id, x.id] + options.groupColumns.map(\.id) + (frequency.map { [$0.id] } ?? [])
+        let sources = [y.id, x.id] + options.groupColumns.map(\.id) + (frequency.map { [$0.id] } ?? []) + tickSources.map(\.id)
+        var sourceIDs = sources + referenceSources.map(\.id).filter { !sources.contains($0) }
+        for axis in [1, 2] {
+            if let id = labelSources[axis], !sourceIDs.contains(id) { sourceIDs.append(id) }
+        }
+        for id in filterSources + symbolSources where !sourceIDs.contains(id) { sourceIDs.append(id) }
+        run.minitabSourceColumns = sourceIDs
         run.minitabCommandLines = command.text.components(separatedBy: .newlines)
         return run
     }
@@ -4949,6 +5676,8 @@ public enum SessionCommands {
         var groups: [Column] = []
         var showSymbol = false, showProject = false
         var include: Bool?, selection: Set<Int>?, axis: Int?, path: String?
+        var filterSources: [String] = []
+        var symbolSources: [String] = []
         let keys = ["SYMBOL", "PROJECT", "GROUP", "BASE", "DIRECTION", "JITTER", "NOJITTER", "TYPE", "COLOR", "SIZE",
                     "SCALE", "MIN", "MAX", "TICK", "NMAJOR", "AXLABEL", "REFERENCE", "MGRID", "NOGRID", "NOMGRID",
                     "VASPECT", "VBOX", "VFIELD", "VPOSITION", "VUP", "DATA", "TITLE", "WTITLE", "SUBTITLE", "FOOTNOTE",
@@ -5066,8 +5795,26 @@ public enum SessionCommands {
                     if key == "SIZE" { settings.projectionWidth = try only() }
                 } else {
                     guard context == .symbol else { throw invalid }
-                    if key == "TYPE" { settings.symbol = try integer() }
-                    if key == "COLOR" { settings.color = try integer() }
+                    if key == "TYPE" || key == "COLOR" {
+                        guard !args.isEmpty else { throw invalid }
+                        let values: [Double]
+                        if args.count == 1, try scalarArgument(args[0], sheet: sheet) == nil {
+                            let source = try column(args[0], in: sheet)
+                            guard source.kind == .numeric, !source.sampleNumbers.isEmpty,
+                                  source.sampleNumbers.allSatisfy({ $0?.isFinite == true }) else { throw invalid }
+                            values = source.sampleNumbers.compactMap { $0 }
+                            symbolSources.append(source.id)
+                        } else { values = try args.map(number) }
+                        let integers = values.compactMap { Int(exactly: $0) }
+                        guard integers.count == values.count, integers.count <= 4096 else { throw invalid }
+                        if key == "TYPE" {
+                            settings.symbol = integers.count == 1 ? integers[0] : nil
+                            settings.groupSymbols = integers.count > 1 ? integers : nil
+                        } else {
+                            settings.color = integers.count == 1 ? integers[0] : nil
+                            settings.groupColors = integers.count > 1 ? integers : nil
+                        }
+                    }
                     if key == "SIZE" { settings.symbolSize = try only() }
                 }
             case "JITTER":
@@ -5141,7 +5888,9 @@ public enum SessionCommands {
                     selected = try plotRows(args, length: length, in: sheet, invalid: invalid)
                 } else {
                     guard args.count == 1, args[0].quoted else { throw invalid }
-                    let values = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    let evaluation = try SessionCalculator.evaluateFormulaWithSources(args[0].value, in: sheet, cancellation: cancellation)
+                    let values = evaluation.value
+                    filterSources = evaluation.columns
                     guard values.kind == .numeric else { throw invalid }
                     selected = Set((0..<length).compactMap { (values.element(at: $0).number ?? 0) == 0 ? nil : $0 + 1 })
                 }
@@ -5187,7 +5936,9 @@ public enum SessionCommands {
             if let mesh = plot.mesh { budget -= (mesh.xs.count + 1) * (mesh.ys.count + 1) }
             guard budget >= 0 else { throw Statistics.rangeError }
             plots.append(plot)
-            reports.append(try plot.report(in: sheet, sources: [z, y, x] + groups, command: command.text))
+            var report = try plot.report(in: sheet, sources: [z, y, x] + groups, command: command.text)
+            for id in filterSources + symbolSources where !(report.minitabSourceColumns ?? []).contains(id) { report.minitabSourceColumns?.append(id) }
+            reports.append(report)
         }
         return (reports, path.map { GraphExport(path: $0, plot: .scatter3D(plots)) })
     }
@@ -5210,6 +5961,7 @@ public enum SessionCommands {
         let length = x.dataRowCount
         var settings = ContourPlot.Settings()
         var include: Bool?, selection: Set<Int>?, axis: Int?, path: String?
+        var filterSources: [String] = []
         var display = false
         let keys = ["DISTANCE", "APOLYNOMIAL", "POWER", "NOSTANDARDIZE", "NMESH", "BOUNDARY", "LEVELS", "NLEVELS",
                     "AREA", "CONNECT", "SYMBOL", "COLOR", "SCALE", "MIN", "MAX", "LOGS", "LOGE",
@@ -5312,7 +6064,9 @@ public enum SessionCommands {
                 let selected: Set<Int>
                 if key == "WHERE" {
                     guard args.count == 1, args[0].quoted else { throw invalid }
-                    let values = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    let evaluation = try SessionCalculator.evaluateFormulaWithSources(args[0].value, in: sheet, cancellation: cancellation)
+                    let values = evaluation.value
+                    filterSources = evaluation.columns
                     guard values.kind == .numeric else { throw invalid }
                     selected = Set((0..<length).compactMap { (values.element(at: $0).number ?? 0) == 0 ? nil : $0 + 1 })
                 } else {
@@ -5354,7 +6108,9 @@ public enum SessionCommands {
             budget -= (plot.xs.count + 1) * (plot.ys.count + 1) + 4 * plot.samples.count + 1
             guard budget >= 0 else { throw Statistics.rangeError }
             plots.append(plot)
-            reports.append(try plot.report(in: sheet, sourceColumns: [response, y, x], command: command.text))
+            var report = try plot.report(in: sheet, sourceColumns: [response, y, x], command: command.text)
+            for id in filterSources where !(report.minitabSourceColumns ?? []).contains(id) { report.minitabSourceColumns?.append(id) }
+            reports.append(report)
         }
         return (reports, path.map { GraphExport(path: $0, plot: .contours(plots)) })
     }
@@ -5991,14 +6747,20 @@ public enum SessionCommands {
             }
         }
         if used.contains("NOCI") { options.confidence = nil }
-        return try GroupedProbabilityPlot.reports(in: sheet, responses: responses, by: groups, frequencies: frequencies, options: options,
-                                                  selectedRows: subset.rows,
-                                                  command: command.text.components(separatedBy: .newlines),
-                                                  cancellation: cancellation)
+        var reports = try GroupedProbabilityPlot.reports(in: sheet, responses: responses, by: groups, frequencies: frequencies, options: options,
+                                                        selectedRows: subset.rows,
+                                                        command: command.text.components(separatedBy: .newlines),
+                                                        cancellation: cancellation)
+        for index in reports.indices {
+            var sources = reports[index].minitabSourceColumns ?? []
+            for id in subset.sources where !sources.contains(id) { sources.append(id) }
+            reports[index].minitabSourceColumns = sources
+        }
+        return reports
     }
 
     private static func distributionGraphSubset(_ command: Command, sheet: Worksheet, cancellation: () throws -> Void)
-        throws -> (options: [SessionSyntax.Line], rows: IndexSet?) {
+        throws -> (options: [SessionSyntax.Line], rows: IndexSet?, sources: [String]) {
         var options: [SessionSyntax.Line] = []
         var include: Bool?
         var selection: (include: Bool, clause: SessionSyntax.Line)?
@@ -6021,17 +6783,38 @@ public enum SessionCommands {
             }
         }
         guard include == nil else { throw SigmaError.invalid("После INCLUDE или EXCLUDE задайте ROWS или WHERE.") }
-        guard let selection else { return (options, nil) }
+        guard let selection else { return (options, nil, []) }
         let clause = selection.clause
+        var sources: [String] = []
         let rows: IndexSet
         if clause.verb == "ROWS" {
             let error = AtLine(number: clause.number, detail: "Проверьте номера и диапазоны строк графика.")
             rows = IndexSet(try plotRows(Array(clause.tokens.dropFirst()), length: sheet.rowCount, in: sheet, invalid: error)
                 .map { $0 - 1 })
         } else {
-            rows = try worksheetSelectionRows(clause, source: sheet, count: sheet.rowCount, cancellation: cancellation)
+            rows = try worksheetSelectionRows(clause, source: sheet, count: sheet.rowCount, cancellation: cancellation,
+                                              recordSources: { sources = $0 })
         }
-        return (options, selection.include ? rows : IndexSet(integersIn: 0..<sheet.rowCount).subtracting(rows))
+        return (options, selection.include ? rows : IndexSet(integersIn: 0..<sheet.rowCount).subtracting(rows), sources)
+    }
+
+    static func archivedECDFInputs(_ lines: [String], sheet: Worksheet, sourceColumns: [String]) -> [String]? {
+        let lines = lines.joined(separator: "\n").split(whereSeparator: \.isNewline)
+        guard let main = lines.first.flatMap({ try? SessionSyntax.read($0, number: 1) }),
+              main.verb == "ECDF", main.tokens.first?.quoted == false,
+              let tokens = try? expandColumns(Array(main.tokens.dropFirst())), !tokens.isEmpty,
+              let columns = try? tokens.map({ try column($0, in: sheet) }),
+              columns.allSatisfy({ $0.kind != .text }), Set(columns.map(\.id)).count == columns.count else { return nil }
+        let options = lines.dropFirst().compactMap { try? SessionSyntax.read($0, number: 1) }
+            .filter { $0.tokens.first?.quoted == false }
+        let separated = options.contains { $0.verb == "SEPARATE" }
+        let overlay = options.contains { $0.verb == "OVERLAY" || ($0.verb == "PANEL" && (!separated || $0.tokens.count == 1)) }
+        if overlay {
+            guard sourceColumns.starts(with: columns.map(\.id)) else { return nil }
+            return columns.map(\.name)
+        }
+        guard let first = sourceColumns.first, let selected = columns.first(where: { $0.id == first }) else { return nil }
+        return [selected.name]
     }
 
     static func archivedProbabilityPlotInputCount(_ lines: [String]) -> Int? {
@@ -20897,8 +21680,9 @@ public enum SessionCommands {
         guard !arguments.isEmpty else { throw SigmaError.invalid("Укажите один или несколько столбцов событий.") }
         let sources = try arguments.map { try column($0, in: sheet) }
         let storageKeys = RareEventStorage.options(geometric: geometric).map(\.rawValue)
-        let keys = (geometric ? ["P", "BENNEYAN", "TEST", "TITLE"] : ["UNITS", "WSHAPE", "WSCALE", "TEST", "TITLE"])
-            + ["HPROCESS", "VALUES"] + storageKeys
+        let keys = (geometric ? ["P", "BENNEYAN", "TEST", "TITLE"]
+                              : ["UNITS", "WSHAPE", "WSCALE", "TEST", "TITLE", "INLABELS", "OUTLABELS", "DISPLAY", "SPLIT", "SESSION", "NSESSION"])
+            + ["HPROCESS", "VALUES", "PLIMITS", "LOWER", "UPPER"] + storageKeys
         var seen = Set<String>()
         var storage: [(kind: RareEventStorage, targets: [Token], error: AtLine)] = []
         var rules = [1, 2]
@@ -20908,6 +21692,13 @@ public enum SessionCommands {
         var stageValuesColumn: String?
         var historical: [String: (values: [Double?], line: Int)] = [:]
         var historicalSources: [String] = []
+        var displayPercentiles: [Double] = []
+        var lowerBound: Double?
+        var upperBound: Double?
+        var labelsInside = false
+        var displayCount: Int?
+        var split: RareEventSplit?
+        var showTestResults = true
         var benneyan = true
         var units: ControlCharts.EventTimeInput = .days
         var title: String?
@@ -20957,6 +21748,33 @@ public enum SessionCommands {
                 }
                 historical[key] = (parameter.values, line.number)
                 if let source = parameter.source { historicalSources.append(source) }
+            case "PLIMITS":
+                let request = try chartPercentiles(args, sheet: sheet, invalid: invalid)
+                displayPercentiles = request.values
+                if let id = request.source { historicalSources.append(id) }
+            case "LOWER", "UPPER":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet), value.isFinite, value > 0 else {
+                    throw invalid
+                }
+                if key == "LOWER" { lowerBound = value } else { upperBound = value }
+            case "INLABELS", "OUTLABELS":
+                guard args.isEmpty else { throw invalid }
+                labelsInside = key == "INLABELS"
+            case "DISPLAY":
+                guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                      let count = Int(exactly: value), count > 0 else { throw invalid }
+                displayCount = count
+            case "SPLIT":
+                if args.isEmpty {
+                    split = .stages
+                } else {
+                    guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
+                          let size = Int(exactly: value), size > 0 else { throw invalid }
+                    split = .size(size)
+                }
+            case "SESSION", "NSESSION":
+                guard args.isEmpty else { throw invalid }
+                showTestResults = key == "SESSION"
             case "BENNEYAN":
                 guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet),
                       value == 0 || value == 1 else { throw invalid }
@@ -20966,6 +21784,7 @@ public enum SessionCommands {
         }
 
         let options = ControlChartOptions(orderedTests: rules, limitWidth: 3, historicalMean: nil, historicalSigma: nil)
+        let display = RareEventDisplaySettings(percentiles: displayPercentiles, lower: lowerBound, upper: upperBound)
         let results = try sources.map { source -> (fit: RareEventStageFit, report: AnalysisRun) in
             try cancellation()
             guard source.kind == .numeric || source.kind == .dateSerial else {
@@ -20991,18 +21810,19 @@ public enum SessionCommands {
             }) { observations, index in
                 if geometric {
                     let result = try ControlCharts.geometric(observations, input: source.kind == .dateSerial ? .dates : .between,
-                        probability: historicalValue("P", at: index), benneyan: benneyan, options: options)
+                        probability: historicalValue("P", at: index), benneyan: benneyan, options: options, display: display)
                     return result.stageStatistics
                 }
                 let input: ControlCharts.EventTimeInput = elapsed ? .elapsedTime : source.kind == .dateSerial ? .dates : units
                 let shape = historicalValue("WSHAPE", at: index)
                 let result = try ControlCharts.eventTime(observations, input: input, distribution: shape == 1 ? .exponential : .weibull,
-                    shape: shape, scale: historicalValue("WSCALE", at: index), options: options)
+                    shape: shape, scale: historicalValue("WSCALE", at: index), options: options, display: display)
                 return result.stageStatistics
             }
             let dependencies = [source.id, testColumn, stageColumn?.id, stageValuesColumn].compactMap { $0 } + historicalSources
             var report = fit.report(in: sheet, source: source, title: title ?? (geometric ? "Контрольная карта G" : "Контрольная карта T"),
-                                    stage: stageColumn, sourceIDs: dependencies)
+                                    stage: stageColumn, sourceIDs: dependencies, labelsInside: labelsInside,
+                                    displayCount: displayCount, split: split, showTestResults: showTestResults)
             report.minitabCommandLines = [command.text]
             return (fit, report)
         }
@@ -21250,6 +22070,23 @@ public enum SessionCommands {
             }
         }
         return (Set(values), nil)
+    }
+
+    public static func rareEventPercentiles(_ text: String, in sheet: Worksheet) throws -> (values: [Double], source: String?) {
+        let input = "PLIMITS " + text
+        let line = try SessionSyntax.read(input[...], number: 1)
+        let arguments = Array(line.tokens.dropFirst())
+        guard !arguments.isEmpty else { return ([], nil) }
+        return try chartPercentiles(arguments, sheet: sheet,
+                                    invalid: AtLine(number: 1, detail: "Укажите процентили или числовой столбец."))
+    }
+
+    private static func chartPercentiles(_ arguments: [Token], sheet: Worksheet, invalid: AtLine)
+        throws -> (values: [Double], source: String?) {
+        let input = try chartHistoricalValues(arguments, sheet: sheet, invalid: invalid)
+        let values = input.values.compactMap { $0 }
+        guard !values.isEmpty, values.allSatisfy({ 0 < $0 && $0 < 100 }) else { throw invalid }
+        return (values, input.source)
     }
 
     private static func chartHistoricalValues(_ tokens: [Token], sheet: Worksheet, invalid: AtLine)
@@ -21780,9 +22617,11 @@ public enum SessionCommands {
         var options = CategoryPlots.Options()
         let dots = verb == .dotPlot
         var rowFilter: String?
+        var labelSources: [Int: String] = [:]
+        var filterSources: [String] = []
         var seen = Set<String>()
         let flags = ["OVERLAY", "NOMISS", "MEAN", "CMEAN", "NODTITLE", "VFIRST", "VLAST"]
-        let dotKeys = ["STACK", "NODOTFOOTNOTE", "CUTPOINT", "MIDPOINT", "NINTERVAL", "GSAVE", "RESOLUTION", "EMF"] + Format.allCases.map(\.rawValue)
+        let dotKeys = ["STACK", "NODOTFOOTNOTE", "CUTPOINT", "MIDPOINT", "NINTERVAL", "SUBTITLE", "FOOTNOTE", "GSAVE", "RESOLUTION", "EMF"] + Format.allCases.map(\.rawValue)
         let subsetKeys = dots || verb == .individualPlot ? ["INCLUDE", "EXCLUDE", "ROWS", "WHERE"] : []
         let keys = (dots ? dotKeys : []) + subsetKeys + flags
             + ["RC", "MARGIN", "JITTER", "NOJITTER", "GROUP", "FREQUENCY", "PANEL", "SEPARATE", "SAME", "TITLE", "AXLABEL"]
@@ -21790,7 +22629,7 @@ public enum SessionCommands {
             let args = Array(clause.tokens.dropFirst())
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для \(verb.rawValue).")
             guard !clause.tokens[0].quoted, let key = keys.first(where: { $0 == clause.verb || $0.prefix(4) == clause.verb }),
-                  ["PANEL", "AXLABEL"].contains(key) || seen.insert(key).inserted else { throw error }
+                  ["PANEL", "AXLABEL", "SUBTITLE", "FOOTNOTE"].contains(key) || seen.insert(key).inserted else { throw error }
             guard rowFilter == nil || ["ROWS", "WHERE"].contains(key) else { throw error }
             if flags.contains(key), !args.isEmpty { throw error }
             if let selected = GraphExport.FileFormat(command: key) {
@@ -21827,8 +22666,8 @@ public enum SessionCommands {
                     options.jitter = .init(x: x, y: y)
                 }
             case "GROUP":
-                guard factors.isEmpty, !args.isEmpty else { throw error }
-                factors = try expandColumns(args).map { try column($0, in: sheet) }
+                guard (dots || factors.isEmpty), !args.isEmpty else { throw error }
+                factors += try expandColumns(args).map { try column($0, in: sheet) }
             case "FREQUENCY":
                 frequencies = try expandColumns(args).map { try column($0, in: sheet) }
                 guard (frequencies.count == 1 || frequencies.count == responses.count),
@@ -21847,6 +22686,10 @@ public enum SessionCommands {
             case "NODOTFOOTNOTE":
                 guard args.isEmpty else { throw error }
                 options.dot.hideFootnote = true
+            case "SUBTITLE", "FOOTNOTE":
+                guard dots, args.count == 1, args[0].quoted else { throw error }
+                if key == "SUBTITLE" { options.dot.subtitles.append(args[0].value) }
+                else { options.dot.footnotes.append(args[0].value) }
             case "CUTPOINT", "MIDPOINT":
                 guard !seen.contains(key == "CUTPOINT" ? "MIDPOINT" : "CUTPOINT") else { throw error }
                 options.dot.cutpointLabels = key == "CUTPOINT"
@@ -21874,7 +22717,9 @@ public enum SessionCommands {
                 let length = dots ? (responses.map(\.dataRowCount).max() ?? 0) : sheet.rowCount
                 if key == "WHERE" {
                     guard args.count == 1, args[0].quoted else { throw error }
-                    let values = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    let evaluation = try SessionCalculator.evaluateFormulaWithSources(args[0].value, in: sheet, cancellation: cancellation)
+                    let values = evaluation.value
+                    filterSources = evaluation.columns
                     guard values.kind == .numeric else { throw error }
                     options.filterRows = Set((0..<length).compactMap { (values.element(at: $0).number ?? 0) != 0 ? $0 + 1 : nil })
                 } else {
@@ -21895,17 +22740,29 @@ public enum SessionCommands {
                 guard args.count == 1, args[0].quoted else { throw error }
                 options.title = args[0].value
             case "AXLABEL":
-                guard args.count == 2, args[1].quoted, let axis = try scalarArgument(args[0], sheet: sheet),
+                guard args.count == 2, let axis = try scalarArgument(args[0], sheet: sheet),
                       [1, 2].contains(axis) else { throw error }
-                if axis == (dots ? 2 : 1) { options.categoryAxis = args[1].value } else { options.valueAxis = args[1].value }
+                guard dots || args[1].quoted else { throw error }
+                let resolved = try graphAxisLabel(args[1], in: sheet)
+                labelSources[Int(axis)] = resolved.source
+                let label = resolved.text
+                if axis == (dots ? 2 : 1) { options.categoryAxis = label } else { options.valueAxis = label }
             default: throw error
             }
         }
         guard rowFilter == nil else { throw SigmaError.invalid("После INCLUDE или EXCLUDE задайте ROWS или WHERE.") }
         let all = responses + factors + by
+        if dots && responses.count > 1 && options.layout == .overlay && factors.count > 3 {
+            throw SigmaError.invalid("Для объединённой точечной диаграммы нескольких измерений укажите не более трёх группирующих столбцов.")
+        }
         guard factors.count <= 4, by.count <= 4, Set(all.map(\.id)).count == all.count,
               !options.splitBy || !by.isEmpty else {
             throw SigmaError.invalid("Укажите отдельные столбцы для измерений, групп и панелей. Для SEPARATE нужны столбцы панелей.")
+        }
+        if dots && options.layout == .overlay && responses.count > 1 && !factors.isEmpty && by.isEmpty && options.dot.stack == 0 &&
+            options.panelLayout.variablesFirst != nil {
+            options.dotVariablesLast = options.panelLayout.variablesFirst == false
+            options.panelLayout.variablesFirst = nil
         }
         try validatePanelLayout(options.panelLayout, byVariable: options.layout == .panels && responses.count > 1,
                                 byCategory: !by.isEmpty && !options.splitBy)
@@ -21923,9 +22780,15 @@ public enum SessionCommands {
         } else if format != nil || dpi != nil {
             throw SigmaError.invalid("Для формата или разрешения графика укажите GSAVE.")
         }
-        let report = try CategoryPlots.report(kind, responses: responses, factors: laneGroups,
+        var report = try CategoryPlots.report(kind, responses: responses, factors: laneGroups,
                                         by: by + outerStackGroups, frequencies: frequencies, options: options, source: sheet, command: command.text.components(separatedBy: .newlines),
                                         cancellation: cancellation)
+        var sources = report.minitabSourceColumns ?? []
+        for axis in [1, 2] {
+            if let id = labelSources[axis], !sources.contains(id) { sources.append(id) }
+        }
+        for id in filterSources where !sources.contains(id) { sources.append(id) }
+        report.minitabSourceColumns = sources
         let export = file.map { GraphExport(path: $0, plot: .dotPlot(report, format: format ?? .raster(.png), dpi: dpi)) }
         return (report, export)
     }
@@ -22334,6 +23197,9 @@ public enum SessionCommands {
         var secondaryIDs: [String]?
         var secondaryTitle: String?
         var secondaryReferences: [Double] = []
+        var labelSources: [Int: String] = [:]
+        var optionSources: [String] = []
+        var filterSources: [String] = []
         let series = try expandColumns(Array(command.main.tokens.dropFirst())).map { try column($0, in: sheet) }
         let length = series.map(\.dataRowCount).max() ?? 0
         var options = TimeSeriesPlot.Options()
@@ -22399,6 +23265,7 @@ public enum SessionCommands {
                 let values: [Double]
                 if args.count == 1, try scalarArgument(args[0], sheet: sheet) == nil {
                     let column = try column(args[0], in: sheet)
+                    optionSources.append(column.id)
                     let numbers = column.sampleNumbers
                     values = numbers.compactMap { $0 }
                     guard column.kind == .numeric, numbers.count == values.count else { throw invalid }
@@ -22451,22 +23318,27 @@ public enum SessionCommands {
                 block = .smoother
             case "AXLABEL":
                 guard args.count == 2, let side = try scalarArgument(args[0], sheet: sheet), [1, 2].contains(side) else { throw invalid }
-                let label = args[1].quoted ? args[1].value : try column(args[1], in: sheet).name
+                guard !onSecondary || side == 2 else { throw invalid }
+                let label = try graphAxisLabel(args[1], in: sheet)
+                labelSources[onSecondary ? 3 : Int(side)] = label.source
                 if onSecondary {
-                    guard side == 2 else { throw invalid }
-                    secondaryTitle = label
+                    secondaryTitle = label.text
                     block = .secondaryAttribute
                 } else if side == 1 {
-                    options.xTitle = label
+                    options.xTitle = label.text
                 } else {
-                    options.yTitle = label
+                    options.yTitle = label.text
                 }
             case "REFERENCE":
                 guard args.count >= 2, let side = try scalarArgument(args[0], sheet: sheet), [1, 2].contains(side) else { throw invalid }
                 var positions: [Double] = []
                 for token in args.dropFirst() {
                     if let number = try scalarArgument(token, sheet: sheet) { positions.append(number) }
-                    else { positions += try column(token, in: sheet).sampleNumbers.compactMap { $0 } }
+                    else {
+                        let source = try column(token, in: sheet)
+                        optionSources.append(source.id)
+                        positions += source.sampleNumbers.compactMap { $0 }
+                    }
                     guard positions.count <= 2_048 else { throw invalid }
                 }
                 if onSecondary {
@@ -22516,10 +23388,13 @@ public enum SessionCommands {
                 let rows: Set<Int>
                 if key == "WHERE" {
                     guard args.count == 1, args[0].quoted else { throw invalid }
-                    let values = try SessionCalculator.evaluateFormula(args[0].value, in: sheet, cancellation: cancellation)
+                    let evaluation = try SessionCalculator.evaluateFormulaWithSources(args[0].value, in: sheet, cancellation: cancellation)
+                    let values = evaluation.value
+                    filterSources = evaluation.columns
                     guard values.kind == .numeric else { throw invalid }
                     rows = Set((0..<length).compactMap { (values.element(at: $0).number ?? 0) != 0 ? $0 + 1 : nil })
                 } else {
+                    filterSources = []
                     rows = try plotRows(args, length: length, in: sheet, invalid: invalid)
                 }
                 subset = .init(include: mode, rows: rows)
@@ -22578,9 +23453,17 @@ public enum SessionCommands {
         if !outputs.isEmpty { try sheet.storeAnalysisColumns(outputs, replacing: ids) }
         let timeColumns: [Column]
         if case .stamps(let columns) = options.timeAxis.scale { timeColumns = columns } else { timeColumns = [] }
-        let sources = area ? (series + timeColumns + facets).map(\.id).reduce(into: [String]()) { ids, id in
-            if !ids.contains(id) { ids.append(id) }
-        } : nil
+        var sources: [String]?
+        if area || !labelSources.isEmpty || !filterSources.isEmpty {
+            var columns = (series + timeColumns + facets).map(\.id)
+            if !labelSources.isEmpty || !filterSources.isEmpty {
+                columns += grouping.map(\.id) + lowess.flatMap { $0.grouping.map(\.id) } + optionSources
+                columns += [1, 2, 3].compactMap { labelSources[$0] } + filterSources
+            }
+            sources = columns.reduce(into: []) { ids, id in
+                if !ids.contains(id) { ids.append(id) }
+            }
+        }
         return (result, path, ids.last, sources)
     }
 
@@ -24747,7 +25630,7 @@ public enum SessionCommands {
     }
 
     private static func worksheetSelectionRows(_ line: SessionSyntax.Line, source: Worksheet, count: Int,
-                                          cancellation: () throws -> Void) throws -> IndexSet {
+                                          cancellation: () throws -> Void, recordSources: (([String]) -> Void)? = nil) throws -> IndexSet {
         let invalid = SigmaError.invalid("Укажите допустимые номера строк или условие отбора.")
         let args = Array(line.tokens.dropFirst())
         var rows = IndexSet()
@@ -24784,8 +25667,10 @@ public enum SessionCommands {
             }
         case "WHERE":
             guard args.count == 1, args[0].quoted, (1...1024).contains(args[0].value.count) else { throw invalid }
-            let mask = try SessionCalculator.evaluateFormula(args[0].value, in: source, cancellation: cancellation)
+            let evaluation = try SessionCalculator.evaluateFormulaWithSources(args[0].value, in: source, cancellation: cancellation)
+            let mask = evaluation.value
             guard mask.kind == .numeric else { throw invalid }
+            recordSources?(evaluation.columns)
             for row in 0..<count {
                 if row.isMultiple(of: 1024) { try cancellation() }
                 if let number = mask.element(at: row).number, number != 0 { rows.insert(row) }

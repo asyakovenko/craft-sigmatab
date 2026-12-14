@@ -20,6 +20,18 @@ extension Column {
            let rendered = WorksheetDates.calendarDate(serial, format: format.modern) {
             return rendered
         }
+        if dateDisplay == .dateTime, let format = importedDateFormat,
+           let rendered = WorksheetDates.importedDateTime(serial, format: format.modern) {
+            return rendered
+        }
+        if dateDisplay == .time, let format = importedDateFormat,
+           let rendered = WorksheetDates.importedClock(serial, format: format.modern) {
+            return rendered
+        }
+        if let display = dateDisplay, let format = importedDateFormat,
+           let rendered = WorksheetDates.importedDuration(serial, display: display, format: format.modern) {
+            return rendered
+        }
         return WorksheetDates.format(serial, as: dateDisplay ?? .dateTime) ?? cell.text
     }
 
@@ -58,10 +70,10 @@ enum WorksheetDates {
     }
 
     static func importedDisplay(_ packed: [UInt32]?) -> Column.DateDisplay? {
-        guard let first = packed?.first, let units = formatUnits(packed) else { return nil }
+        guard let packed, let units = formatUnits(packed) else { return nil }
         let hasDate = units.contains { $0 < 12 }
         let hasTime = units.contains { $0 >= 12 }
-        if first & (1 << 30) == 0 { return hasDate || units.contains(12) ? .elapsedHours : .elapsedMinutes }
+        if packed[2] & (1 << 29) != 0 { return hasDate || units.contains(12) ? .elapsedHours : .elapsedMinutes }
         if !hasDate { return .time }
         return hasTime ? .dateTime : .date
     }
@@ -76,7 +88,7 @@ enum WorksheetDates {
 
     // Minitab packs the first two calendar fields at bit 4 and 16, then continues in the next word.
     static func calendarDate(_ serial: Double, format: [UInt32]) -> String? {
-        guard contains(serial), format.count == 5, format[0] & (1 << 30) != 0 else { return nil }
+        guard contains(serial), format.count == 5, format[2] & (1 << 29) == 0 else { return nil }
         let count = Int(format[0] & 15)
         guard (1...3).contains(count) else { return nil }
         let fields = [format[0] >> 4, format[0] >> 16, format[1]]
@@ -100,6 +112,106 @@ enum WorksheetDates {
         }
         guard let separator = UnicodeScalar(format[4] & 0xffff), "/-. ".unicodeScalars.contains(separator) else { return nil }
         return values.joined(separator: String(separator))
+    }
+
+    // Minitab's M/d H:mm mask, found in NeedleSticks.MWX and its published example.
+    static func importedDateTime(_ serial: Double, format: [UInt32]) -> String? {
+        guard contains(serial) else { return nil }
+        let fullSeconds: [UInt32] = [0x42044016, 0x0d20c209, 0x20e2, 0, 0x3a002d]
+        let fullMilliseconds: [UInt32] = [0x72044017, 0x0d20c209, 0x20f20e2, 0, 0x3a002d]
+        let oldMilliseconds: [UInt32] = [0x42044017, 0x0d20c209, 0x31120e2, 0, 0x3a002d]
+        if format == fullSeconds || format == fullMilliseconds || format == oldMilliseconds {
+            let fractional = format != fullSeconds
+            var day = Int(floor(serial))
+            let offset = fractional ? 0.0 : 500.0
+            var milliseconds = Int((timePart(serial) * Double(dayMilliseconds) + offset).rounded())
+            if milliseconds >= dayMilliseconds { day += 1; milliseconds -= dayMilliseconds }
+            guard day <= maximumDay else { return nil }
+            let seconds = milliseconds / 1_000
+            let time = String(format: "%02d:%02d:%02d", seconds / 3_600, seconds / 60 % 60, seconds % 60)
+            let fraction = fractional ? (Locale.current.decimalSeparator ?? ".") + String(format: "%03d", milliseconds % 1_000) : ""
+            return dateString(day) + " " + time + fraction
+        }
+        let monthDay12 = format.count == 5 && format[0] == 0x01091044 && format[1] == 0x20d10c
+            && format[2] == 0 && format[3] == 0 && format[4] & 0x00ffffff == 0x3a002f && format[4] >> 24 <= 7
+        guard format == [1_091_113_028, 2_150_668, 0, 0, 3_801_135] || monthDay12 else { return nil }
+        var day = Int(floor(serial))
+        var milliseconds = Int((timePart(serial) * Double(dayMilliseconds) + 500).rounded())
+        if milliseconds >= dayMilliseconds { day += 1; milliseconds -= dayMilliseconds }
+        guard day <= maximumDay else { return nil }
+        let date = dateParts(day)
+        if monthDay12 {
+            let clockFormat: [UInt32] = [0x020d10c2, 0, 0, 0, 0x3a0000 | (format[4] & 0xff000000)]
+            guard let clock = importedClock(serial, format: clockFormat) else { return nil }
+            return "\(date.month)/\(date.day) " + clock
+        }
+        let seconds = milliseconds / 1_000
+        return "\(date.month)/\(date.day) \(seconds / 3_600):" + String(format: "%02d", seconds / 60 % 60)
+    }
+
+    // Absolute h:mm or hh:mm, optionally with seconds and fractional seconds.
+    static func importedClock(_ serial: Double, format: [UInt32]) -> String? {
+        guard contains(serial), format.count == 5, format[2] == 0, format[3] == 0,
+              format[4] & 0x00ffffff == 0x3a0000 else { return nil }
+        let is24Hour = format[0] & 0x40000000 != 0
+        let ampmStyle = format[4] >> 24
+        guard is24Hour || ampmStyle <= 7 else { return nil }
+        let count = format[0] & 15
+        let hourWidth = (format[0] >> 12) & 15
+        let rawWidth = (format[1] >> 20) & 15
+        let tag = (format[0] >> 28) & 3
+        let legacyFraction = count == 4 && (1...3).contains(rawWidth)
+            && format[1] == (0x20e | ((rawWidth << 8 | 0x11) << 12)) && tag == 0
+        let fractionWidth: UInt32 = legacyFraction ? rawWidth : (tag == 0 ? 2 : tag)
+        guard (2...4).contains(count), (hourWidth == 1 || hourWidth == 2),
+              format[0] == ((is24Hour ? 0x40000000 : 0) | (tag << 28) | (0x20d << 16) | ((hourWidth << 8 | 0x0c) << 4) | count) else { return nil }
+        if count == 4 {
+            guard legacyFraction || ((tag == 0 || tag == 1 || tag == 3) && format[1] == 0x20f20e) else { return nil }
+        } else if tag != 0 || format[1] != (count == 3 ? 0x20e : 0) { return nil }
+        let offset = count == 4 ? (fractionWidth == 1 ? 50.0 : fractionWidth == 2 ? 5.0 : 0.0) : 500.0
+        let milliseconds = Int((timePart(serial) * Double(dayMilliseconds) + offset).rounded()) % dayMilliseconds
+        let seconds = milliseconds / 1_000
+        let hour24 = seconds / 3_600
+        let hourValue = is24Hour ? hour24 : (hour24 + 11) % 12 + 1
+        let hour = String(format: "%0*d", Int(hourWidth), hourValue)
+        let minute = String(format: ":%02d", seconds / 60 % 60)
+        let second = count >= 3 ? String(format: ":%02d", seconds % 60) : ""
+        let fraction = count == 4 ? (Locale.current.decimalSeparator ?? ".") + String(String(format: "%03d", milliseconds % 1_000).prefix(Int(fractionWidth))) : ""
+        let suffixes = [(" AM", " PM"), (" am", " pm"), ("AM", "PM"), ("am", "pm"),
+                        (" A", " P"), (" a", " p"), ("A", "P"), ("a", "p")]
+        let suffix = is24Hour ? "" : (hour24 < 12 ? suffixes[Int(ampmStyle)].0 : suffixes[Int(ampmStyle)].1)
+        return hour + minute + second + fraction + suffix
+    }
+
+    static func importedDuration(_ serial: Double, display: Column.DateDisplay, format: [UInt32]) -> String? {
+        guard serial.isFinite, abs(serial) <= maximumDuration,
+              display == .elapsedHours || display == .elapsedMinutes,
+              format.count == 5, format[2] == 0x20000000, format[3] == 0,
+              format[4] & 0x00ffffff == 0x3a0000 else { return nil }
+        let hours = display == .elapsedHours
+        let count = format[0] & 15
+        let width = (format[0] >> 12) & 15
+        let tag = (format[0] >> 28) & 3
+        let fractional = count == (hours ? 4 : 3)
+        let secondsShown = !hours || count >= 3
+        guard (hours ? (2...4).contains(count) : (2...3).contains(count)),
+              (width == 1 || width == 2), (tag == 0 || (fractional && (tag == 1 || tag == 3))) else { return nil }
+        let major: UInt32 = hours ? 0x0c : 0x0d
+        let next: UInt32 = hours ? 0x20d : 0x20e
+        guard format[0] == (0x40000000 | (tag << 28) | (next << 16) | ((width << 8 | major) << 4) | count) else { return nil }
+        let extra: UInt32 = hours ? (fractional ? 0x20f20e : secondsShown ? 0x20e : 0) : (fractional ? 0x20f : 0)
+        guard format[1] == extra else { return nil }
+        let fractionWidth: UInt32 = tag == 0 ? 2 : tag
+        let offset = fractional ? (fractionWidth == 1 ? 50.0 : fractionWidth == 2 ? 5.0 : 0.0) : 500.0
+        let milliseconds = Int64((abs(serial) * Double(dayMilliseconds) + offset).rounded())
+        let seconds = milliseconds / 1_000
+        let leading = hours ? seconds / 3_600 : seconds / 60
+        let trailing = hours ? seconds / 60 % 60 : seconds % 60
+        let sign = serial < 0 ? "-" : ""
+        let first = String(format: "%0*lld:%02lld", Int(width), leading, trailing)
+        let second = hours && secondsShown ? String(format: ":%02lld", seconds % 60) : ""
+        let fraction = fractional ? (Locale.current.decimalSeparator ?? ".") + String(String(format: "%03lld", milliseconds % 1_000).prefix(Int(fractionWidth))) : ""
+        return sign + first + second + fraction
     }
 
     static func parse(_ text: String) -> Double? {
@@ -154,7 +266,8 @@ enum WorksheetDates {
             guard serial.isFinite, abs(serial) <= maximumDuration else { return nil }
             let ticks = Int64((serial * Double(dayMilliseconds)).rounded())
             let sign = ticks < 0 ? "-" : ""
-            return sign + clock(abs(ticks), minutesOnly: display == .elapsedMinutes)
+            let text = clock(abs(ticks), minutesOnly: display == .elapsedMinutes)
+            return sign + text.replacingOccurrences(of: ".", with: Locale.current.decimalSeparator ?? ".")
         }
         guard contains(serial) else { return nil }
         var day = Int(floor(serial))

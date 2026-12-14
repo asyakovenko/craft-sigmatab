@@ -64,10 +64,11 @@ public enum DelimitedWorkbook {
     public static func read(_ data: Data, name: String, tabSeparated: Bool = false,
                             options: Options = .init()) throws -> Workbook {
         guard data.count <= WorkbookReading.maxFile else { throw SigmaError.invalid("Файл превышает 32 МиБ.") }
-        guard var text = String(data: data, encoding: .utf8), !text.isEmpty else {
-            throw SigmaError.invalid("Ожидается непустой текстовый файл UTF-8.")
+        let hasUTF16BOM = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+        guard var text = String(data: data, encoding: hasUTF16BOM ? .utf16 : .utf8), !text.isEmpty else {
+            throw SigmaError.invalid("Ожидается непустой текстовый файл UTF-8 или UTF-16 с BOM.")
         }
-        if text.first == "\u{FEFF}" { text.removeFirst() }
+        if !hasUTF16BOM, text.first == "\u{FEFF}" { text.removeFirst() }
         try options.validate()
         let qualifier = (options.qualifier ?? .double).character
         let separator = options.field?.first ?? (tabSeparated ? "\t" : detectDelimiter(text, qualifier: qualifier))
@@ -119,29 +120,80 @@ public enum DelimitedWorkbook {
     }
 
     public static func encode(_ sheet: Worksheet, tabSeparated: Bool = false) throws -> Data {
+        try encode(sheet, options: WriteOptions(separator: tabSeparated ? "\t" : ","))
+    }
+
+    struct WriteOptions {
+        var separator: Character
+        var qualifier: Character? = "\""
+        var includesHeaders = true
+        var decimalComma = false
+        var utf16 = false
+        var missingNumeric: String? = nil
+        var missingText: String? = nil
+    }
+
+    static func encode(_ sheet: Worksheet, options: WriteOptions, cancellation: () throws -> Void = {}) throws -> Data {
         guard !sheet.columns.isEmpty else { throw SigmaError.invalid("В листе нет столбцов для экспорта.") }
         try Workbook.checkDimensions([sheet])
-        let separator = tabSeparated ? "\t" : ","
-        var output = Data()
+        let separator = options.separator
+        let separatorText = String(separator)
+        let qualifier = options.qualifier
+        guard !separator.isNewline, !separatorText.utf8.contains(0), separator != qualifier, separator != "\u{FEFF}" else {
+            throw SigmaError.invalid("Выберите разделитель полей, отличный от кавычек, перевода строки и метки кодировки.")
+        }
+        if let qualifier, qualifier.isNewline || String(qualifier).utf8.contains(0) || qualifier == "\u{FEFF}" {
+            throw SigmaError.invalid("Недопустимый символ кавычек.")
+        }
+        var output = options.utf16 ? Data([0xFF, 0xFE]) : Data()
         func append(_ field: String) throws {
-            guard field.utf8.count <= WorkbookReading.maxFile - output.count else {
+            let size = options.utf16 ? field.utf16.count * 2 : field.utf8.count
+            guard size <= WorkbookReading.maxFile - output.count else {
                 throw SigmaError.invalid("Файл превышает 32 МиБ.")
             }
-            output.append(contentsOf: field.utf8)
-        }
-        func field(_ value: String) throws {
-            if value.contains(where: { $0 == "\"" || $0 == "," || $0 == ";" || $0 == "\t" || isRecordBreak($0) }) {
-                try append("\"")
-                try append(value.replacingOccurrences(of: "\"", with: "\"\""))
-                try append("\"")
+            if options.utf16 {
+                for unit in field.utf16 {
+                    output.append(UInt8(truncatingIfNeeded: unit))
+                    output.append(UInt8(unit >> 8))
+                }
             } else {
-                try append(value)
+                output.append(contentsOf: field.utf8)
             }
         }
-        for row in -1..<sheet.rowCount {
+        func field(_ value: String, quoteOtherDelimiters: Bool = true) throws {
+            let requiresQuotes = value.contains { $0 == separator || isRecordBreak($0) }
+            guard let qualifier else {
+                guard !requiresQuotes else {
+                    throw SigmaError.invalid("Поле содержит разделитель или перевод строки. Укажите кавычки через TDELIMITER.")
+                }
+                return try append(value)
+            }
+            // Quoting other separators in headers and text preserves delimiter detection on import.
+            let hasOtherDelimiter = quoteOtherDelimiters && value.contains { $0 == "," || $0 == ";" || $0 == "\t" }
+            guard requiresQuotes || hasOtherDelimiter || value.contains(qualifier) else {
+                return try append(value)
+            }
+            let quote = String(qualifier)
+            try append(quote)
+            try append(value.replacingOccurrences(of: quote, with: quote + quote, options: .literal))
+            try append(quote)
+        }
+        for row in (options.includesHeaders ? -1 : 0)..<sheet.rowCount {
+            try cancellation()
             for (index, column) in sheet.columns.enumerated() {
-                if index > 0 { try append(separator) }
-                try field(row < 0 ? column.name : column.values[row].editingText)
+                if index > 0 { try append(separatorText) }
+                if row < 0 {
+                    try field(column.name)
+                } else if case .missing = column.values[row], column.kind == .text, let replacement = options.missingText {
+                    try field(replacement)
+                } else if case .missing = column.values[row], column.kind != .text, let replacement = options.missingNumeric {
+                    try field(options.decimalComma ? replacement.replacingOccurrences(of: ".", with: ",") : replacement,
+                              quoteOtherDelimiters: false)
+                } else if options.decimalComma, case .number(let number) = column.values[row] {
+                    try field(String(number).replacingOccurrences(of: ".", with: ","), quoteOtherDelimiters: false)
+                } else {
+                    try field(column.values[row].editingText)
+                }
             }
             try append("\r\n")
         }

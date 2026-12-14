@@ -183,7 +183,7 @@ struct WorkspaceView: View {
                                           title: run.title, landscape: true)
             case .projectReport:
                 guard let report = workspace.activeReport else { return }
-                try WorkspacePrinting.run(WorkspacePrinting.report(projectReport(report, project: project, isPrinting: true).reportContent),
+                try WorkspacePrinting.run(projectReport(report, project: project, isPrinting: true).printDocument(),
                                           title: report.title, landscape: true)
             case .history:
                 try WorkspacePrinting.run(WorkspacePrinting.history(project.sessionHistory), title: target.title)
@@ -195,13 +195,15 @@ struct WorkspaceView: View {
 
     private func worksheetPanes(_ project: SigmaProject) -> some View {
         HSplitView {
-            sidebar(project)
-                .frame(minWidth: 190, idealWidth: 215, maxWidth: 241)
+            if workspace.navigatorVisible {
+                sidebar(project)
+                    .frame(minWidth: 190, idealWidth: 215, maxWidth: 241)
+            }
             mainPane(project)
                 .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             if workspace.analysisVisible, let sheet = workspace.activeSheet {
                 let projectID = workspace.projectID
-                AnalysisInspector(sheet: sheet, brushedRows: workspace.brushedRows(for: sheet),
+                AnalysisInspector(workspace: workspace, projectID: projectID, sheet: sheet, brushedRows: workspace.brushedRows(for: sheet),
                                   analysisRequest: $workspace.analysisRequest) { run in
                     guard workspace.projectID == projectID else { return }
                     workspace.addResult(run)
@@ -618,6 +620,18 @@ struct WorkspaceView: View {
             if workspace.paneMode == .outputOnly { workspace.paneMode = .dataAndOutput }
             workspace.selection = .sheet(source.id)
         }, brushing: isPrinting ? nil : graphBrushing(run, source: source, project: project),
+                   fittedHistogramBars: { index, fallback in
+                       Binding(get: { workspace.fittedHistogramBars(run: run, index: index, fallback: fallback) },
+                               set: { workspace.setFittedHistogramBars($0, run: run, index: index, projectID: projectID) })
+                   },
+                   parallelHighlight: { index in
+                       Binding(get: { workspace.parallelHighlight(run: run, index: index) },
+                               set: { workspace.setParallelHighlight($0, run: run, index: index, projectID: projectID) })
+                   },
+                   timeSeriesCursor: { facet, indices in
+                       Binding(get: { workspace.timeSeriesCursor(run: run, facet: facet, indices: indices) },
+                               set: { workspace.setTimeSeriesCursor($0, run: run, facet: facet, indices: indices, projectID: projectID) })
+                   },
                    zoom: workspace.zoom(for: .result(run.id)), isPrinting: isPrinting)
     }
 
@@ -871,6 +885,9 @@ private struct ResultView: View {
     let fitScreeningModel: () -> Void
     let backToSheet: () -> Void
     var brushing: GraphBrushing? = nil
+    var fittedHistogramBars: ((Int, Bool) -> Binding<Bool>)? = nil
+    var parallelHighlight: ((Int) -> Binding<Int?>)? = nil
+    var timeSeriesCursor: ((Int, [Int]) -> Binding<Int?>)? = nil
     var isGraphPreview = false
     var zoom = 100
     var isPrinting = false
@@ -1014,7 +1031,8 @@ private struct ResultView: View {
             let betweenWithin = run.minitabCommandLines?.first?.uppercased().hasPrefix("BWCH") == true
             let shortRun = run.minitabCommandLines?.first?.uppercased().hasPrefix("ZMRC") == true
             ForEach(charts) { series in
-                ControlChartView(series: series, accent: accent, subgroupMeans: betweenWithin,
+                ControlChartView(series: series, accent: accent, interactive: !isPrinting || series.rareEventSplit == nil,
+                                 subgroupMeans: betweenWithin,
                                  standardized: shortRun, stacked: betweenWithin)
             }
         }
@@ -1154,16 +1172,7 @@ private struct ResultView: View {
         }
         if let first = run.histogram.first, let last = run.histogram.last,
            first.lower.isFinite, last.upper.isFinite, first.lower < last.upper {
-            Chart(run.histogram) { bin in
-                RectangleMark(xStart: .value("Нижняя граница", bin.lower),
-                              xEnd: .value("Верхняя граница", bin.upper),
-                              yStart: .value("Начало частоты", 0), yEnd: .value("Частота", bin.count))
-                    .foregroundStyle(accent)
-            }
-            .chartXScale(domain: first.lower...last.upper)
-            .chartYAxisLabel("Частота")
-            .frame(height: 250)
-            .accessibilityLabel("Гистограмма выбранного столбца")
+            HistogramPlotView(bins: run.histogram, accent: accent)
         }
         if let anova = run.oneWayANOVA {
             OneWayANOVAView(result: anova, accent: accent)
@@ -1203,7 +1212,8 @@ private struct ResultView: View {
     private var timeSeriesResults: some View {
         if let timeSeries = run.timeSeriesPlot {
             TimeSeriesPlotView(result: timeSeries, store: outdated || isGraphPreview ? nil : storeAnalysisColumns,
-                               allowExport: !isGraphPreview, brushing: isGraphPreview ? nil : brushing).id(run.id)
+                               allowExport: !isGraphPreview, brushing: isGraphPreview ? nil : brushing,
+                               cursor: isGraphPreview ? nil : timeSeriesCursor).id(run.id)
         }
         if let average = run.movingAverage {
             MovingAverageView(result: average, store: outdated ? nil : storeAnalysisColumns, brushing: brushing).id(run.id)
@@ -1444,27 +1454,8 @@ private struct ResultView: View {
                    plots.allSatisfy({ $0.showsIndividualSymbols == false }) {
                     return false
                 }
-                if let plots = run.tTestPlots, plots.kinds.contains(.boxplot),
-                   graph.title == TTestPlots.Kind.boxplot.title, graph.boxplots?.count == 1,
-                   graph.boxplots?.first?.panels.first?.groups.map(\.label) == plots.samples.map(\.label) {
-                    return false
-                }
-                if let plots = run.tTestPlots, plots.kinds.contains(.individual),
-                   graph.title == TTestPlots.Kind.individual.title,
-                   let individual = graph.individualValuePlots, individual.count == 1,
-                   let panels = individual.first?.panels, panels.count == 1,
-                   panels[0].groups.map(\.label) == plots.samples.map(\.label),
-                   panels[0].groups.map(\.values) == plots.samples.map(\.values) {
-                    return false
-                }
-                guard let histograms = graph.histograms,
-                      histograms.count == 1, let histogram = histograms.first else { return true }
-                // The t-test view already shows the same histogram with its statistical annotations.
-                return run.tTestPlots?.samples.contains { sample in
-                    guard let bins = sample.bins else { return false }
-                    return graph.title == TTestPlots.Kind.histogram.title + " · " + sample.label
-                        && histogram.xAxis == sample.label && histogram.panels.count == 1 && histogram.panels.first?.bins == bins
-                } != true
+                if let plots = run.tTestPlots, plots.duplicates(graph) { return false }
+                return true
             }
             ForEach(visibleGraphs, id: \.self) { index in
                 MinitabImportedGraphView(graph: graphs[index], showTitle: graphs[index].title != run.title, brushing: brushing)
@@ -1514,8 +1505,21 @@ private struct ResultView: View {
             } else if let mixtureGrid = mixtureGrids.first {
                 MixtureGridView(plot: mixtureGrid.plot).id(run.id)
             }
-            let ecdf = EmpiricalCDF(tables: tables)
-            if let ecdf { EmpiricalCDFView(plot: ecdf, brushing: brushing).id(run.id) }
+            let ecdfPanels = EmpiricalCDF.panels(in: tables)
+            let ecdf = tables.contains(where: EmpiricalCDF.isPanelTable) ? nil : EmpiricalCDF(tables: tables)
+            if let ecdf { EmpiricalCDFView(plot: ecdf, inputs: run.inputs, brushing: brushing, sourceRowCount: source?.rowCount, source: source, run: run).id(run.id) }
+            if let first = ecdfPanels.first {
+                VStack(alignment: .leading, spacing: 10) {
+                    ECDFPanelHeader(plot: first.plot)
+                    panelGrid(count: ecdfPanels.count, layout: first.layout) { index in
+                        let panel = ecdfPanels[index]
+                        if !panel.name.isEmpty { Text(panel.name).font(.subheadline) }
+                        EmpiricalCDFView(plot: panel.plot, inputs: run.inputs, brushing: brushing,
+                                          sourceRowCount: source?.rowCount, source: source, run: run, showAnnotations: false)
+                    }
+                    ECDFPanelFootnotes(plot: first.plot)
+                }.id(run.id)
+            }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
             if let probabilityPlot { GroupedProbabilityPlotView(plot: probabilityPlot, brushing: brushing).id(run.id) }
             if let stability = tables.first(where: { $0.section == StabilityStudy.plotSection }) {
@@ -1597,7 +1601,7 @@ private struct ResultView: View {
                 ParallelCoordinates(table: tables[index]).map { (index: index, plot: $0) }
             }
             let parallelIndices = Set(parallelPlots.map(\.index))
-            ForEach(parallelPlots, id: \.index) { ParallelCoordinatesView(plot: $0.plot) }
+            ForEach(parallelPlots, id: \.index) { ParallelCoordinatesView(plot: $0.plot, highlightedGroup: parallelHighlight?($0.index)) }
             let variability = VariabilityChart(tables: tables)
             if let variability { VariabilityChartView(plot: variability, accent: accent, brushing: brushing).id(run.id) }
             let wafer = WaferPlot(tables: tables)
@@ -1690,7 +1694,9 @@ private struct ResultView: View {
                 GraphicalSummaryView(histogram: histogram.plot, statistics: tables[summaryStatistics],
                                      box: tables[summaryBoxIndex], intervals: tables[summaryIntervals])
             } else {
-                ForEach(fittedHistograms, id: \.index) { FittedHistogramView(plot: $0.plot).id(run.id) }
+                ForEach(fittedHistograms, id: \.index) { item in
+                    FittedHistogramView(plot: item.plot, bars: fittedHistogramBars?(item.index, item.plot.showsBars)).id(run.id)
+                }
             }
             let plot = CorrelationMatrixPlot(tables: tables)
             if let plot { ScatterPlotMatrix(correlation: plot).id(run.id) }
@@ -1717,7 +1723,7 @@ private struct ResultView: View {
                    [SymmetryPlot.pointsSection, SymmetryPlot.histogramSection].contains(tables[index].section ?? "") { return false }
                 if run.gageRunChart != nil, GageRunChart.isExportSummary(tables[index]) { return false }
                 if run.controlCharts != nil, ControlChartTables.isMeasurementPointTable(tables[index]) { return false }
-                if ecdf != nil, EmpiricalCDF.isPlotTable(tables[index]) { return false }
+                if ecdf != nil || !ecdfPanels.isEmpty, EmpiricalCDF.isPlotTable(tables[index]) { return false }
                 if probabilityPlot != nil, GroupedProbabilityPlot.isPlotTable(tables[index]) { return false }
                 if tables[index].section == NonlinearRegression.curveSection || tables[index].section == PartialLeastSquares.selectionPlot || tables[index].section == StabilityStudy.plotSection || tables[index].section == OrthogonalRegression.plotSection || tables[index].section == BalancedANOVA.residualSection { return false }
                 if run.generalizedPrediction != nil && tables[index].title?.hasPrefix("Прогноз · ") == true { return false }
@@ -1823,17 +1829,36 @@ private func optimizationModel(_ run: AnalysisRun) -> LinearRegressionModel? {
     return model
 }
 
+struct HistogramPlotView: View {
+    let bins: [HistogramBin]
+    let accent: Color
+
+    var body: some View {
+        Chart(bins) { bin in
+            RectangleMark(xStart: .value("Нижняя граница", bin.lower),
+                          xEnd: .value("Верхняя граница", bin.upper),
+                          yStart: .value("Начало частоты", 0), yEnd: .value("Частота", bin.count))
+                .foregroundStyle(accent)
+        }
+        .chartXScale(domain: bins[0].lower...bins[bins.count - 1].upper)
+        .chartYAxisLabel("Частота")
+        .frame(height: 250)
+        .accessibilityLabel("Гистограмма выбранного столбца")
+    }
+}
+
 struct DisplayedDataTable: View {
     let table: MinitabProjectTable
     var selection: Binding<Int>? = nil
     @State private var page = 0
+    @Environment(\.workspacePrintLayout) private var printLayout
 
     var body: some View {
         let pageSize = max(1, min(100, 2048 / max(1, table.headers.count)))
         let last = max(0, table.rows.count - 1) / pageSize
-        let start = min(page, last) * pageSize
-        let end = min(start + pageSize, table.rows.count)
-        if last > 0 {
+        let start = printLayout ? 0 : min(page, last) * pageSize
+        let end = printLayout ? table.rows.count : min(start + pageSize, table.rows.count)
+        if last > 0 && !printLayout {
             Stepper("Строки \(start + 1)–\(end) из \(table.rows.count)", value: $page, in: 0...last)
         }
         AnalysisResultsTable(header: table.headers, rows: table.rows[start..<end].map { row in

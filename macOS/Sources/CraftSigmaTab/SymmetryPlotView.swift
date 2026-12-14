@@ -6,6 +6,7 @@ struct SymmetryPlotView: View {
     let distances: MinitabProjectTable
     let histogram: MinitabProjectTable
     let brushing: GraphBrushing?
+    var highlightedRows: IndexSet = []
     @State private var brushingEnabled = false
 
     var body: some View {
@@ -17,14 +18,14 @@ struct SymmetryPlotView: View {
                 GraphBrushControls(brushing: activeBrush, sourceRows: sourceRows, active: $brushingEnabled)
             }
             HStack(alignment: .top, spacing: 12) {
-                symmetryChart(points, brushing: activeBrush)
+                symmetryChart(points, brushing: activeBrush, highlightedRows: activeBrush?.rows ?? highlightedRows)
                 histogramChart
             }
             .frame(maxWidth: .infinity, maxHeight: 280, alignment: .leading)
         }
     }
 
-    private func symmetryChart(_ points: [SymmetryPlot.Point], brushing: GraphBrushing?) -> some View {
+    private func symmetryChart(_ points: [SymmetryPlot.Point], brushing: GraphBrushing?, highlightedRows: IndexSet) -> some View {
         let maxDistance = points.reduce(0.0) { max($0, $1.upper, $1.lower) }
         let upper = maxDistance > 0 ? maxDistance : 1.0
         return Chart {
@@ -36,7 +37,7 @@ struct SymmetryPlotView: View {
                 let point = points[i]
                 PointMark(x: .value("Выше медианы", point.upper), y: .value("Ниже медианы", point.lower))
                     .symbolSize(16)
-                if let brushing, point.sourceRows.contains(where: brushing.rows.contains) {
+                if point.sourceRows.contains(where: highlightedRows.contains) {
                     PointMark(x: .value("Выше медианы", point.upper), y: .value("Ниже медианы", point.lower))
                         .foregroundStyle(Color.orange).symbolSize(45)
                 }

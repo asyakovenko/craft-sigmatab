@@ -130,7 +130,8 @@ final class MixedEffectsModelTests: XCTestCase {
     }
 
     func testCrossedFactorsWithCovariateREMLAndML() throws {
-        let columns = try XCTUnwrap(sample("CrossedIntercepts.csv").sheets.first).columns
+        let workbook = try sample("CrossedIntercepts.csv")
+        let columns = try XCTUnwrap(workbook.sheets.first).columns
         for (method, expected, slope) in [(MixedEffectsModel.Estimation.reml, [3.377910929, 1.952264678, 0.443076063], 2.082782069),
                                           (.ml, [2.739028821, 1.835355283, 0.435218355], 2.082830442)] {
             let result = try MixedEffectsModel.fit(response: columns[0], fixed: [columns[1]],

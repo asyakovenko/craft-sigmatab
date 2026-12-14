@@ -24,9 +24,17 @@ final class TwoProportionsTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         try MinitabProjectWriting.encode(project).write(to: file)
         let saved = try WorkbookReading.openProject(file)
+        XCTAssertEqual(saved.runs.first?.title, report.title)
         XCTAssertEqual(saved.runs.first?.minitabTables, report.minitabTables)
         XCTAssertEqual(saved.runs.first?.inputs, report.inputs)
         XCTAssertEqual(saved.runs.first?.parameters, report.parameters)
+        XCTAssertTrue(project.isOutdated(report))
+        XCTAssertTrue(saved.isOutdated(try XCTUnwrap(saved.runs.first)))
+        try MinitabProjectWriting.encode(saved).write(to: file)
+        let twice = try WorkbookReading.openProject(file)
+        XCTAssertEqual(twice.runs.first?.title, report.title)
+        XCTAssertEqual(twice.runs.first?.parameters, report.parameters)
+        XCTAssertTrue(twice.isOutdated(try XCTUnwrap(twice.runs.first)))
         XCTAssertEqual(saved.workbook.minitabHistory, output.history.map(\.text))
     }
 

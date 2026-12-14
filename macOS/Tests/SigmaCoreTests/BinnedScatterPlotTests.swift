@@ -3,6 +3,21 @@ import CryptoKit
 @testable import SigmaCore
 
 final class BinnedScatterPlotTests: XCTestCase {
+    func testOversizedCrossProductStopsBeforeBuildingGraphs() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,2".utf8), name: "Large")
+        let ys = Array(repeating: "C2", count: 232).joined(separator: " ")
+        let xs = Array(repeating: "C1", count: 232).joined(separator: " ")
+        var checks = 0
+        let result = try SessionCommands.execute("NPLOT (\(ys))*(\(xs));\nBINNED.", workbook: book, sheetID: 0) {
+            checks += 1
+            if checks > 54_000 { throw CancellationError() }
+        }
+        XCTAssertTrue(result.issue?.contains("Значения выходят за числовой диапазон расчёта") == true)
+        XCTAssertTrue(result.reports.isEmpty)
+        XCTAssertGreaterThan(checks, 52_600)
+        XCTAssertLessThan(checks, 54_000)
+    }
+
     func testBinnedCommandAcceptsPairsAndColorVariable() throws {
         let book = try DelimitedWorkbook.read(Data("X,Y,Color\n0,0,2\n1,1,4\n1,1,6\n2,4,8".utf8), name: "Bins")
         let result = try SessionCommands.execute("NPLOT C2*C1;\nBINNED;\nMEAN C3;\nGRADIENT;\nSEQUENTIAL 1.",

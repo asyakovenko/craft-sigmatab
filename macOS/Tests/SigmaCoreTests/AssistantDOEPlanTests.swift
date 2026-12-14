@@ -14,6 +14,7 @@ final class AssistantDOEPlanTests: XCTestCase {
             """
         let screening = try SessionCommands.execute(original, workbook: workbook, sheetID: 1)
         XCTAssertNil(screening.issue)
+        XCTAssertEqual(try XCTUnwrap(screening.reports.first).worksheetRevision, screening.worksheet.dataRevision)
         XCTAssertEqual(screening.worksheet.rowCount, 12)
         XCTAssertEqual(screening.worksheet.factorialLayout?.plackettBurmanRuns, 12)
         XCTAssertEqual(screening.worksheet.columns.last?.name, "Fat Removed")
@@ -29,6 +30,7 @@ final class AssistantDOEPlanTests: XCTestCase {
               Fold.
             """, workbook: workbook, sheetID: 1)
         XCTAssertNil(folded.issue)
+        XCTAssertEqual(try XCTUnwrap(folded.reports.first).worksheetRevision, folded.worksheet.dataRevision)
         XCTAssertEqual(folded.worksheet.rowCount, 24)
         let points = folded.worksheet.columns.dropFirst(4).prefix(6)
         let rows = Set((0..<24).map { r in points.map { $0.values[r] } })
@@ -45,6 +47,7 @@ final class AssistantDOEPlanTests: XCTestCase {
               Reps 4.
             """, workbook: workbook, sheetID: 1)
         XCTAssertNil(modeling.issue)
+        XCTAssertEqual(try XCTUnwrap(modeling.reports.first).worksheetRevision, modeling.worksheet.dataRevision)
         XCTAssertEqual(modeling.worksheet.rowCount, 24)
         XCTAssertEqual(modeling.worksheet.columns[2].values.count { $0 == .number(0) }, 8)
         XCTAssertEqual(Set(modeling.worksheet.columns[3].values), [.number(1), .number(2)])

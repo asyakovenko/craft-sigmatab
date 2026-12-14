@@ -1,6 +1,6 @@
 import Foundation
 
-public enum ContinuousDistribution: String, CaseIterable, Sendable {
+public enum ContinuousDistribution: String, CaseIterable, Codable, Sendable {
     case normal = "NORMAL", uniform = "UNIFORM", exponential = "EXPONENTIAL"
     case logistic = "LOGISTIC", laplace = "LAPLACE", cauchy = "CAUCHY"
     case lognormal = "LNORMAL", loglogistic = "LLOGISTIC"

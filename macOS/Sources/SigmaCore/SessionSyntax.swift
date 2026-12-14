@@ -49,11 +49,18 @@ enum SessionSyntax {
         let recode = command == "CODE"
         let takesCommas = recode || ["OPTDES", "OPTD", "SORT", "BY", "DESCENDING", "INDICATOR", "DISCRIMINANT", "DISC", "CA", "MCA", "AXES", "REFERENCE", "REFE", "LEVELS", "NAMES", "NESTED", "NEST", "LAYOUT", "LAYO", "INTERACTIONS", "INTE"].contains(command)
         let formulaTerms = ["MGAGE", "MGAG", "VARPART", "VARP", "ANOVA", "ANOV"].contains(command)
+        let isMarginal = ["MARGPLOT", "MARG"].contains(command)
+        // Preserve previously accepted unquoted column names containing '*'.
+        let separatedMarginal = modelOperators == nil && isMarginal && {
+            guard let line = try? read(raw, number: number, modelOperators: ""), line.tokens.count == 4 else { return false }
+            return !line.tokens[2].quoted && line.tokens[2].value == "*"
+        }()
         let modelCharacters = modelOperators ?? (["MANOVA", "MANO"].contains(command) ? "=*()|!-/" : ["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["MEANS", "MEAN"].contains(command) ? "*()" : ["TERMS", "TERM", "MIXMODEL", "MIXM", "FACMODEL", "FACM", "RESMODEL", "RESM"].contains(command) ? "*"
             : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
             : recode ? "():"
             : command == "TEST" ? "*/"
             : ["ROBUST", "ROBU", "OAPREDICT", "OAPR", "MIXREG", "MIXR", "LREGRESSION", "LREG", "PLS", "OLOGISTIC", "OLOG", "NLOGISTIC", "NLOG"].contains(command) ? "=*"
+            : isMarginal && !separatedMarginal ? "*"
             : ["PLOT", "NPLOT", "NPLO", "BUBBLEPLOT", "BUBB", "WAFERPLOT", "WAFE", "WAFER", "LPLOT", "LPLO", "CONTOURPLOT", "CONT", "PLTX", "SURFACEPLOT", "SURF", "CHART", "INTPLOT", "INTP", "BOXPLOT", "BOXP", "INDPLOT", "INDP", "MATRIXPLOT", "MATR", "PIECHART", "PIEC", "DOTPLOT", "DOTP"].contains(command) ? "*()"
             : ["PROBIT", "PROB"].contains(command) ? "=" : "")
         if ["LET", "FORM", "FORMULA", "EXPECTATION", "EXPE"].contains(command), input.count > wordLength {
@@ -126,6 +133,7 @@ enum SessionSyntax {
         if !word.isEmpty { tokens.append(Token(value: word)) }
         var ending = Ending.newline
         if var last = tokens.last, !last.quoted, let final = last.value.last,
+           !(command == "CD" && tokens.count == 2 && (last.value == "." || last.value == "..")),
            let period = Ending(rawValue: String(final)) {
             tokens.removeLast()
             last.value.removeLast()

@@ -101,6 +101,7 @@ public actor ODBCImport {
             let padding = sheet.rowCount - sheet.columns[index].values.count
             if padding > 0 { sheet.columns[index].values.append(contentsOf: repeatElement(.missing, count: padding)) }
         }
+        if blank { sheet.dataRevision = UUID() }
     }
 }
 

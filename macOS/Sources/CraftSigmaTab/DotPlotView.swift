@@ -7,18 +7,25 @@ struct DotPlotView: View {
     let accent: Color
     var opaqueLines = false
     var brushing: GraphBrushing? = nil
+    var groupRange: Range<Int>? = nil
+    var legendRange: Range<Int>? = nil
+    @Environment(\.workspacePrintLayout) private var printLayout
     @State private var brushingEnabled = false
 
+    private var visibleGroups: [DotPlot.Group] { Array(plot.groups[groupRange ?? plot.groups.indices]) }
     private var colors: [Color] { [accent, .orange, .indigo, .green, .pink, .blue] }
     private let axisHeight: CGFloat = 38
 
     var body: some View {
-        let lanes = plot.stacked ? 1 : plot.groups.count
+        let lanes = plot.stacked ? 1 : visibleGroups.count
         let laneHeight: CGFloat = plot.stacked ? 134 : 57
         let weight = plot.observationsPerDot
         let activeBrush = plot.brushable ? brushing : nil
         VStack(alignment: .leading, spacing: 9) {
-            if !plot.title.isEmpty, plot.title != plot.axis { Text(plot.title).font(.headline) }
+            if plot.showsTitle { Text(plot.title).font(.headline) }
+            ForEach(Array(plot.subtitles.enumerated()), id: \.offset) { _, subtitle in
+                Text(subtitle).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            }
             if plot.groups.count > 1, !plot.category.isEmpty { Text(plot.category).font(.caption).foregroundStyle(.secondary) }
             if let activeBrush {
                 let sourceRows = IndexSet(plot.groups.flatMap(\.bins).flatMap { $0.observationRows ?? [] })
@@ -27,9 +34,9 @@ struct DotPlotView: View {
             HStack(alignment: .top, spacing: 10) {
                 if !plot.stacked, plot.groups.count > 1 {
                     VStack(alignment: .trailing, spacing: 0) {
-                        ForEach(plot.groups.indices, id: \.self) { index in
-                            Text(plot.groups[index].label).font(.caption)
-                                .lineLimit(1).help(plot.groups[index].label)
+                        ForEach(visibleGroups.indices, id: \.self) { index in
+                            Text(visibleGroups[index].label).font(.caption)
+                                .lineLimit(1).help(visibleGroups[index].label)
                                 .frame(width: 96, height: laneHeight, alignment: .trailing)
                         }
                     }
@@ -71,26 +78,37 @@ struct DotPlotView: View {
                 }
                 .frame(height: laneHeight * CGFloat(lanes) + axisHeight)
                 .accessibilityLabel("Точечная диаграмма · " + plot.axis)
-                .accessibilityValue(plot.groups.map { group in
+                .accessibilityValue(visibleGroups.map { group in
                     "\(group.label) · \(group.bins.map(\.count).reduce(0, +))"
                 }.joined(separator: ", "))
             }
             if plot.stacked {
-                ViewThatFits(in: .horizontal) {
-                    HStack { legend }
-                    VStack(alignment: .leading) { legend }
+                if let legendRange, legendRange.count < plot.groups.count {
+                    Text("Легенда: \(legendRange.lowerBound + 1)–\(legendRange.upperBound) из \(plot.groups.count)")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
-                .font(.caption)
+                Group {
+                    if printLayout { VStack(alignment: .leading) { legend } }
+                    else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack { legend }
+                            VStack(alignment: .leading) { legend }
+                        }
+                    }
+                }.font(.caption)
             }
             if weight > 1, !plot.hidesFootnote {
                 Text("До \(weight) наблюдений на точку").font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(Array(plot.footnotes.enumerated()), id: \.offset) { _, footnote in
+                Text(footnote).font(.caption).fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.vertical, 4)
     }
 
     @ViewBuilder private var legend: some View {
-        ForEach(plot.groups.indices, id: \.self) { index in
+        ForEach(legendRange ?? plot.groups.indices, id: \.self) { index in
             HStack(spacing: 4) {
                 Circle().fill(colors[index % colors.count]).frame(width: 7, height: 7).accessibilityHidden(true)
                 Text(plot.groups[index].label)
@@ -118,7 +136,7 @@ struct DotPlotView: View {
         }
         var groups: [Path] = [], points: [(row: Int, position: CGPoint)] = []
         var highlight = Path()
-        for (index, group) in plot.groups.enumerated() {
+        for (index, group) in visibleGroups.enumerated() {
             let baseline = frame.minY + CGFloat(plot.stacked ? 1 : index + 1) * laneHeight
             var path = Path()
             for bin in group.bins {

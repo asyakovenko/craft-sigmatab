@@ -3,6 +3,63 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class ExcelWorkbookTests: XCTestCase {
+    func testWSAVEWithXLSXPreservesWorksheetValuesAndTypes() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var percent = Column(id: "C4", name: "Rate", kind: .numeric,
+                             values: [.number(0.15), .missing, .number(0.25)])
+        percent.numericNotation = .percentage
+        let values: [Column] = [
+            Column(id: "C1", name: "Count", kind: .numeric, values: [.number(5), .missing, .number(60.25)]),
+            Column(id: "C2", name: "Label", kind: .text, values: [.text(" A & Б <"), .missing, .text("=1+2\nnext")]),
+            Column(id: "C3", name: "Day", kind: .dateSerial,
+                   values: [.number(45000), .missing, .number(45002)], dateDisplay: .date),
+            percent
+        ]
+        let sheet = Worksheet(id: 1, name: "Measures", rowCount: 3, columns: values)
+        let book = Workbook(name: "Measures", sheets: [sheet])
+        let result = try SessionCommands.execute(#"""
+            WSAVE "measures";
+              FTYPE;
+                XLSX.
+            """#, workbook: book, sheetID: sheet.id, execDirectory: root)
+        XCTAssertNil(result.issue)
+        let export = try XCTUnwrap(result.worksheetExports.first)
+        XCTAssertEqual(export.destination, root.appending(path: "measures.xlsx").standardizedFileURL)
+        try export.write()
+        let restored = try XCTUnwrap(WorkbookReading.openProject(export.destination).workbook.sheets.first)
+        XCTAssertEqual(restored.name, sheet.name)
+        XCTAssertEqual(restored.columns.map(\.name), values.map(\.name))
+        XCTAssertEqual(restored.columns.map(\.kind), values.map(\.kind))
+        XCTAssertEqual(restored.columns.map(\.values), values.map(\.values))
+        XCTAssertEqual(restored.columns[2].dateDisplay, .date)
+        XCTAssertEqual(restored.columns[3].numericNotation, .percentage)
+
+        let noHeader = try SessionCommands.execute(#"""
+            WSAVE "no headers.xlsx";
+              FTYPE;
+                XLSX;
+              NOVNAMES.
+            """#, workbook: book, sheetID: sheet.id, execDirectory: root)
+        XCTAssertNil(noHeader.issue)
+        let xlsx = try XCTUnwrap(noHeader.worksheetExports.first)
+        let source = try ExcelWorkbook(data: xlsx.data, name: "No headers")
+        var selection = ExcelWorkbook.Selection(try XCTUnwrap(source.sheets.first))
+        selection.hasHeaders = false
+        let withoutNames = try XCTUnwrap(source.workbook([selection]).sheets.first)
+        XCTAssertEqual(withoutNames.columns.map(\.name), ["C1", "C2", "C3", "C4"])
+        XCTAssertEqual(withoutNames.columns.map(\.values), values.map(\.values))
+        let mismatch = try SessionCommands.execute(#"""
+            WSAVE "wrong.MWX";
+              FTYPE;
+                XLSX.
+            """#, workbook: book, sheetID: sheet.id, execDirectory: root)
+        XCTAssertNotNil(mismatch.issue)
+        XCTAssertTrue(mismatch.worksheetExports.isEmpty)
+    }
+
+
     func testOpenProjectRetainsExcelSheetOrderTypesAndCachedValues() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("xlsx")
         defer { try? FileManager.default.removeItem(at: file) }

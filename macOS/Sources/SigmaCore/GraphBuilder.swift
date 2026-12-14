@@ -1,6 +1,45 @@
 import Foundation
 
 public enum GraphBuilder {
+    public static func symbolCommands(types: String?, colors: String?, sizes: String?, sheet: Worksheet) throws -> [String] {
+        try [("TYPE", "Формы символов", types), ("COLOR", "Цвета символов", colors), ("SIZE", "Размеры символов", sizes)].compactMap { key, name, input in
+            let tokens = (input ?? "").split(whereSeparator: \.isWhitespace).map(String.init)
+            guard !tokens.isEmpty else { return nil }
+            if tokens.count == 1, let column = sheet.columns.first(where: { $0.id.caseInsensitiveCompare(tokens[0]) == .orderedSame }) {
+                guard column.kind == .numeric, column.id.first == "C", column.id.count > 1,
+                      column.id.dropFirst().allSatisfy(\.isNumber) else {
+                    throw SigmaError.invalid("Для поля «\(name)» выберите числовой столбец.")
+                }
+                return "\(key) \(column.id)"
+            }
+            if key == "SIZE" {
+                let values = tokens.compactMap { Double($0.replacingOccurrences(of: ",", with: ".")) }
+                guard values.count == tokens.count, values.allSatisfy(\.isFinite) else {
+                    throw SigmaError.invalid("В поле «\(name)» укажите числа или числовой столбец.")
+                }
+                return "SIZE " + values.map { String($0) }.joined(separator: " ")
+            }
+            let values = tokens.compactMap(Int.init)
+            guard values.count == tokens.count else {
+                throw SigmaError.invalid("В поле «\(name)» укажите целые коды или числовой столбец.")
+            }
+            return "\(key) " + values.map { String($0) }.joined(separator: " ")
+        }
+    }
+
+    public static func scatterDisplayCommands(groups: [String], fittedLine: Bool, types: String?, colors: String?, sizes: String?, sheet: Worksheet) throws -> [String] {
+        let attributes = try symbolCommands(types: types, colors: colors, sizes: sizes, sheet: sheet)
+        guard groups.allSatisfy({ id in id.first == "C" && id.count > 1 && id.dropFirst().allSatisfy(\.isNumber) && sheet.columns.contains { $0.id == id } }) else {
+            throw SigmaError.invalid("Проверьте столбцы группировки.")
+        }
+        let suffix = groups.isEmpty ? "" : " " + groups.joined(separator: " ")
+        var commands: [String] = []
+        if !groups.isEmpty || fittedLine || !attributes.isEmpty { commands.append("SYMBOL" + suffix) }
+        commands += attributes
+        if fittedLine { commands.append("REGRESS" + suffix) }
+        return commands
+    }
+
     public enum Filter: String, CaseIterable, Codable, Sendable {
         case all = "Все"
         case distribution = "Распределения"
@@ -57,7 +96,8 @@ public enum GraphBuilder {
             switch self {
             case .histogram, .probability, .box, .interval, .individual, .parallel: [.measurements, .group]
             case .matrix, .correlogram: [.measurements]
-            case .scatter, .binned: [.response, .x, .group]
+            case .scatter: [.response, .x, .group]
+            case .binned: [.response, .x, .group, .summary]
             case .bubble: [.response, .x, .size, .group]
             case .line: [.measurements, .category, .group]
             case .bar, .pie, .pareto: [.category, .summary, .group]
@@ -78,8 +118,10 @@ public enum GraphBuilder {
             case (.matrix, .measurements): 2...20
             case (.parallel, .measurements), (.correlogram, .measurements): 2...30
             case (_, .measurements): 1...30
-            case (.scatter, .response), (.binned, .response): 1...8
+            case (.scatter, .response): 1...8
+            case (.binned, .response), (.binned, .x): 1...(WorkbookReading.maxCells / BinnedScatterPlot.minimumPanelCells)
             case (_, .response), (_, .x), (_, .size), (_, .category), (_, .secondCategory), (_, .value): 1...1
+            case (.binned, .group): 0...2048
             case (.variability, .group): 0...30
             case (_, .factors): 1...8
             case (_, .summary), (_, .group), (_, .time): 0...1
@@ -87,7 +129,7 @@ public enum GraphBuilder {
         }
 
         public func accepts(_ column: Column, for field: Field) -> Bool {
-            if self == .wafer && field == .x { return column.kind == .numeric }
+            if (self == .wafer || self == .binned) && field == .x { return column.kind == .numeric }
             return field.accepts(column)
         }
 
@@ -151,12 +193,47 @@ public enum GraphBuilder {
         }
     }
 
+    public struct BinnedOptions: Codable, Hashable, Sendable {
+        public var logX = false
+        public var logY = false
+        public var gradient = 0
+        public var center = ""
+        public var independent = false
+        public var sameX = false
+        public var sameY = false
+        public var sameGradient = false
+        public var allPairs = false
+
+        public init() {}
+
+        private enum CodingKeys: String, CodingKey {
+            case logX, logY, gradient, center, independent, sameX, sameY, sameGradient, allPairs
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            logX = try values.decodeIfPresent(Bool.self, forKey: .logX) ?? false
+            logY = try values.decodeIfPresent(Bool.self, forKey: .logY) ?? false
+            gradient = try values.decodeIfPresent(Int.self, forKey: .gradient) ?? 0
+            center = try values.decodeIfPresent(String.self, forKey: .center) ?? ""
+            independent = try values.decodeIfPresent(Bool.self, forKey: .independent) ?? false
+            sameX = try values.decodeIfPresent(Bool.self, forKey: .sameX) ?? false
+            sameY = try values.decodeIfPresent(Bool.self, forKey: .sameY) ?? false
+            sameGradient = try values.decodeIfPresent(Bool.self, forKey: .sameGradient) ?? false
+            allPairs = try values.decodeIfPresent(Bool.self, forKey: .allPairs) ?? false
+        }
+    }
+
     public struct Input: Codable, Hashable, Sendable {
         public var columns: [Field: [String]] = [:]
         public var statistic = HeatmapAnalysis.Statistic.mean
         public var distribution = GroupedProbabilityPlot.Distribution.normal
         public var overlay = false
         public var fittedLine = false
+        public var symbolTypes: String?
+        public var symbolColors: String?
+        public var symbolSizes: String?
+        public var binnedOptions: BinnedOptions?
         public var ring = false
         public var cumulative = true
         public var confidence = 95.0
@@ -189,10 +266,11 @@ public enum GraphBuilder {
             for field in kind.fields {
                 let ids = columns[field, default: []]
                 guard kind.interval(for: field).contains(ids.count),
+                      (kind != .binned || field == .response || field == .x || Set(ids).count == ids.count),
                       ids.allSatisfy({ id in
                           guard let column = known[id], kind.accepts(column, for: field),
                                 id.first == "C", id.dropFirst().allSatisfy(\.isNumber), id.count > 1 else { return false }
-                          return unique.insert(id).inserted
+                          return kind == .binned || unique.insert(id).inserted
                       }) else { return nil }
             }
             func ids(_ field: Field) -> [String] { columns[field, default: []] }
@@ -233,12 +311,40 @@ public enum GraphBuilder {
                 if ring { lines.append("DONUT") }
             case .scatter:
                 lines = ["PLOT " + xy]
-                let suffix = group.isEmpty ? "" : " " + group
-                if !group.isEmpty || fittedLine { lines.append("SYMBOL" + suffix) }
-                if fittedLine { lines.append("REGRESS" + suffix) }
+                guard let display = try? GraphBuilder.scatterDisplayCommands(groups: ids(.group), fittedLine: fittedLine,
+                        types: symbolTypes, colors: symbolColors, sizes: symbolSizes, sheet: sheet) else { return nil }
+                lines += display
             case .binned:
-                lines = ["NPLOT " + xy, "BINNED"]
+                let ys = ids(.response), xs = ids(.x)
+                let arguments: String
+                if binnedOptions?.allPairs == true {
+                    arguments = "(\(ys.joined(separator: " "))) * (\(xs.joined(separator: " ")))"
+                } else {
+                    guard xs.count == 1 || xs.count == ys.count else { return nil }
+                    arguments = ys.enumerated().map { index, y in
+                        "\(y) * \(xs[xs.count == 1 ? 0 : index])"
+                    }.joined(separator: " ")
+                }
+                lines = ["NPLOT " + arguments, "BINNED"]
+                if !summary.isEmpty { lines.append("MEAN " + summary) }
                 if !group.isEmpty { lines.append("MULTIPLE " + group) }
+                if let options = binnedOptions {
+                    guard let gradient = GraphColorGradient(rawValue: options.gradient) else { return nil }
+                    if options.independent && ids(.group).count > 1 { lines.append("INDEPENDENT") }
+                    if options.logX { lines += ["SCALE 1", "LOGSK 10"] }
+                    if options.logY { lines += ["SCALE 2", "LOGSK 10"] }
+                    if gradient != .diverging { lines += ["GRADIENT", "SEQUENTIAL \(gradient.rawValue)"] }
+                    else {
+                        let text = options.center.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !text.isEmpty {
+                            guard let center = Double(text.replacingOccurrences(of: ",", with: ".")), center.isFinite else { return nil }
+                            lines += ["GRADIENT", "DIVERGING \(center)"]
+                        }
+                    }
+                    let same = zip([options.sameX, options.sameY, options.sameGradient], [1, 2, 3])
+                        .compactMap { enabled, axis in enabled ? String(axis) : nil }
+                    if !same.isEmpty { lines.append("SAME " + same.joined(separator: " ")) }
+                }
             case .bubble:
                 lines = ["BUBBLEPLOT " + xy, "BSIZE " + list(.size)]
                 if !group.isEmpty { lines.append("BSYMBOL " + group) }

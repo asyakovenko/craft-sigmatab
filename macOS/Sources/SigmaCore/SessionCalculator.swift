@@ -205,10 +205,15 @@ enum SessionCalculator {
     }
 
     static func evaluateFormula(_ expression: String, in sheet: Worksheet, cancellation: () throws -> Void) throws -> Value {
+        try evaluateFormulaWithSources(expression, in: sheet, cancellation: cancellation).value
+    }
+
+    static func evaluateFormulaWithSources(_ expression: String, in sheet: Worksheet,
+                                           cancellation: () throws -> Void) throws -> (value: Value, columns: [String]) {
         var parser = Parser(tokens: try tokenize(expression), sheet: sheet, assignedFormula: true)
         let value = try parser.expression(cancellation)
         guard parser.current == .end else { throw SigmaError.invalid("Лишний ввод после выражения.") }
-        return value
+        return (value, parser.sourceColumns)
     }
 
     private static func tokenize(_ input: String, references: [Int: String] = [:], decimal: Character = ".",
@@ -346,6 +351,7 @@ enum SessionCalculator {
         private let now = Date()
         private var index = 0
         private var nesting = 0
+        private(set) var sourceColumns: [String] = []
 
         init(tokens: [Lexeme], sheet: Worksheet, assignedFormula: Bool = false) {
             self.tokens = tokens
@@ -449,6 +455,7 @@ enum SessionCalculator {
                 return Value(cells: [constant.cell], kind: constant.kind, isScalar: true)
             }
             let column = try SessionCommands.column(token, in: sheet)
+            if !sourceColumns.contains(column.id) { sourceColumns.append(column.id) }
             func read(_ cell: Cell) -> Cell { cell == .text("") ? .missing : cell }
             if let row {
                 let cell = row > 0 && row <= column.values.count ? column.values[row - 1] : .missing

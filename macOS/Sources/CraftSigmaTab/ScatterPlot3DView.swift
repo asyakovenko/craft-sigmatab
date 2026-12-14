@@ -102,7 +102,8 @@ struct ScatterPlot3DView: View {
     }
 
     private func symbolColor(_ group: Int) -> Color {
-        plot.settings.color.flatMap(GraphSessionColor.color) ?? TimeSeriesFigure.color(group)
+        if let colors = plot.settings.groupColors { return GraphSessionColor.color(colors[group]) ?? TimeSeriesFigure.color(group) }
+        return plot.settings.color.flatMap(GraphSessionColor.color) ?? TimeSeriesFigure.color(group)
     }
 
     private func projectionColor(_ group: Int) -> Color {
@@ -116,7 +117,8 @@ struct ScatterPlot3DView: View {
     }
 
     private func markerStyle(_ group: Int) -> Int {
-        plot.settings.symbol ?? ([1, 6, 4, 3, 5, 2][group % 6])
+        if let symbols = plot.settings.groupSymbols { return symbols[group] }
+        return plot.settings.symbol ?? ([1, 6, 4, 3, 5, 2][group % 6])
     }
 
     private func line(from a: CGPoint, to b: CGPoint) -> Path {
@@ -124,25 +126,10 @@ struct ScatterPlot3DView: View {
     }
 
     private func drawMarker(_ context: GraphicsContext, at center: CGPoint, color: Color, style: Int, radius: Double) {
-        let circle = CGRect(x: center.x - radius, y: center.y - radius, width: 2 * radius, height: 2 * radius)
-        let fill = GraphicsContext.Shading.color(color)
-        switch style {
-        case 0: break
-        case 2, 7: context.stroke(Path(ellipseIn: circle), with: fill, lineWidth: 1.3)
-        case 3, 8: context.fill(Path(circle), with: fill)
-        case 4, 5, 6:
-            let count = style == 4 ? 4 : 3
-            let offset = style == 5 ? Double.pi / 2 : -.pi / 2
-            let vertices = (0..<count).map { index -> CGPoint in
-                let angle = offset + 2 * .pi * Double(index) / Double(count)
-                return CGPoint(x: center.x + radius * cos(angle), y: center.y + radius * sin(angle))
-            }
-            var path = Path()
-            path.addLines(vertices)
-            path.closeSubpath()
-            context.fill(path, with: fill)
-        default: context.fill(Path(ellipseIn: circle), with: fill)
-        }
+        var outline = Path(), fill = Path()
+        GraphSessionSymbol.append(style, center: center, radius: radius, outline: &outline, fill: &fill)
+        context.fill(fill, with: .color(color))
+        context.stroke(outline, with: .color(color), lineWidth: 1.3)
     }
 
     private struct PlottedPoint {

@@ -12,6 +12,11 @@ public struct DotPlot {
         public let bins: [Bin]
     }
 
+    private struct Annotations: Codable {
+        let subtitles: [String]
+        let footnotes: [String]
+    }
+
     private struct Axis: Codable {
         let lower: Double
         let upper: Double
@@ -22,6 +27,9 @@ public struct DotPlot {
     public let axisTicks: [Double]?
     public let title: String
     public let axis: String
+    public let showsTitle: Bool
+    public let subtitles: [String]
+    public let footnotes: [String]
     public let category: String
     public let domain: ClosedRange<Double>
     public let dateDisplay: Column.DateDisplay?
@@ -34,6 +42,8 @@ public struct DotPlot {
 
     private static let section = "DOTPLOT · Интервалы"
     private static let observationHeader = "Строки листа"
+    private static let explicitTitleHeader = "Явный заголовок"
+    private static let annotationsHeader = "Подписи графика"
     static let markerLimit = 5000
 
     public var observationsPerDot: Int {
@@ -57,13 +67,26 @@ public struct DotPlot {
 
     public init?(table: MinitabProjectTable) {
         let hasRows = table.headers.last == Self.observationHeader
-        let fields = table.headers.count - (hasRows ? 1 : 0)
+        let dataFields = table.headers.count - (hasRows ? 1 : 0)
+        let hasAnnotations = dataFields > 0 && table.headers[dataFields - 1] == Self.annotationsHeader
+        let titleFields = dataFields - (hasAnnotations ? 1 : 0)
+        let hasExplicitTitle = titleFields > 0 && table.headers[titleFields - 1] == Self.explicitTitleHeader
+        let fields = titleFields - (hasExplicitTitle ? 1 : 0)
         guard Self.isDotTable(table), [10, 11, 14, 15].contains(fields), let first = table.rows.first,
-              first.count == table.headers.count, let low = first[4].number, let high = first[5].number,
+              first.count == table.headers.count, (!hasExplicitTitle || first[fields] == .number(1)),
+              let low = first[4].number, let high = first[5].number,
               low.isFinite, high.isFinite, high > low, (high - low).isFinite,
               let mode = first[7].number, [0, 1, 2].contains(mode),
               let footnote = first[8].number, [0, 1].contains(footnote),
               (1...WorkbookReading.maxCells / first.count).contains(table.rows.count) else { return nil }
+        let annotations: Annotations
+        if hasAnnotations {
+            guard case .text(let json) = first[titleFields], json.utf8.count <= WorkbookReading.maxFile,
+                  let decoded = try? JSONDecoder().decode(Annotations.self, from: Data(json.utf8)),
+                  decoded.subtitles.count <= WorkbookReading.maxCells,
+                  decoded.footnotes.count <= WorkbookReading.maxCells else { return nil }
+            annotations = decoded
+        } else { annotations = .init(subtitles: [], footnotes: []) }
         let hasAxis = fields == 11 || fields == 15
         let commonFields = fields - (hasAxis ? 1 : 0)
         if hasAxis {
@@ -101,7 +124,9 @@ public struct DotPlot {
                   let x = row[2].number, (low...high).contains(x), let c = row[3].number,
                   let count = Int(exactly: c), count > 0, count <= WorkbookReading.maxCells - total,
                   row[4..<commonFields].elementsEqual(first[4..<commonFields]),
-                  !hasAxis || position == 0 || row[commonFields] == .missing else { return nil }
+                  (!hasAxis || position == 0 || row[commonFields] == .missing),
+                  (!hasExplicitTitle || position == 0 || row[fields] == .missing),
+                  (!hasAnnotations || position == 0 || row[titleFields] == .missing) else { return nil }
             total += count
             if index == bins.count {
                 bins.append([])
@@ -109,7 +134,7 @@ public struct DotPlot {
             }
             guard labels[index] == label, bins[index].last.map({ $0.center < x }) ?? true else { return nil }
             var observationRows: [Int]?
-            if hasRows, count <= Self.markerLimit, case .text(let text) = row[fields], text.utf8.count <= count * 12 {
+            if hasRows, count <= Self.markerLimit, case .text(let text) = row[dataFields], text.utf8.count <= count * 12 {
                 let parts = text.split(separator: " ")
                 let values = parts.compactMap { Int($0) }
                 if parts.count == count, values.count == count, values.allSatisfy({ (1...WorkbookReading.maxCells).contains($0) }),
@@ -122,6 +147,9 @@ public struct DotPlot {
         let ordered = zip(labels, bins).map { Group(label: $0, bins: $1) }
         self.title = table.title ?? ""
         self.axis = table.headers[2]
+        self.showsTitle = !(table.title ?? "").isEmpty && (hasExplicitTitle || table.title != table.headers[2])
+        self.subtitles = annotations.subtitles
+        self.footnotes = annotations.footnotes
         self.category = first[9].text
         self.domain = low...high
         self.dateDisplay = date
@@ -139,6 +167,9 @@ public struct DotPlot {
         var stack = 0
         var hideFootnote = false
         var cutpointLabels = false
+        var explicitTitle = false
+        var subtitles: [String] = []
+        var footnotes: [String] = []
     }
 
     static func boundaries(_ input: [Double], binning: Binning, intervalLimit: Int, dateAxis: Column.DateDisplay?, clockUnit: Int = 13) throws -> [Double] {
@@ -371,6 +402,15 @@ public struct DotPlot {
         if let axis = Self.axis(for: edges, cutpoints: options.cutpointLabels), !rows.isEmpty {
             let json = String(decoding: try JSONEncoder().encode(axis), as: UTF8.self)
             headers.append("Шкала оси")
+            for index in rows.indices { rows[index].append(index == 0 ? .text(json) : .missing) }
+        }
+        if options.explicitTitle && !title.isEmpty && title == axis {
+            headers.append(Self.explicitTitleHeader)
+            for index in rows.indices { rows[index].append(index == 0 ? .number(1) : .missing) }
+        }
+        if !options.subtitles.isEmpty || !options.footnotes.isEmpty {
+            let json = String(decoding: try JSONEncoder().encode(Annotations(subtitles: options.subtitles, footnotes: options.footnotes)), as: UTF8.self)
+            headers.append(Self.annotationsHeader)
             for index in rows.indices { rows[index].append(index == 0 ? .text(json) : .missing) }
         }
         if hasRows {

@@ -2,6 +2,33 @@ import Foundation
 
 public enum OneProportion {
     public static let title = "Оценка и проверка одной доли"
+    private static let settingsSection = "Craft SigmaTab · PONE"
+
+    static func exportSettings(_ report: AnalysisRun) -> MinitabProjectTable? {
+        guard report.title == title, !report.parameters.isEmpty else { return nil }
+        return .init(section: settingsSection, title: "Параметры теста", headers: ["Параметр"],
+                     rows: report.parameters.map { [.text($0)] })
+    }
+
+    static func savedDetails(in tables: [MinitabProjectTable]) -> (inputs: [String], parameters: [String], settings: MinitabProjectTable?)? {
+        let estimates = tables.filter { $0.section == title && $0.title == "Оценка доли"
+            && $0.headers == ["Выборка", "Событие", "Число событий", "N", "Доля", "Нижняя граница", "Верхняя граница"] }
+        guard estimates.count == 1, (try? estimates[0].validate()) != nil, !estimates[0].rows.isEmpty else { return nil }
+        let inputs = estimates[0].rows.compactMap { row -> String? in
+            if case .text(let value) = row[0] { return value }; return nil
+        }
+        guard inputs.count == estimates[0].rows.count else { return nil }
+        let matches = tables.filter { $0.section == settingsSection && $0.title == "Параметры теста" && $0.headers == ["Параметр"] }
+        guard matches.count <= 1 else { return nil }
+        let settings = matches.first
+        guard settings.map({ (try? $0.validate()) != nil && !$0.rows.isEmpty && $0.rows.allSatisfy {
+            if case .text = $0[0] { return true }; return false
+        } }) ?? true else { return nil }
+        let parameters = settings?.rows.compactMap { row -> String? in
+            if case .text(let value) = row[0] { return value }; return nil
+        } ?? []
+        return (inputs, parameters, settings)
+    }
 
     public enum Method: String, CaseIterable, Sendable {
         case blaker = "ABLAKER", clopperPearson = "CPEARSON"

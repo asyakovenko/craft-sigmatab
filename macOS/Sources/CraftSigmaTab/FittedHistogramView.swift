@@ -5,19 +5,25 @@ import SwiftUI
 struct FittedHistogramView: View {
     let plot: FittedHistogram
     let compact: Bool
-    @State private var showsBars: Bool
+    @State private var localBars: Bool
+    private let savedBars: Binding<Bool>?
+    private let legendRange: Range<Int>?
+    private static let exportColors: [Color] = [.blue, .orange, .purple, .green, .pink, .brown, .cyan, .indigo]
+    private var bars: Binding<Bool> { savedBars ?? $localBars }
 
-    init(plot: FittedHistogram, compact: Bool = false) {
+    init(plot: FittedHistogram, compact: Bool = false, bars: Binding<Bool>? = nil, legendRange: Range<Int>? = nil) {
         self.compact = compact
         self.plot = plot
-        _showsBars = State(initialValue: plot.showsBars)
+        self.savedBars = bars
+        self.legendRange = legendRange
+        _localBars = State(initialValue: plot.showsBars)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if !compact { Toggle("Показывать столбцы", isOn: $showsBars) }
-            Chart {
-                if showsBars {
+            if !compact && legendRange == nil { Toggle("Показывать столбцы", isOn: bars) }
+            let chart = Chart {
+                if bars.wrappedValue {
                     ForEach(plot.groups.indices, id: \.self) { index in
                         let group = plot.groups[index]
                         ForEach(group.bins) { bin in
@@ -42,16 +48,32 @@ struct FittedHistogramView: View {
             .chartXAxisLabel(plot.axis)
             .chartYAxisLabel("Плотность")
             .chartYAxis { AxisMarks(position: .leading) }
-            .chartLegend(plot.groups.count > 1 ? .visible : .hidden)
             .frame(minHeight: compact ? 130 : 270)
-            if !compact {
+            if let legendRange {
+                chart.chartLegend(.hidden)
+                    .chartForegroundStyleScale(domain: plot.groups.map(\.label), range: plot.groups.indices.map { Self.exportColors[$0 % Self.exportColors.count] })
+                if plot.groups.count > 1 {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if legendRange.count < plot.groups.count {
+                            Text("Легенда: \(legendRange.lowerBound + 1)–\(legendRange.upperBound) из \(plot.groups.count)").foregroundStyle(.secondary)
+                        }
+                        ForEach(legendRange, id: \.self) { index in
+                            Label(plot.groups[index].label, systemImage: "circle.fill")
+                                .foregroundStyle(Self.exportColors[index % Self.exportColors.count])
+                        }
+                    }.font(.caption)
+                }
+            } else {
+                chart.chartLegend(plot.groups.count > 1 ? .visible : .hidden)
+            }
+            if !compact && legendRange == nil {
                 AnalysisResultsTable(header: ["Группа", "N", "Среднее", "Ст. откл."],
                                  rows: plot.groups.map { group in
                 [group.label, String(group.count), group.mean.formatted(.number.precision(.significantDigits(1...7))),
                  group.deviation?.formatted(.number.precision(.significantDigits(1...7))) ?? "—"]
                 })
             }
-            if plot.groups.contains(where: { ($0.deviation ?? 0) <= 0 }) {
+            if legendRange == nil && plot.groups.contains(where: { ($0.deviation ?? 0) <= 0 }) {
                 Text("Для нормальной кривой нужно положительное стандартное отклонение.")
                     .font(.caption).foregroundStyle(.secondary)
             }

@@ -90,6 +90,12 @@ final class RankTestsTests: XCTestCase {
         XCTAssertEqual(try ChiSquare.survival(1_000, df: 400) / 3.727281642311205e-53, 1, accuracy: 1e-11)
     }
 
+    func testChiSquareLargeDegreesAndExtremeUpperTail() throws {
+        XCTAssertEqual(try ChiSquare.survival(100_000, df: 100_000), 0.49940529189520672, accuracy: 1e-9)
+        XCTAssertEqual(try ChiSquare.survival(1_000_000, df: 1_000_000), 0.49981193680339447, accuracy: 1e-9)
+        XCTAssertEqual(try ChiSquare.survival(1_400, df: 2) / 9.8596765437593903e-305, 1, accuracy: 1e-11)
+    }
+
     private func column(_ name: String, _ values: [Double?]) -> Column {
         Column(id: name, name: name, kind: .numeric, values: values.map { $0.map(Cell.number) ?? .missing })
     }

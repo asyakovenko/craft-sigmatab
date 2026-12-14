@@ -605,6 +605,7 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             public enum Output: Codable, Hashable, Sendable {
                 case table(Int)
                 case graph(Int)
+                case figure
             }
 
             public enum Content: Codable, Equatable, Sendable {

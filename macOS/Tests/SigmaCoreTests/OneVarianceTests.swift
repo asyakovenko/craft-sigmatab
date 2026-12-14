@@ -1,8 +1,72 @@
 import Foundation
+import os
 import XCTest
 @testable import SigmaCore
 
 final class OneVarianceTests: XCTestCase {
+    func testOpenMinitabProjectOnSmallStack() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_ONE_VARIANCE_SAMPLES"] else {
+            throw XCTSkip("MINITAB_ONE_VARIANCE_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: folder).appendingPathComponent("BeamLength-ONEV.mpx")
+        let expected = try WorkbookReading.openProject(file)
+        let bytes = try Data(contentsOf: file)
+        let invalid = Data("invalid archive".utf8)
+        let expectedError: String
+        do { _ = try WorkbookReading.readMinitab(invalid, isProject: true); XCTFail("Expected invalid archive"); return }
+        catch { expectedError = error.localizedDescription }
+        let state = OSAllocatedUnfairLock<Result<(SigmaProject, Workbook, String), Error>?>(initialState: nil)
+        let finished = DispatchSemaphore(value: 0)
+        let worker = Thread {
+            let result = Result {
+                let project = try WorkbookReading.openProject(file)
+                let workbook = try WorkbookReading.readMinitab(bytes, isProject: true)
+                do { _ = try WorkbookReading.readMinitab(invalid, isProject: true); return (project, workbook, "") }
+                catch { return (project, workbook, error.localizedDescription) }
+            }
+            state.withLock { $0 = result }
+            finished.signal()
+        }
+        worker.stackSize = 384 * 1024
+        worker.start()
+        XCTAssertEqual(finished.wait(timeout: .now() + 30), .success)
+        let (project, workbook, error) = try XCTUnwrap(state.withLock { $0 }).get()
+        XCTAssertEqual(project.workbook.sheets.map(\.columns), expected.workbook.sheets.map(\.columns))
+        XCTAssertEqual(project.runs.map(\.minitabTables), expected.runs.map(\.minitabTables))
+        XCTAssertEqual(project.runs.map(\.inputs), expected.runs.map(\.inputs))
+        XCTAssertEqual(project.runs.map(\.parameters), expected.runs.map(\.parameters))
+        XCTAssertEqual(workbook.sheets.map(\.columns), expected.workbook.sheets.map(\.columns))
+        XCTAssertEqual(error, expectedError)
+    }
+
+    func testConcurrentMinitabReadsOnSmallStacks() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_ONE_VARIANCE_SAMPLES"] else {
+            throw XCTSkip("MINITAB_ONE_VARIANCE_SAMPLES is not set")
+        }
+        let root = URL(fileURLWithPath: folder)
+        let files = [root.appendingPathComponent("BeamLength-ONEV.mpx"), root.appendingPathComponent("BeamLength.MWX")]
+        let failures = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let group = DispatchGroup()
+        var workers: [Thread] = []
+        for index in 0..<4 {
+            group.enter()
+            let worker = Thread {
+                defer { group.leave() }
+                do {
+                    let result = try WorkbookReading.openProject(files[index % files.count])
+                    if result.workbook.sheets.isEmpty { failures.withLock { $0.append("Empty worksheet \(index)") } }
+                } catch {
+                    failures.withLock { $0.append(error.localizedDescription) }
+                }
+            }
+            worker.stackSize = 384 * 1024
+            workers.append(worker)
+            worker.start()
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 30), .success)
+        XCTAssertEqual(failures.withLock { $0 }, [])
+        XCTAssertEqual(workers.count, 4)
+    }
     func testOfficialBeamLengthAndProjectRoundTrip() async throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_ONE_VARIANCE_SAMPLES"] else {
             throw XCTSkip("MINITAB_ONE_VARIANCE_SAMPLES is not set")

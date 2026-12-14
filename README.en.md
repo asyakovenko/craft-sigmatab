@@ -43,6 +43,16 @@ open 'dist/macOS/Craft SigmaTab.app'
 
 The local build does not produce a Developer ID-signed or notarized installer. Run tests with `swift test --package-path macOS`; some comparison tests need external Minitab sample files that are not included. See the Russian README for details.
 
+Time-series import checks use local `TimeSeriesRowsRange.mpx`, `TimeSeriesGapsExclude.mpx`, and `TimeSeriesGapsChanged.mpx` files in `macOS/Tests/Fixtures`. Tests explicitly skip when their fixture is unavailable; other tests continue to run. These files are not included in the public repository.
+
+Optional export references use the `MINITAB_LINEPLOT_SAMPLES`, `MINITAB_TSPLOT_SAMPLES`, `MINITAB_AREA_SAMPLES`, `MINITAB_FISHBONE_SAMPLES`, `MINITAB_MULTIVARI_SAMPLES`, `MINITAB_SYMMETRY_SAMPLES`, and `MINITAB_PARALLEL_SAMPLES` environment variables. A check skips when its reference directory is not configured.
+
+Use Swift tests for calculation checks. For a GUI check, create a temporary directory for that run and pass it to `macOS/build-app.sh --output-dir "$test_dir"`. The script prints the path to `Craft SigmaTab.app` inside that directory. Save the results and confirm that the test application has exited before removing the temporary build.
+
+## Connect Codex CLI
+
+In Craft SigmaTab, use the Agents menu to share a worksheet and choose which operations to allow. Then run `./CraftSigmaTabMCP --codex` from the unpacked MCP package, or use the helper in the application bundle when it includes this option. The access token stays in the launched Codex session. See the [local MCP guide](docs/craft-sigmatab-macos.md#локальный-mcp).
+
 ## Source, feedback and licence
 
 The [GitVerse repository](https://gitverse.ru/ayakovenko/craft-sigmatab) is the reference source for the current public release. Please use its issues for bug reports and suggestions so discussions remain in one place. Reports should describe the version, macOS version, steps to reproduce and expected behaviour; do not attach private data.

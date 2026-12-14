@@ -3,7 +3,8 @@ import XCTest
 
 final class SeriesCorrelationsTests: XCTestCase {
     func testShippingAutocorrelationAndPartialAutocorrelation() throws {
-        let series = try XCTUnwrap(sample("Shipping.MWX").sheets.first?.columns.first)
+        let workbook = try sample("Shipping.MWX")
+        let series = try XCTUnwrap(workbook.sheets.first?.columns.first)
         let acf = try SeriesCorrelations.fit(.autocorrelation, first: series)
         let pacf = try SeriesCorrelations.fit(.partial, first: series)
         XCTAssertEqual(acf.sampleCount, 107)

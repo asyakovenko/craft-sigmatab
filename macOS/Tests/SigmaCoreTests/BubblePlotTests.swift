@@ -2,6 +2,32 @@ import XCTest
 @testable import SigmaCore
 
 final class BubblePlotTests: XCTestCase {
+    func testDataLabelsKeepFullTextAcrossProjects() throws {
+        let long = String(repeating: "Деталь-", count: 24) + "🔧 конец"
+        let book = try DelimitedWorkbook.read(Data("X,Y,Size,Label\n1,2,3,\(long)\n2,3,4,\n3,4,5,Коротко".utf8), name: "Labels")
+        let result = try SessionCommands.execute("BUBBLEPLOT C2 * C1;\nBSIZE C3;\nDATLAB C4.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let plot = try XCTUnwrap(BubblePlot.panels(in: run.minitabTables ?? []).first?.plot)
+        XCTAssertEqual(plot.points.map(\.label), [long, nil, "Коротко"])
+        let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+        let restored = try XCTUnwrap(BubblePlot.panels(in: native.runs.first?.minitabTables ?? []).first?.plot)
+        XCTAssertEqual(restored.points.map(\.label), [long, nil, "Коротко"])
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(native)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("80"))
+        }
+        let allowed = String(repeating: "A", count: 80)
+        let validBook = try DelimitedWorkbook.read(Data("X,Y,Size,Label\n1,2,3,\(allowed)\n2,3,4,\n3,4,5,Short".utf8), name: "Labels")
+        let valid = try SessionCommands.execute("BUBBLEPLOT C2 * C1;\nBSIZE C3;\nDATLAB C4.", workbook: validBook, sheetID: 0)
+        let validRun = try XCTUnwrap(valid.reports.first)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: validBook, runs: [validRun])).write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        let validPlot = try XCTUnwrap(BubblePlot.panels(in: reopened.runs.first?.minitabTables ?? []).first?.plot)
+        XCTAssertEqual(validPlot.points.map(\.label), [allowed, nil, "Short"])
+    }
+
     func testSessionCommandCreatesBubbleReportWithoutChangingWorksheet() throws {
         let workbook = try DelimitedWorkbook.read(Data("X,Y,Size\n1,2,2\n2,4,0\n3,6,8".utf8), name: "Bubbles")
         let result = try SessionCommands.execute("BUBBLEPLOT C2*C1;\nBSIZE C3.", workbook: workbook, sheetID: 0)

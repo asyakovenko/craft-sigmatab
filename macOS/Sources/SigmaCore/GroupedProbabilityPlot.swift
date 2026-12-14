@@ -37,7 +37,7 @@ public struct GroupedProbabilityPlot {
             [parameterTitle, "Масштаб", hasThreshold ? "Порог" : nil].compactMap { $0 }
         }
 
-        fileprivate func historicalOptions(_ values: [Double?]?) throws -> NonnormalCapability.Options {
+        func historicalOptions(_ values: [Double?]?) throws -> NonnormalCapability.Options {
             var result = NonnormalCapability.Options()
             guard let values else { return result }
             let parameters = capabilityDistribution?.parameters ?? [.location, .scale]

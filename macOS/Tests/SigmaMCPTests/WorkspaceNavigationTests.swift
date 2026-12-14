@@ -1,10 +1,3403 @@
 import AppKit
 import SigmaCore
+import SwiftUI
 import XCTest
 @testable import CraftSigmaTab
 
 @MainActor
 final class WorkspaceNavigationTests: XCTestCase {
+    func testLargeSelectedTablePrintBenchmark() throws {
+        guard ProcessInfo.processInfo.environment["SIGMATAB_PRINT_BENCHMARK"] == "1" else {
+            throw XCTSkip("Set SIGMATAB_PRINT_BENCHMARK=1 to run the large-table measurement")
+        }
+        _ = NSApplication.shared
+        let rows = (0..<2_000).map { String(format: "Row-%05d", $0) }
+        let book = try DelimitedWorkbook.read(Data(("Name\n" + rows.joined(separator: "\n")).utf8), name: "Data")
+        let result = try SessionCommands.execute("PRINT C1.", workbook: book, sheetID: 0)
+        let run = try XCTUnwrap(result.reports.first)
+        let report = SigmaProject.Report(title: "Large table", items: [.init(.output(runID: run.id, selection: .table(0), caption: ""))])
+        let project = SigmaProject(workbook: book, runs: [run])
+        let workspace = Workspace()
+        workspace.project = project
+        let start = Date()
+        let pdf = try ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }.printDocument()
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(pdf.findString("Row-00000", withOptions: []).count, 1)
+        XCTAssertEqual(pdf.findString("Row-01999", withOptions: []).count, 1)
+        print("PRINT_BENCHMARK rows=2000 pages=\(pdf.pageCount) seconds=\(elapsed)")
+    }
+    func testReportPrintsAllRowsAndColumnsOfWideSelectedTable() throws {
+        _ = NSApplication.shared
+        let header = (1...22).map { "V\($0)" }.joined(separator: ",")
+        let rows = (0..<110).map { index in
+            ([String(format: "A%03d", index)] + (1...20).map { String(format: "M%02d", $0) } + [String(format: "Z%03d", index)]).joined(separator: ",")
+        }
+        let book = try DelimitedWorkbook.read(Data((header + "\n" + rows.joined(separator: "\n")).utf8), name: "Wide")
+        let output = try SessionCommands.execute("PRINT C1-C22.", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        var project = SigmaProject(workbook: book, runs: [run])
+        let report = SigmaProject.Report(title: "Wide table", items: [.init(.output(runID: run.id, selection: .table(0), caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace()
+        workspace.project = project
+        let view = ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+        let pdf = try view.printDocument()
+        for index in 0..<110 {
+            for prefix in ["A", "Z"] {
+                let value = String(format: "%@%03d", prefix, index)
+                let matches = pdf.findString(value, withOptions: []).filter { selection in
+                    selection.pages.contains { page in page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(selection.bounds(for: page)) }
+                }
+                XCTAssertEqual(matches.count, 1, value)
+            }
+        }
+        for column in 1...20 {
+            let value = String(format: "M%02d", column)
+            let matches = pdf.findString(value, withOptions: []).filter { selection in
+                selection.pages.contains { page in page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(selection.bounds(for: page)) }
+            }
+            XCTAssertEqual(matches.count, 110, value)
+        }
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_REPORT_ROWS_SAMPLES"] {
+            XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent("wide.pdf")))
+        }
+    }
+    func testReportPrintsEverySelectedTableRowWithAndWithoutFigure() throws {
+        _ = NSApplication.shared
+        let rows = (0..<230).map { String(format: "Скважина-%03d,%d", $0, $0 + 1) }
+        let book = try DelimitedWorkbook.read(Data(("Name,Value\n" + rows.joined(separator: "\n")).utf8), name: "Data")
+        let tableOutput = try SessionCommands.execute("PRINT C1.", workbook: book, sheetID: 0)
+        let graphOutput = try SessionCommands.execute("ECDF C2.", workbook: book, sheetID: 0)
+        XCTAssertNil(tableOutput.issue)
+        XCTAssertNil(graphOutput.issue)
+        let tableRun = try XCTUnwrap(tableOutput.reports.first)
+        let graphRun = try XCTUnwrap(graphOutput.reports.first)
+        for includeFigure in [false, true] {
+            var project = SigmaProject(workbook: book, runs: [tableRun, graphRun])
+            var items: [SigmaProject.Report.Item] = [.init(.output(runID: tableRun.id, selection: .table(0), caption: "Все строки"))]
+            if includeFigure { items.append(.init(.output(runID: graphRun.id, selection: .figure, caption: "График"))) }
+            let report = SigmaProject.Report(title: "Отчёт", items: items)
+            project.reports = [report]
+            let workspace = Workspace()
+            workspace.project = project
+            let view = ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+            let pdf = try view.printDocument()
+            XCTAssertGreaterThan(pdf.pageCount, 1)
+            let text = try XCTUnwrap(pdf.string)
+            let header = try XCTUnwrap(tableRun.minitabTables?.first?.headers.first)
+            XCTAssertTrue(pdf.page(at: 0)?.string?.contains("Скважина-000") == true)
+            for pageIndex in 0..<pdf.pageCount {
+                let page = try XCTUnwrap(pdf.page(at: pageIndex))
+                if page.string?.contains("Скважина-") == true {
+                    XCTAssertTrue(page.string?.contains(header) == true, "Page \(pageIndex + 1)")
+                }
+            }
+            var nextPosition = text.startIndex
+            for index in 0..<230 {
+                let value = String(format: "Скважина-%03d", index)
+                XCTAssertEqual(text.components(separatedBy: value).count - 1, 1, "\(includeFigure): \(value)")
+                let range = try XCTUnwrap(text.range(of: value, range: nextPosition..<text.endIndex))
+                nextPosition = range.upperBound
+                let contained = pdf.findString(value, withOptions: []).contains { selection in
+                    selection.pages.contains { page in page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(selection.bounds(for: page)) }
+                }
+                XCTAssertTrue(contained, "\(includeFigure): \(value)")
+            }
+            XCTAssertFalse(text.contains("Строки 1–100"))
+            if includeFigure { XCTAssertTrue(text.contains("График")) }
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_REPORT_ROWS_SAMPLES"] {
+                XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent(includeFigure ? "table-figure.pdf" : "table.pdf")))
+            }
+        }
+    }
+    func testReportPDFPreservesUserUnicodeInBothPrintPaths() throws {
+        _ = NSApplication.shared
+        let sheet = Worksheet(id: 0, name: "Скважина Aĸ", rowCount: 0, columns: [])
+        let book = Workbook(name: "Data", sheets: [sheet])
+        let output = try SessionCommands.execute("TWOVARIANCES 8 5 12 1;\nNODEFAULT;\nGINTERVAL.", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        for includeFigure in [false, true] {
+            var project = SigmaProject(workbook: output.workbook, runs: [run])
+            var items: [SigmaProject.Report.Item] = [.init(.text("Текст скважины Aĸ"))]
+            if includeFigure { items.append(.init(.output(runID: run.id, selection: .figure, caption: "Подпись скважины Aĸ"))) }
+            let report = SigmaProject.Report(title: "Отчёт скважины Aĸ", items: items)
+            project.reports = [report]
+            let workspace = Workspace()
+            workspace.project = project
+            let view = ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+            let pdf = try view.printDocument()
+            let text = try XCTUnwrap(pdf.string)
+            XCTAssertTrue(text.contains("Отчёт скважины Aĸ"), text)
+            XCTAssertTrue(text.contains("Текст скважины Aĸ"), text)
+            if includeFigure { XCTAssertTrue(text.contains("Подпись скважины Aĸ"), text) }
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_REPORT_UNICODE_SAMPLES"] {
+                XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent(includeFigure ? "figure.pdf" : "text.pdf")))
+            }
+        }
+    }
+
+    func testTableWorksheetAndHistoryPDFPreserveUnicode() throws {
+        _ = NSApplication.shared
+        let column = Column(id: "C1", name: "Скважина Aĸ", kind: .text, values: [.text("Текст скважины Aĸ")])
+        let sheet = Worksheet(id: 0, name: "Скважина Aĸ", rowCount: 1, columns: [column])
+        let book = Workbook(name: "Data", sheets: [sheet])
+        let result = try SessionCommands.execute("PRINT C1.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let docs = [
+            ("table", try WorkspacePrinting.report(AnalysisResultsTable(header: ["Скважина Aĸ"], rows: [["Текст скважины Aĸ"]]))),
+            ("worksheet", try WorkspacePrinting.worksheet(sheet, options: .init())),
+            ("history", try WorkspacePrinting.history(result.history))
+        ]
+        for (name, pdf) in docs {
+            let text = try XCTUnwrap(pdf.string, name)
+            XCTAssertTrue(text.contains("Скважина Aĸ"), "\(name): \(text)")
+            if name != "history" { XCTAssertTrue(text.contains("Текст скважины Aĸ"), "\(name): \(text)") }
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_REPORT_UNICODE_SAMPLES"] {
+                XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).pdf")))
+            }
+        }
+    }
+
+    func testLongTablePDFPreservesUnicodeOnEveryPage() throws {
+        let rows = (0..<120).map { [String(format: "скважина-%03d Aĸ", $0), String($0)] }
+        let pdf = try WorkspacePrinting.report(AnalysisResultsTable(header: ["Скважина Aĸ", "Значение"], rows: rows))
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        let text = try XCTUnwrap(pdf.string)
+        for row in rows { XCTAssertTrue(text.contains(row[0]), row[0]) }
+        XCTAssertFalse(text.contains("сĸважина"))
+    }
+    func testTwoVarianceSummaryPDFPreservesDistinctUnicodeLabels() throws {
+        _ = NSApplication.shared
+        let sheet = Worksheet(id: 0, name: "Data", rowCount: 0, columns: [])
+        let book = Workbook(name: "Data", sheets: [sheet])
+        let output = try SessionCommands.execute("TWOVARIANCES 8 5 12 1;\nNODEFAULT;\nGINTERVAL;\nSNAMES 'Скважина' 'Aĸ'.", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let summary = try XCTUnwrap(output.reports.first?.twoVarianceSummary)
+        let pdf = try WorkspacePrinting.report(TwoVarianceSummaryView(summary: summary))
+        XCTAssertTrue(pdf.string?.contains("Скважина") == true)
+        XCTAssertTrue(pdf.string?.contains("Aĸ") == true)
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_PDF_UNICODE_SAMPLES"] {
+            XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent("labels.pdf")))
+        }
+    }
+    func testReportPrintsTwoVarianceSummary() throws {
+        _ = NSApplication.shared
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_TWO_VARIANCES_SAMPLES"] else {
+            throw XCTSkip("MINITAB_TWO_VARIANCES_SAMPLES is not set")
+        }
+        let book = try WorkbookReading.read(URL(fileURLWithPath: folder).appendingPathComponent("HospitalComparison.MWX"))
+        let output = try SessionCommands.execute("TWOVARIANCES 'Rating' 'Hospital';\nSTACKED;\nNODEFAULT;\nGINTERVAL.",
+                                                 workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        var project = SigmaProject(workbook: output.workbook, runs: [run])
+        let report = SigmaProject.Report(title: "Variance Report", items: [.init(.output(runID: run.id, selection: .figure, caption: "Intervals"))])
+        project.reports = [report]
+        let workspace = Workspace()
+        workspace.project = project
+        let view = ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+        let pdf = try view.printDocument()
+        for text in ["Intervals", "Сводный график сравнения", "Бонетт", "Левен"] {
+            XCTAssertTrue(pdf.string?.contains(text) == true, text)
+        }
+        XCTAssertFalse(pdf.string?.contains("Исходный результат недоступен") == true)
+        if let directory = ProcessInfo.processInfo.environment["SIGMATAB_TWOV_EXPORT_SAMPLE"] {
+            XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: directory).appendingPathComponent("TWOV-report.pdf")))
+        }
+    }
+    func testReportPrintsEveryBinnedScatterPanel() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y,Color,Group\n1,2,3,A\n10,4,6,A\n100,6,9,B\n10,8,12,B\n".utf8), name: "Bins")
+        let result = try SessionCommands.execute("NPLOT C2*C1;\nBINNED;\nMEAN C3;\nMULTIPLE C4.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        var project = SigmaProject(workbook: result.workbook, runs: [run])
+        let report = SigmaProject.Report(title: "Bins Report", items: [.init(.output(runID: run.id, selection: .figure, caption: "Bins Caption"))])
+        project.reports = [report]
+        let workspace = Workspace()
+        workspace.project = project
+        let view = ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+        let pdf = try view.printDocument()
+        XCTAssertTrue(pdf.string?.contains("Bins Caption") == true)
+        for panel in BinnedScatterPlot.plots(in: try XCTUnwrap(run.minitabTables)) {
+            let title = try XCTUnwrap(run.minitabTables?[panel.index].title)
+            XCTAssertTrue(pdf.string?.contains(title) == true, title)
+        }
+        XCTAssertFalse(pdf.string?.contains("Исходный результат недоступен") == true)
+        if let directory = ProcessInfo.processInfo.environment["SIGMATAB_REPORT_FIGURE_SAMPLE"] {
+            XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: directory).appendingPathComponent("binned-report.pdf")))
+        }
+    }
+
+    func testReportWithoutSelectedFigureKeepsExistingPrintLayout() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X\n1\n".utf8), name: "Legacy")
+        var project = SigmaProject(workbook: book)
+        let report = SigmaProject.Report(title: "Existing Report", items: [.init(.text("Existing text"))])
+        project.reports = [report]
+        let workspace = Workspace()
+        workspace.project = project
+        let view = ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+        let existing = try WorkspacePrinting.report(view.reportContent)
+        let current = try view.printDocument()
+        XCTAssertEqual(current.pageCount, existing.pageCount)
+        XCTAssertEqual(current.string, existing.string)
+    }
+
+    func testReportRefusesToSplitOversizeProtectedGraphic() {
+        XCTAssertThrowsError(try WorkspacePrinting.reportParts([.view(AnyView(Color.red.frame(height: 700)), keepTogether: true)])) {
+            XCTAssertTrue($0.localizedDescription.contains("не помещается на странице"))
+        }
+    }
+
+    func testReportPrintsAllECDFLegendGroups() throws {
+        _ = NSApplication.shared
+        let rows = (0..<11).flatMap { group in ["1,G\(group)", "2,G\(group)"] }
+        let book = try DelimitedWorkbook.read(Data((["X,Group"] + rows).joined(separator: "\n").utf8), name: "Groups")
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C2.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        var project = SigmaProject(workbook: result.workbook, runs: [run])
+        let report = SigmaProject.Report(title: "Groups", items: [.init(.output(runID: run.id, selection: .figure, caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace()
+        workspace.project = project
+        let view = ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+        let pdf = try view.printDocument()
+        XCTAssertGreaterThanOrEqual(pdf.pageCount, 2)
+        for group in 0..<11 { XCTAssertTrue(pdf.string?.contains("Group = G\(group)") == true, "G\(group)") }
+    }
+
+    func testReportPrintsSelectedECDFAndMarginalFigures() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y,Group\n1,4,A\n2,5,A\n3,6,B\n4,7,B\n".utf8), name: "Figures")
+        for (index, command) in ["ECDF C1.", "ECDF C1 C2;\nPANEL.", "MARGPLOT C2 * C1.",
+                                  "ECDF C1 C2;\nPANEL;\nPANEL C3;\nRC 2 2."].enumerated() {
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue, command)
+            let run = try XCTUnwrap(result.reports.first)
+            var project = SigmaProject(workbook: result.workbook, runs: [run])
+            var items: [SigmaProject.Report.Item] = []
+            if index == 3 { items.append(.init(.text((0..<80).map { "Leading line \($0)" }.joined(separator: "\n")))) }
+            items.append(.init(.output(runID: run.id, selection: .figure, caption: "Figure Caption")))
+            let report = SigmaProject.Report(title: "Figure Report", items: items)
+            project.reports = [report]
+            let workspace = Workspace()
+            workspace.project = project
+            let view = ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in
+                Text("Entire analysis placeholder")
+            }
+            let pdf = try view.printDocument()
+            XCTAssertTrue(pdf.string?.contains("Figure Caption") == true, command)
+            let titleFragment = run.title.hasPrefix("Эмпирическая") ? "распределения" : run.title
+            XCTAssertTrue(pdf.string?.contains(titleFragment) == true, command)
+            XCTAssertFalse(pdf.string?.contains("Entire analysis placeholder") == true, command)
+            XCTAssertFalse(pdf.string?.contains("Исходный результат недоступен") == true, command)
+            XCTAssertGreaterThan(try XCTUnwrap(pdf.dataRepresentation()).count, 1_000, command)
+            if index == 3 {
+                for label in ["X · Group = A", "Y · Group = A", "X · Group = B", "Y · Group = B"] {
+                    let pages = (0..<pdf.pageCount).compactMap { pdf.page(at: $0) }
+                        .filter { $0.string?.contains(label) == true }
+                    XCTAssertEqual(pages.count, 1, label)
+                    XCTAssertTrue(pages.first?.string?.contains("Значение") == true, label)
+                }
+                XCTAssertTrue(pdf.string?.contains("Leading line 79") == true)
+            }
+            if let directory = ProcessInfo.processInfo.environment["SIGMATAB_REPORT_FIGURE_SAMPLE"] {
+                XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: directory).appendingPathComponent("figure-\(index).pdf")))
+            }
+        }
+    }
+
+    func testAreaCursorStaysInItsProjectAndPanel() throws {
+        let book = try DelimitedWorkbook.read(Data("A,B,Panel\n1,4,P1\n2,3,P1\n3,2,P2\n4,1,P2\n".utf8), name: "Area")
+        let output = try SessionCommands.execute("ARGRAPH C1-C2;\nPANEL C3.", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        let workspace = Workspace()
+        workspace.project = SigmaProject(workbook: book, runs: [run])
+        let projectID = workspace.projectID
+        workspace.setTimeSeriesCursor(1, run: run, facet: 0, indices: [0, 1], projectID: projectID)
+        XCTAssertEqual(workspace.timeSeriesCursor(run: run, facet: 0, indices: [0, 1]), 1)
+        XCTAssertNil(workspace.timeSeriesCursor(run: run, facet: 1, indices: [0, 1]))
+        workspace.setTimeSeriesCursor(999, run: run, facet: 0, indices: [0, 1], projectID: projectID)
+        workspace.setTimeSeriesCursor(2, run: run, facet: 0, indices: [0, 1], projectID: UUID())
+        XCTAssertEqual(workspace.timeSeriesCursor(run: run, facet: 0, indices: [0, 1]), 1)
+        workspace.projectID = UUID()
+        XCTAssertNil(workspace.timeSeriesCursor(run: run, facet: 0, indices: [0, 1]))
+    }
+
+    func testParallelHighlightStaysInItsProjectAndPanel() throws {
+        let data = "A,B,Group,Panel\n1,4,X,P1\n2,3,Y,P1\n3,2,X,P2\n4,1,Y,P2\n"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Profiles")
+        let output = try SessionCommands.execute("PARPLOT C1 C2;\nGROUP C3;\nMULTIPLE C4.", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        let workspace = Workspace()
+        workspace.project = SigmaProject(workbook: book, runs: [run])
+        let projectID = workspace.projectID
+        workspace.setParallelHighlight(0, run: run, index: 0, projectID: projectID)
+        workspace.setParallelHighlight(1, run: run, index: 1, projectID: projectID)
+        XCTAssertEqual(workspace.parallelHighlight(run: run, index: 0), 0)
+        XCTAssertEqual(workspace.parallelHighlight(run: run, index: 1), 1)
+        workspace.setParallelHighlight(999, run: run, index: 0, projectID: projectID)
+        workspace.setParallelHighlight(1, run: run, index: 0, projectID: UUID())
+        XCTAssertEqual(workspace.parallelHighlight(run: run, index: 0), 0)
+        workspace.setParallelHighlight(nil, run: run, index: 0, projectID: projectID)
+        XCTAssertNil(workspace.parallelHighlight(run: run, index: 0))
+        XCTAssertEqual(workspace.parallelHighlight(run: run, index: 1), 1)
+        workspace.projectID = UUID()
+        workspace.project = SigmaProject(workbook: book, runs: [run])
+        XCTAssertNil(workspace.parallelHighlight(run: run, index: 1))
+    }
+
+    func testParallelHighlightSurvivesSavingAndOpeningProject() throws {
+        let data = "A,B,Group,Panel\n1,4,X,P1\n2,3,Y,P1\n3,2,X,P2\n4,1,Y,P2\n"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Profiles")
+        let command = "PARPLOT C1 C2;\nGROUP C3;\nMULTIPLE C4."
+        let first = try XCTUnwrap(SessionCommands.execute(command, workbook: book, sheetID: 0).reports.first)
+        let second = try XCTUnwrap(SessionCommands.execute(command, workbook: book, sheetID: 0).reports.first)
+        let workspace = Workspace()
+        workspace.project = SigmaProject(workbook: book, runs: [first, second])
+        XCTAssertFalse(workspace.dirty)
+        workspace.setParallelHighlight(0, run: first, index: 0, projectID: workspace.projectID)
+        workspace.setParallelHighlight(1, run: first, index: 1, projectID: workspace.projectID)
+        workspace.setParallelHighlight(1, run: second, index: 0, projectID: workspace.projectID)
+        XCTAssertTrue(workspace.dirty)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sigmatab")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try XCTUnwrap(workspace.project).encode().write(to: url)
+        let restored = try SigmaProject.decode(Data(contentsOf: url))
+        let reopened = Workspace()
+        reopened.project = restored
+        let firstRun = try XCTUnwrap(restored.runs.first)
+        let secondRun = try XCTUnwrap(restored.runs.last)
+        XCTAssertEqual(reopened.parallelHighlight(run: firstRun, index: 0), 0)
+        XCTAssertEqual(reopened.parallelHighlight(run: firstRun, index: 1), 1)
+        XCTAssertEqual(reopened.parallelHighlight(run: secondRun, index: 0), 1)
+        XCTAssertNil(reopened.parallelHighlight(run: secondRun, index: 1))
+        reopened.setParallelHighlight(0, run: firstRun, index: 0, projectID: reopened.projectID)
+        XCTAssertFalse(reopened.dirty)
+        reopened.setParallelHighlight(nil, run: firstRun, index: 0, projectID: reopened.projectID)
+        XCTAssertTrue(reopened.dirty)
+        let cleared = try SigmaProject.decode(XCTUnwrap(reopened.project).encode())
+        reopened.project = cleared
+        XCTAssertNil(reopened.parallelHighlight(run: firstRun, index: 0))
+        XCTAssertEqual(reopened.parallelHighlight(run: firstRun, index: 1), 1)
+        var damaged = cleared
+        damaged.dialogSettings?["parallel-highlight-\(firstRun.id.uuidString)-1"] = Data("999".utf8)
+        reopened.project = damaged
+        XCTAssertNil(reopened.parallelHighlight(run: firstRun, index: 1))
+    }
+
+    func testFittedHistogramPreferenceSurvivesMPXRoundTrip() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n1\n2\n3\n".utf8), name: "Data")
+        let result = try SessionCommands.execute("HIST C1;\nDENSITY;\nBAR;\nDISTRIBUTION;\nNORMAL.", workbook: book, sheetID: book.sheets[0].id)
+        let run = try XCTUnwrap(result.reports.first)
+        let workspace = Workspace()
+        workspace.project = SigmaProject(workbook: book, runs: [run])
+        workspace.setFittedHistogramBars(false, run: run, index: 0, projectID: workspace.projectID)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let project = try XCTUnwrap(workspace.project)
+        let bytes = try MinitabProjectWriting.encode(project)
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_FITTED_MPX_SAMPLE"] {
+            try bytes.write(to: URL(fileURLWithPath: folder).appendingPathComponent("sample.mpx"))
+        }
+        try bytes.write(to: file)
+        let reopened = try WorkbookReading.openProject(file)
+        let restoredRun = try XCTUnwrap(reopened.runs.first)
+        let plot = try XCTUnwrap(restoredRun.minitabTables?.first.flatMap(FittedHistogram.init(table:)))
+        XCTAssertFalse(plot.showsBars)
+        XCTAssertEqual(workspace.project, project)
+        XCTAssertEqual(plot.groups.first?.count, 3)
+        XCTAssertNoThrow(try MinitabProjectWriting.encode(reopened))
+        let imported = Workspace()
+        imported.project = reopened
+        imported.setFittedHistogramBars(true, run: restoredRun, index: 0, projectID: imported.projectID)
+        let changed = try XCTUnwrap(imported.project)
+        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(changed))
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(changed))
+        imported.setFittedHistogramBars(false, run: restoredRun, index: 0, projectID: imported.projectID)
+        XCTAssertNoThrow(try MinitabProjectWriting.encode(XCTUnwrap(imported.project)))
+    }
+
+    func testFittedHistogramPreferenceIsProjectScopedAndSaved() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n1\n2\n3\n".utf8), name: "Data")
+        let result = try SessionCommands.execute("HIST C1;\nDENSITY;\nBAR;\nDISTRIBUTION;\nNORMAL.", workbook: book, sheetID: book.sheets[0].id)
+        let run = try XCTUnwrap(result.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables?.first.flatMap(FittedHistogram.init(table:)))
+        let workspace = Workspace()
+        workspace.project = SigmaProject(workbook: book, runs: [run])
+        let projectID = workspace.projectID
+        XCTAssertTrue(workspace.fittedHistogramBars(run: run, index: 0, fallback: plot.showsBars))
+        workspace.setFittedHistogramBars(false, run: run, index: 0, projectID: projectID)
+        XCTAssertTrue(workspace.dirty)
+        let restored = try SigmaProject.decode(XCTUnwrap(workspace.project).encode())
+        workspace.project = restored
+        XCTAssertFalse(workspace.fittedHistogramBars(run: run, index: 0, fallback: plot.showsBars))
+        workspace.setFittedHistogramBars(true, run: run, index: 0, projectID: UUID())
+        XCTAssertFalse(workspace.fittedHistogramBars(run: run, index: 0, fallback: plot.showsBars))
+        workspace.setFittedHistogramBars(true, run: run, index: 1, projectID: projectID)
+        XCTAssertFalse(workspace.fittedHistogramBars(run: run, index: 0, fallback: plot.showsBars))
+    }
+
+    func testMarginalConditionFiltersObservationsAndRejectsConflicts() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Group\n1,11,A\n2,12,B\n3,13,A\n4,14,B\n".utf8), name: "Data")
+        for (exclude, expected) in [(false, [2.0, 4.0]), (true, [1.0, 3.0])] {
+            let selection = try AnalysisInspector.marginalRowCommands("", exclude: exclude, hasBrush: false, condition: "C3 = \"B\"")
+            let command = (["MARGPLOT C2 * C1"] + selection).joined(separator: ";\n") + "."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(result.issue)
+            let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+            XCTAssertEqual(plot.points.map(\.x), expected)
+        }
+        let numeric = try AnalysisInspector.marginalRowCommands("", exclude: false, hasBrush: false, condition: "C1 > 2")
+        let numericResult = try SessionCommands.execute((["MARGPLOT C2 * C1"] + numeric).joined(separator: ";\n") + ".", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(numericResult.issue)
+        let numericPlot = try XCTUnwrap(numericResult.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertEqual(numericPlot.points.map(\.x), [3, 4])
+        let injected = try AnalysisInspector.marginalRowCommands("", exclude: false, hasBrush: false, condition: "C1 > 2; DELETE C1")
+        let injectionResult = try SessionCommands.execute((["MARGPLOT C2 * C1"] + injected).joined(separator: ";\n") + ".", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNotNil(injectionResult.issue)
+        XCTAssertEqual(injectionResult.workbook, book)
+        XCTAssertThrowsError(try AnalysisInspector.marginalRowCommands("1", exclude: false, hasBrush: false, condition: "C1 > 2"))
+        XCTAssertThrowsError(try AnalysisInspector.marginalRowCommands("", exclude: false, hasBrush: true, condition: "C1 > 2"))
+        XCTAssertThrowsError(try AnalysisInspector.marginalRowCommands("", exclude: false, hasBrush: false, condition: "C1 > 2\nDELETE C1"))
+    }
+
+    func testMarginalRowNumbersIncludeExcludeAndRejectConflicts() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,11\n2,12\n3,13\n4,14\n5,15\n".utf8), name: "Data")
+        for (exclude, expected) in [(false, [1.0, 3.0, 4.0]), (true, [2.0, 5.0])] {
+            let selection = try AnalysisInspector.marginalRowCommands("1, 3:4", exclude: exclude, hasBrush: false)
+            let command = (["MARGPLOT C2 * C1"] + selection).joined(separator: ";\n") + "."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(result.issue)
+            let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+            XCTAssertEqual(plot.points.map(\.x), expected)
+        }
+        XCTAssertTrue(try AnalysisInspector.marginalRowCommands(" ", exclude: true, hasBrush: false).isEmpty)
+        XCTAssertThrowsError(try AnalysisInspector.marginalRowCommands("1; DELETE C1", exclude: false, hasBrush: false))
+        XCTAssertThrowsError(try AnalysisInspector.marginalRowCommands("1", exclude: false, hasBrush: true))
+    }
+
+    func testDistributionPlotRowOptionsPreserveSelections() throws {
+        let data = "Value,Group\n1,A\n2,B\n3,A\n4,B\n5,A\n6,B\n7,A\n8,B\n"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Subset")
+        for graph in ["ECDF C1", "PPLOT C1"] {
+            for (exclude, expected) in [(false, [1, 3, 5, 7]), (true, [2, 4, 6, 8])] {
+                let clauses = try AnalysisInspector.marginalRowCommands("1:7/2", exclude: exclude, hasBrush: false)
+                let result = try SessionCommands.execute(([graph] + clauses).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+                XCTAssertNil(result.issue, graph)
+                let report = try XCTUnwrap(result.reports.first)
+                let tables = try XCTUnwrap(report.minitabTables)
+                if graph.hasPrefix("ECDF") {
+                    XCTAssertEqual(EmpiricalCDF(tables: tables)?.series.first?.points.flatMap(\.sourceRows).sorted(), expected)
+                } else {
+                    XCTAssertEqual(GroupedProbabilityPlot(tables: tables)?.groups.first?.sourceRows.values.sorted(), expected)
+                }
+                let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: [report]).encode())
+                XCTAssertEqual(project.runs.first?.minitabTables, report.minitabTables)
+                let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+                defer { try? FileManager.default.removeItem(at: url) }
+                try MinitabProjectWriting.encode(project).write(to: url)
+                XCTAssertEqual(try WorkbookReading.openProject(url).runs.first?.minitabTables, report.minitabTables)
+            }
+            let condition = try AnalysisInspector.marginalRowCommands("", exclude: false, hasBrush: false, condition: "C2 = \"A\"")
+            let filtered = try SessionCommands.execute(([graph] + condition).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(filtered.issue, graph)
+            let tables = try XCTUnwrap(filtered.reports.first?.minitabTables)
+            if graph.hasPrefix("ECDF") {
+                XCTAssertEqual(EmpiricalCDF(tables: tables)?.series.first?.points.flatMap(\.sourceRows).sorted(), [1, 3, 5, 7])
+            } else {
+                XCTAssertEqual(GroupedProbabilityPlot(tables: tables)?.groups.first?.sourceRows.values.sorted(), [1, 3, 5, 7])
+            }
+        }
+        XCTAssertThrowsError(try AnalysisInspector.marginalRowCommands("1/2", exclude: false, hasBrush: false))
+        XCTAssertThrowsError(try AnalysisInspector.marginalRowCommands("1:7/2", exclude: false, hasBrush: true))
+        XCTAssertThrowsError(try AnalysisInspector.marginalRowCommands("1:7/2", exclude: false, hasBrush: false, condition: "C2 = 1"))
+    }
+
+    func testMarginalLabelsReachGraphAndRejectNewlines() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,2\n3,4".utf8), name: "Labels")
+        let labels = try AnalysisInspector.marginalLabelCommands(title: "Заголовок \"А\"", x: "Время", y: "Отклик", subtitles: ["Первый", "Второй"], footnotes: ["Сноска \"А\"", nil])
+        let command = (["MARGPLOT C2 * C1"] + labels).joined(separator: ";\n") + "."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.first)
+        XCTAssertEqual(report.title, "Заголовок \"А\"")
+        let plot = try XCTUnwrap(report.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertEqual(plot.x.name, "Время")
+        XCTAssertEqual(plot.y.name, "Отклик")
+        XCTAssertEqual(plot.subtitles, ["Первый", "Второй"])
+        XCTAssertEqual(plot.footnotes, ["Сноска \"А\""])
+        XCTAssertTrue(try AnalysisInspector.marginalLabelCommands(title: nil, x: "", y: nil).isEmpty)
+        XCTAssertThrowsError(try AnalysisInspector.marginalLabelCommands(title: "строка\nкоманда", x: nil, y: nil))
+        XCTAssertThrowsError(try AnalysisInspector.marginalLabelCommands(title: nil, x: nil, y: nil, footnotes: ["строка\nкоманда"]))
+    }
+
+    func testMarginalScaleFieldsBuildCommandsAndRejectInvalidInput() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,4\n2,5\n3,6\n".utf8), name: "Scale")
+        let scale = try AnalysisInspector.marginalScaleCommands(["1.5", "4", nil, "5.5"])
+        let output = try SessionCommands.execute((["MARGPLOT C2 * C1"] + scale).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertEqual(plot.x.domain, 1.5...4)
+        XCTAssertEqual(plot.y.domain.upperBound, 5.5)
+        XCTAssertThrowsError(try AnalysisInspector.marginalScaleCommands(["2", "1", nil, nil]))
+        XCTAssertThrowsError(try AnalysisInspector.marginalScaleCommands(["1; DELETE C1", nil, nil, nil]))
+        XCTAssertThrowsError(try AnalysisInspector.marginalScaleCommands(["NaN", nil, nil, nil]))
+    }
+
+    func testMarginalTickFieldsBuildCommandsAndRejectInvalidInput() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,4\n2,5\n3,6\n".utf8), name: "Ticks")
+        let ticks = try AnalysisInspector.marginalTickCommands(["0:4/2", "4 5 6"])
+        let output = try SessionCommands.execute((["MARGPLOT C2 * C1"] + ticks).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertEqual(plot.x.ticks, [0, 2, 4])
+        XCTAssertEqual(plot.y.ticks, [4, 5, 6])
+        XCTAssertThrowsError(try AnalysisInspector.marginalTickCommands(["1; DELETE C1", nil]))
+        XCTAssertThrowsError(try AnalysisInspector.marginalTickCommands(["0:5000", nil]))
+    }
+
+    func testMarginalHighAxisDisplayControlsCreateCommands() throws {
+        let commands = try AnalysisInspector.marginalHighDisplayCommands([[true, true, true, true], [false, true, false, true]])
+        let book = try DelimitedWorkbook.read(Data("X,Y\n0,100\n10,200\n20,300".utf8), name: "Axes")
+        let output = try SessionCommands.execute((["MARGPLOT C2 * C1"] + commands).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertTrue(plot.x.highDisplay.majorLabels)
+        XCTAssertTrue(plot.x.highDisplay.minorTicks)
+        XCTAssertFalse(plot.y.highDisplay.line)
+        XCTAssertTrue(plot.y.highDisplay.majorTicks)
+        XCTAssertThrowsError(try AnalysisInspector.marginalHighDisplayCommands([[true], []]))
+    }
+
+    func testMarginalLowAxisDisplayControlsCreateCommands() throws {
+        let settings = [[true, true, false, true], [false, true, true, false]]
+        let commands = try AnalysisInspector.marginalLowDisplayCommands(settings)
+        let book = try DelimitedWorkbook.read(Data("X,Y\n0,100\n10,200\n20,300".utf8), name: "Axes")
+        let output = try SessionCommands.execute((["MARGPLOT C2 * C1"] + commands).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertFalse(plot.x.lowDisplay.majorLabels)
+        XCTAssertTrue(plot.x.lowDisplay.minorTicks)
+        XCTAssertFalse(plot.y.lowDisplay.line)
+        XCTAssertTrue(plot.y.lowDisplay.majorLabels)
+        XCTAssertThrowsError(try AnalysisInspector.marginalLowDisplayCommands([[true], []]))
+    }
+
+    func testMarginalMinorTickControlsCreateCommands() throws {
+        let commands = try AnalysisInspector.marginalMinorTickCommands(["3", "0"], grid: [true, false])
+        let book = try DelimitedWorkbook.read(Data("X,Y\n0,10\n10,20\n20,30".utf8), name: "Grid")
+        let output = try SessionCommands.execute((["MARGPLOT C2 * C1"] + commands).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertEqual(plot.x.minorTickCount, 3)
+        XCTAssertEqual(plot.y.minorTickCount, 0)
+        XCTAssertTrue(plot.x.minorGrid)
+        XCTAssertFalse(plot.y.minorGrid)
+        XCTAssertThrowsError(try AnalysisInspector.marginalMinorTickCommands(["-1", nil], grid: [true, false]))
+        XCTAssertThrowsError(try AnalysisInspector.marginalMinorTickCommands(["1; DELETE C1", nil], grid: [true, false]))
+    }
+
+    func testMarginalMajorGridControlsAreIndependentAndSurviveProjects() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n0,10\n10,20\n20,30".utf8), name: "Grid")
+        for x in [false, true] {
+            for y in [false, true] {
+                let commands = try AnalysisInspector.marginalMajorGridCommands([x, y]) + ["MGRID 1", "MGRID 2"]
+                let output = try SessionCommands.execute((["MARGPLOT C2 * C1"] + commands).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+                XCTAssertNil(output.issue)
+                let run = try XCTUnwrap(output.reports.first)
+                let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+                let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+                defer { try? FileManager.default.removeItem(at: file) }
+                try MinitabProjectWriting.encode(native).write(to: file)
+                for project in [native, try WorkbookReading.openProject(file)] {
+                    let plot = try XCTUnwrap(project.runs.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+                    XCTAssertEqual(plot.x.grid, x)
+                    XCTAssertEqual(plot.y.grid, y)
+                    XCTAssertTrue(plot.x.minorGrid)
+                    XCTAssertTrue(plot.y.minorGrid)
+                }
+            }
+        }
+        XCTAssertTrue(try AnalysisInspector.marginalMajorGridCommands([true, true]).isEmpty)
+        XCTAssertThrowsError(try AnalysisInspector.marginalMajorGridCommands([false]))
+    }
+
+    func testScatterFormOptionsWorkWithGroupingAndRowSelection() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y,Group,Ref\n1,4,A,2\n2,5,A,3\n3,6,B,4\n4,7,B,5".utf8), name: "Scatter")
+        var options = AnalysisInspector.PairedPlotInputs()
+        options.title = "Зависимость"
+        options.subtitle1 = "Группы"
+        options.xMinimum = "0"
+        options.xMaximum = "5"
+        options.xReferences = "C4"
+        options.xTicks = "0 2 4"
+        options.yMajorTickCount = "3"
+        options.xGrid = false
+        options.yMinorGrid = true
+        options.xLowDisplay = [true, true, false, true]
+        options.yHighDisplay = [true, true, true, false]
+        options.rowNumbers = "1 3:4"
+        let commands = try AnalysisInspector.pairedPlotOptionCommands(options)
+            + AnalysisInspector.marginalRowCommands(options.rowNumbers ?? "", exclude: false, hasBrush: false)
+        let command = (["PLOT C2 * C1", "SYMBOL C3", "REGRESS C3"] + commands).joined(separator: ";\n") + "."
+        let output = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        XCTAssertEqual(run.title, "Зависимость")
+        let plot = try XCTUnwrap(run.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertEqual(plot.points.map(\.x), [1, 3, 4])
+        XCTAssertEqual(plot.subtitles, ["Группы"])
+        XCTAssertEqual(plot.x.references, [2, 3, 4, 5])
+        XCTAssertEqual(plot.x.ticks, [0, 2, 4])
+        XCTAssertFalse(plot.x.grid)
+        XCTAssertTrue(plot.y.minorGrid)
+        XCTAssertTrue(plot.y.highDisplay.majorLabels)
+        XCTAssertEqual(plot.groupLabels, ["A", "B"])
+        XCTAssertFalse(plot.regressionLines.isEmpty)
+        XCTAssertTrue(try ResultDocumentExport.blocks(for: run, source: .current).contains { if case .image = $0 { return true }; return false })
+        let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(native).write(to: file)
+        let reopened = try XCTUnwrap(WorkbookReading.openProject(file).runs.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertEqual(reopened.x.references, plot.x.references)
+        XCTAssertEqual(reopened.y.majorTickCount, 3)
+        XCTAssertFalse(reopened.x.grid)
+        options.xMajorTickCount = "4"
+        XCTAssertThrowsError(try AnalysisInspector.pairedPlotOptionCommands(options))
+    }
+
+    func testMarginalMajorTickControlsCreateCommands() throws {
+        let commands = try AnalysisInspector.marginalMajorTickCommands(["3", "4"], ticks: [nil, ""])
+        let book = try DelimitedWorkbook.read(Data("X,Y\n0,10\n10,20\n20,30".utf8), name: "Ticks")
+        let output = try SessionCommands.execute((["MARGPLOT C2 * C1"] + commands).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertEqual(plot.x.majorTickCount, 3)
+        XCTAssertEqual(plot.y.majorTickCount, 4)
+        XCTAssertThrowsError(try AnalysisInspector.marginalMajorTickCommands(["3", nil], ticks: ["0 10", nil]))
+        XCTAssertThrowsError(try AnalysisInspector.marginalMajorTickCommands(["1; DELETE C1", nil], ticks: [nil, nil]))
+    }
+
+    func testMarginalReferenceFieldsCreateCommandsAndSurviveProjects() throws {
+        let commands = try AnalysisInspector.marginalReferenceCommands(["1 2.5", "4 8"])
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,4\n2,6\n3,8".utf8), name: "Reference")
+        let output = try SessionCommands.execute((["MARGPLOT C2 * C1"] + commands).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(native).write(to: url)
+        for project in [native, try WorkbookReading.openProject(url)] {
+            let restored = try XCTUnwrap(project.runs.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+            XCTAssertEqual(restored.x.references, [1, 2.5])
+            XCTAssertEqual(restored.y.references, [4, 8])
+        }
+        XCTAssertTrue(try AnalysisInspector.marginalReferenceCommands([nil, "  "]).isEmpty)
+        XCTAssertThrowsError(try AnalysisInspector.marginalReferenceCommands(["1; DELETE C1", nil]))
+        XCTAssertThrowsError(try AnalysisInspector.marginalReferenceCommands(["NaN", nil]))
+        XCTAssertThrowsError(try AnalysisInspector.marginalReferenceCommands([String(repeating: "1 ", count: 2049), nil]))
+        let fromColumns = try AnalysisInspector.marginalReferenceCommands(["c3", "4 C3"])
+        let extra = try DelimitedWorkbook.read(Data("X,Y,References\n1,4,1.5\n2,6,2.5\n3,8,3.5".utf8), name: "Reference columns")
+        let byColumn = try SessionCommands.execute((["MARGPLOT C2 * C1"] + fromColumns).joined(separator: ";\n") + ".", workbook: extra, sheetID: 0)
+        XCTAssertNil(byColumn.issue)
+        let plot = try XCTUnwrap(byColumn.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        XCTAssertEqual(plot.x.references, [1.5, 2.5, 3.5])
+        XCTAssertEqual(plot.y.references, [4, 1.5, 2.5, 3.5])
+    }
+
+    func testDotPlotHiddenGroupSurvivesSelectionAndReordering() throws {
+        let columns = ["C1", "C2", "C3", "C4"]
+        let original: Set<String> = ["C2", "C3", "C4"]
+        let hidden: Set<String> = ["C1", "C3"]
+        let selected = AnalysisInspector.dotPlotSelection(current: original, visible: ["C2"], responses: hidden)
+        XCTAssertEqual(selected, ["C2", "C3"])
+        let kept = AnalysisInspector.orderedDotPlotGroups(selected: selected, saved: ["C4", "C3", "C2"], columns: columns)
+        XCTAssertEqual(kept, ["C3", "C2"])
+
+        let all = AnalysisInspector.dotPlotSelection(current: original, visible: ["C2", "C4"], responses: hidden)
+        XCTAssertEqual(all, original)
+        XCTAssertEqual(AnalysisInspector.dotPlotSelection(current: original, visible: [], responses: hidden), ["C3"])
+        let reordered = AnalysisInspector.reorderDotPlotGroups(selected: all, saved: ["C4", "C3", "C2"],
+                                                                columns: columns, first: "C4", second: "C2")
+        XCTAssertEqual(reordered, ["C2", "C3", "C4"])
+        let book = try DelimitedWorkbook.read(Data("Y,A,B,C\n1,a,x,p\n2,b,y,q".utf8), name: "Order")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let result = try SessionCommands.execute("DOTPLOT C1 * " + reordered.joined(separator: " ") + ".",
+                                                 workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        XCTAssertEqual(try XCTUnwrap(DotPlot(table: table)).groups.map(\.label), ["a · x · p", "b · y · q"])
+    }
+
+    func testDotPlotGroupsKeepSelectionOrderAndDiscardInvalidColumns() {
+        let columns = ["C1", "C2", "C3", "C4", "C5"]
+        let selected: Set<String> = ["C2", "C3", "C5"]
+        XCTAssertEqual(AnalysisInspector.orderedDotPlotGroups(selected: selected, saved: ["C5", "C2", "C5", "C9"], columns: columns), ["C5", "C2", "C3"])
+        XCTAssertEqual(AnalysisInspector.orderedDotPlotGroups(selected: selected, saved: nil, columns: columns), ["C2", "C3", "C5"])
+        XCTAssertEqual(AnalysisInspector.orderedDotPlotGroups(selected: ["C2", "C3"], saved: ["C5", "C2"], columns: columns), ["C2", "C3"])
+    }
+
+    func testDotPlotOrderedGroupsReachGraph() throws {
+        let book = try DelimitedWorkbook.read(Data("Y,Outer,Inner\n1,a,x\n2,b,y".utf8), name: "Order")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let groups = AnalysisInspector.orderedDotPlotGroups(selected: ["C2", "C3"], saved: ["C3", "C2"],
+                                                            columns: sheet.columns.map(\.id))
+        let result = try SessionCommands.execute("DOTPLOT C1 * " + groups.joined(separator: " ") + ".",
+                                                 workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        let plot = try XCTUnwrap(DotPlot(table: table))
+        XCTAssertEqual(plot.groups.map(\.label), ["x · a", "y · b"])
+    }
+    func testDotPlotGroupLimitsFollowNumberOfResponses() throws {
+        let one = ["C1"], multiple = ["C1", "C2"]
+        let three = ["C3", "C4", "C5"], four = three + ["C6"], five = four + ["C7"]
+        XCTAssertNoThrow(try AnalysisInspector.validateCategoryGroups(method: .dotPlot, responses: one, groups: four))
+        XCTAssertThrowsError(try AnalysisInspector.validateCategoryGroups(method: .dotPlot, responses: one, groups: five))
+        XCTAssertNoThrow(try AnalysisInspector.validateCategoryGroups(method: .dotPlot, responses: multiple, groups: three))
+        XCTAssertThrowsError(try AnalysisInspector.validateCategoryGroups(method: .dotPlot, responses: multiple, groups: four))
+        XCTAssertNoThrow(try AnalysisInspector.validateCategoryGroups(method: .intervalPlot, responses: multiple, groups: four))
+        XCTAssertThrowsError(try AnalysisInspector.validateCategoryGroups(method: .dotPlot, responses: [], groups: []))
+    }
+
+    func testDotPlotVariableLevelIsAvailableOnlyForSupportedLayout() {
+        func available(_ responses: Int, _ groups: Int, _ overlay: Bool, _ panels: Bool, _ stack: Bool) -> Bool {
+            AnalysisInspector.canOrderDotVariables(responseCount: responses, groupCount: groups,
+                                                   overlay: overlay, hasPanels: panels, stack: stack)
+        }
+        XCTAssertTrue(available(2, 1, true, false, false))
+        XCTAssertFalse(available(1, 1, true, false, false))
+        XCTAssertFalse(available(2, 0, true, false, false))
+        XCTAssertFalse(available(2, 1, false, false, false))
+        XCTAssertFalse(available(2, 1, true, true, false))
+        XCTAssertFalse(available(2, 1, true, false, true))
+    }
+    func testGraphBrushCommandsRejectMissingSelectionInsteadOfUsingAllRows() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,10\n2,20\n3,30".utf8), name: "Brush")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        func command(_ mode: String) -> String {
+            (["PLOT C2*C1"] + AnalysisInspector.graphBrushCommands(mode)).joined(separator: ";\n") + "."
+        }
+        let all = try SessionCommands.execute(command(""), workbook: book, sheetID: sheet.id)
+        XCTAssertNil(all.issue)
+        XCTAssertNil(try AnalysisInspector.graphBrushSubset("", rows: []))
+        for mode in ["INCLUDE", "EXCLUDE"] {
+            XCTAssertThrowsError(try AnalysisInspector.graphBrushSubset(mode, rows: []))
+            let subset = try XCTUnwrap(AnalysisInspector.graphBrushSubset(mode, rows: [2]))
+            XCTAssertEqual(subset.include, mode == "INCLUDE")
+            XCTAssertEqual(subset.rows, [2])
+            let missing = try SessionCommands.execute(command(mode), workbook: book, sheetID: sheet.id)
+            XCTAssertNotNil(missing.issue)
+            XCTAssertTrue(missing.reports.isEmpty)
+            let selection = SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: [2])
+            let selected = try SessionCommands.execute(command(mode), workbook: book, sheetID: sheet.id,
+                brushedSelections: [sheet.id: selection])
+            XCTAssertNil(selected.issue)
+            let plot = try XCTUnwrap(selected.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+            XCTAssertEqual(plot.observationRows, mode == "INCLUDE" ? [2] : [1, 3])
+        }
+    }
+
+    func testBubbleBrushUsesSelectedRowsAndRejectsStaleSelection() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Size\n1,10,2\n2,20,3\n3,30,4\n4,40,5".utf8), name: "Bubble brush")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let rows: IndexSet = [1, 3]
+        XCTAssertTrue(try AnalysisInspector.bubbleBrushCommands(nil, sheet: sheet, rows: rows).isEmpty)
+        for mode in ["INCLUDE", "EXCLUDE"] {
+            let brush = AnalysisInspector.ECDFBrush(mode: mode, revision: sheet.dataRevision, rows: rows)
+            let commands = try AnalysisInspector.bubbleBrushCommands(brush, sheet: sheet, rows: rows)
+            let text = (["BUBBLEPLOT C2 * C1", "BSIZE C3"] + commands).joined(separator: ";\n") + "."
+            let selection = SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: rows)
+            let result = try SessionCommands.execute(text, workbook: book, sheetID: sheet.id,
+                                                     brushedSelections: [sheet.id: selection])
+            XCTAssertNil(result.issue)
+            let report = try XCTUnwrap(result.reports.first)
+            let plot = try XCTUnwrap(BubblePlot.panels(in: report.minitabTables ?? []).first?.plot)
+            let expected = mode == "INCLUDE" ? [1, 3] : [2, 4]
+            XCTAssertEqual(plot.points.map(\.row), expected)
+            let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [report]).encode())
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try MinitabProjectWriting.encode(native).write(to: file)
+            let saved = try XCTUnwrap(WorkbookReading.openProject(file).runs.first)
+            XCTAssertEqual(BubblePlot.panels(in: saved.minitabTables ?? []).first?.plot.points.map(\.row), expected)
+            let missing = try SessionCommands.execute(text, workbook: book, sheetID: sheet.id)
+            XCTAssertNotNil(missing.issue)
+            XCTAssertTrue(missing.reports.isEmpty)
+            XCTAssertThrowsError(try AnalysisInspector.bubbleBrushCommands(brush, sheet: sheet, rows: []))
+            XCTAssertThrowsError(try AnalysisInspector.bubbleBrushCommands(brush, sheet: sheet, rows: [2]))
+            let old = AnalysisInspector.ECDFBrush(mode: mode, revision: UUID(), rows: rows)
+            XCTAssertThrowsError(try AnalysisInspector.bubbleBrushCommands(old, sheet: sheet, rows: rows))
+        }
+    }
+
+    func testBubbleLabelsSurviveProjectAndDocumentExport() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y,Size,Group\n1,10,2,A\n2,20,3,B\n3,30,4,A".utf8), name: "Bubble labels")
+        let labels = try AnalysisInspector.marginalLabelCommands(title: "График \"А\"", x: "Время", y: "Отклик",
+                                                                 subtitles: ["Подзаголовок"], footnotes: ["Сноска"])
+        let text = (["BUBBLEPLOT C2 * C1", "BSIZE C3", "BSYMBOL C4"] + labels).joined(separator: ";\n") + "."
+        let output = try SessionCommands.execute(text, workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        XCTAssertEqual(run.title, "График \"А\"")
+        let original = try XCTUnwrap(BubblePlot.panels(in: run.minitabTables ?? []).first?.plot)
+        XCTAssertEqual(original.subtitle, "Подзаголовок")
+        XCTAssertEqual(original.footnote, "Сноска")
+        XCTAssertEqual(original.scatter.x.name, "Время")
+        XCTAssertEqual(original.scatter.y.name, "Отклик")
+        let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(native).write(to: file)
+        let reopened = try XCTUnwrap(WorkbookReading.openProject(file).runs.first)
+        let plot = try XCTUnwrap(BubblePlot.panels(in: reopened.minitabTables ?? []).first?.plot)
+        XCTAssertEqual(plot.subtitle, original.subtitle)
+        XCTAssertEqual(plot.footnote, original.footnote)
+        XCTAssertEqual(plot.scatter.x.name, original.scatter.x.name)
+        XCTAssertEqual(plot.scatter.y.name, original.scatter.y.name)
+        let blocks = try ResultDocumentExport.blocks(for: reopened, source: .current)
+        for format in [ResultDocumentFormat.html, .rtf] { XCTAssertFalse(try format.encode(blocks).isEmpty) }
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_BUBBLE_LABEL_SAMPLE"] {
+            let image = try XCTUnwrap(blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }.first)
+            try image.write(to: URL(fileURLWithPath: folder).appendingPathComponent("bubble-labels.png"))
+        }
+        XCTAssertThrowsError(try AnalysisInspector.marginalLabelCommands(title: "A\nDELETE C1", x: nil, y: nil))
+    }
+
+    func testAllGraphBrushCommandRoutesRejectMissingSelection() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,10\n2,20\n3,30\n4,40\n5,50\n6,60".utf8), name: "Brush")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        for graph in ["PPLOT C1", "PLOT C2 * C1", "MARGPLOT C2 * C1", "DOTPLOT C1", "INDPLOT C1"] {
+            let all = try SessionCommands.execute(graph + ".", workbook: book, sheetID: sheet.id)
+            XCTAssertNil(all.issue, graph)
+            XCTAssertFalse(all.reports.isEmpty, graph)
+            for mode in ["INCLUDE", "EXCLUDE"] {
+                let command = ([graph] + AnalysisInspector.graphBrushCommands(mode)).joined(separator: ";\n") + "."
+                let missing = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+                XCTAssertNotNil(missing.issue, "\(graph) \(mode)")
+                XCTAssertTrue(missing.issue?.contains("Сначала выделите точки графика") == true, "\(graph) \(mode)")
+                XCTAssertTrue(missing.reports.isEmpty, "\(graph) \(mode)")
+            }
+        }
+    }
+
+    func testThreeDimensionalSymbolInputsReachGroupedPlotAndRejectUnsafeText() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Z,Group,Types,Colors\n1,3,5,A,2,25\n2,4,6,B,3,74\n".utf8), name: "Symbols")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        for (types, colors) in [("2 3", "25 74"), ("c5", "C6")] {
+            let commands = try AnalysisInspector.threeDimensionalSymbolCommands(types: types, colors: colors, sheet: sheet)
+            let result = try SessionCommands.execute((["PLTX C3*C2*C1", "SYMBOL C4"] + commands).joined(separator: ";\n") + ".", workbook: book, sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap { ScatterPlot3D.plots(in: $0).first?.plot })
+            XCTAssertEqual(plot.settings.groupSymbols, [2, 3])
+            XCTAssertEqual(plot.settings.groupColors, [25, 74])
+        }
+        XCTAssertEqual(try AnalysisInspector.threeDimensionalSymbolCommands(types: nil, colors: "  ", sheet: sheet), [])
+        for unsafe in ["2; DELETE C1", "C999", "C4", "2 C5", "1.5"] {
+            XCTAssertThrowsError(try AnalysisInspector.threeDimensionalSymbolCommands(types: unsafe, colors: nil, sheet: sheet), unsafe)
+        }
+    }
+
+    func testThreeDimensionalLegacySettingsStillRestore() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        let key = "analysis-3d/\(sheetID)"
+        let legacy: [String: Any] = ["y": "C1", "responses": ["C1", "C999"], "groups": [],
+            "symbols": true, "projections": false, "direction": 2, "base": "7", "box": 2,
+            "legend": true, "omitMissing": false, "wireframe": false, "surfaceSymbols": false,
+            "surfaceProjections": false, "brightness": "", "meshX": "", "meshY": "",
+            "power": "", "polynomial": false, "boundary": "", "standardize": true]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: legacy)]
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .surfacePlot3D)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            view.layoutSubtreeIfNeeded()
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               Set(decoded["responses"] as? [String] ?? []) == ["C1"] {
+                restored = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(restored?["y"] as? String, "C1")
+        XCTAssertEqual(restored?["base"] as? String, "7")
+        XCTAssertEqual(restored?["direction"] as? Int, 2)
+    }
+
+    func testThreeDimensionalSettingsRestoreAndDiscardMissingColumns() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        let key = "analysis-3d/\(sheetID)"
+        let saved: [String: Any] = [
+            "x": "C2", "y": "C1", "responses": ["C1", "C2", "C999"], "groups": ["C2", "C999"],
+            "symbols": false, "projections": true, "direction": 2, "base": "7", "box": 2,
+            "legend": false, "omitMissing": true, "wireframe": true, "surfaceSymbols": true,
+            "surfaceProjections": true, "brightness": "75", "meshX": "9", "meshY": "11",
+            "power": "2", "polynomial": true, "boundary": "3", "standardize": false,
+            "symbolTypes": "2 3", "symbolColors": "C3", "symbolSize": "2"
+        ]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .surfacePlot3D)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               decoded["x"] == nil, Set(decoded["responses"] as? [String] ?? []) == ["C1"],
+               Set(decoded["groups"] as? [String] ?? []) == ["C2"] {
+                restored = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(restored?["y"] as? String, "C1")
+        XCTAssertEqual(restored?["direction"] as? Int, 2)
+        XCTAssertEqual(restored?["wireframe"] as? Bool, true)
+        XCTAssertEqual(restored?["meshX"] as? String, "9")
+        XCTAssertEqual(restored?["boundary"] as? String, "3")
+        XCTAssertEqual(restored?["standardize"] as? Bool, false)
+        XCTAssertEqual(restored?["symbolTypes"] as? String, "2 3")
+        XCTAssertEqual(restored?["symbolColors"] as? String, "C3")
+        XCTAssertEqual(restored?["symbolSize"] as? String, "2")
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("ThreeDimensional.sigmatab")
+        try XCTUnwrap(workspace.project).encode().write(to: url, options: .atomic)
+        let opened = Workspace()
+        opened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !opened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(opened.loading)
+        XCTAssertNil(opened.error)
+        let reopenedData = try XCTUnwrap(opened.project?.dialogSettings?[key])
+        let reopened = try XCTUnwrap(JSONSerialization.jsonObject(with: reopenedData) as? [String: Any])
+        XCTAssertEqual(reopened["wireframe"] as? Bool, true)
+        XCTAssertEqual(reopened["base"] as? String, "7")
+        XCTAssertEqual(reopened["symbolTypes"] as? String, "2 3")
+        XCTAssertEqual(reopened["symbolColors"] as? String, "C3")
+        XCTAssertEqual(reopened["symbolSize"] as? String, "2")
+        XCTAssertEqual(Set(reopened["groups"] as? [String] ?? []), ["C2"])
+
+        workspace.editSheet(sheetID, action: "Удалить столбец") { try $0.deleteColumn(id: "C1") }
+        var afterDeletion: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               decoded["y"] == nil, (decoded["responses"] as? [String])?.isEmpty == true {
+                afterDeletion = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(afterDeletion?["meshX"] as? String, "9")
+    }
+
+    func testContourRestoresAndValidatesWorksheetColumns() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        let key = "analysis-contour/\(sheetID)"
+        let saved: [String: Any] = ["x": "C2", "y": "C1", "responses": ["C1", "C2", "C999"],
+                                    "levels": "1 2 3", "levelCount": "", "meshX": "9", "meshY": "11",
+                                    "power": "2", "polynomial": false, "boundary": "", "standardize": true,
+                                    "areas": false, "lines": true, "symbols": true, "legend": false]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .contourPlot)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               Set(decoded["responses"] as? [String] ?? []) == ["C1"], decoded["x"] == nil {
+                restored = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(restored?["y"] as? String, "C1")
+        XCTAssertEqual(restored?["levels"] as? String, "1 2 3")
+        XCTAssertEqual(restored?["meshX"] as? String, "9")
+        XCTAssertEqual(restored?["meshY"] as? String, "11")
+        XCTAssertEqual(restored?["areas"] as? Bool, false)
+        XCTAssertEqual(restored?["lines"] as? Bool, true)
+        XCTAssertEqual(restored?["symbols"] as? Bool, true)
+        XCTAssertEqual(restored?["legend"] as? Bool, false)
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Contour.sigmatab")
+        try XCTUnwrap(workspace.project).encode().write(to: url, options: .atomic)
+        let opened = Workspace()
+        opened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !opened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(opened.loading)
+        XCTAssertNil(opened.error)
+        let reopenedData = try XCTUnwrap(opened.project?.dialogSettings?[key])
+        let reopened = try XCTUnwrap(JSONSerialization.jsonObject(with: reopenedData) as? [String: Any])
+        XCTAssertEqual(reopened["levels"] as? String, "1 2 3")
+        XCTAssertEqual(Set(reopened["responses"] as? [String] ?? []), ["C1"])
+
+        workspace.editSheet(sheetID, action: "Удалить столбец") { try $0.deleteColumn(id: "C1") }
+        var afterDeletion: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               decoded["y"] == nil, (decoded["responses"] as? [String])?.isEmpty == true {
+                afterDeletion = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(afterDeletion?["levels"] as? String, "1 2 3")
+    }
+
+    func testChangingDistributionResetsParametersOnlyWhenFamilyChanges() {
+        var settings = DistributionPlotSettings()
+        settings.first = "55"
+        settings.second = "77"
+        settings.selectFamily(.normal)
+        XCTAssertEqual(settings.first, "55")
+        settings.selectFamily(.gamma)
+        XCTAssertEqual(settings.family, .gamma)
+        XCTAssertEqual(settings.first, String(ContinuousDistribution.gamma.defaults.first))
+        XCTAssertEqual(settings.second, String(ContinuousDistribution.gamma.defaults.second))
+    }
+
+    func testDistributionSettingsRestoreWithoutResettingParameters() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        let key = "analysis-distribution-plot/\(sheetID)"
+        let primary: [String: Any] = ["family": "DISCRETE", "first": "7", "second": "8", "third": "9",
+                                      "valuesColumn": "C1", "probabilitiesColumn": "C999", "countTrials": true,
+                                      "byX": false, "lower": "3", "upper": "4"]
+        let comparison: [String: Any] = ["family": "NORMAL", "first": "3", "second": "4", "third": "",
+                                         "valuesColumn": "", "probabilitiesColumn": "", "countTrials": true,
+                                         "byX": true, "lower": "", "upper": ""]
+        let saved: [String: Any] = ["primary": primary, "comparison": comparison, "compares": true, "separates": true]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .distributionPlot)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let first = decoded["primary"] as? [String: Any], first["probabilitiesColumn"] as? String == "" {
+                restored = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let first = try XCTUnwrap(restored?["primary"] as? [String: Any])
+        let second = try XCTUnwrap(restored?["comparison"] as? [String: Any])
+        XCTAssertEqual(first["family"] as? String, "DISCRETE")
+        XCTAssertEqual(first["first"] as? String, "7")
+        XCTAssertEqual(first["valuesColumn"] as? String, "C1")
+        XCTAssertEqual(second["first"] as? String, "3")
+        XCTAssertEqual(second["second"] as? String, "4")
+        XCTAssertEqual(restored?["compares"] as? Bool, true)
+        XCTAssertEqual(restored?["separates"] as? Bool, true)
+        try await Task.sleep(for: .milliseconds(200))
+        let finalData = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+        let finalForm = try XCTUnwrap(JSONSerialization.jsonObject(with: finalData) as? [String: Any])
+        XCTAssertEqual((finalForm["primary"] as? [String: Any])?["first"] as? String, "7")
+        XCTAssertEqual((finalForm["comparison"] as? [String: Any])?["first"] as? String, "3")
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Distributions.sigmatab")
+        try XCTUnwrap(workspace.project).encode().write(to: url, options: .atomic)
+        let opened = Workspace()
+        opened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !opened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(opened.loading)
+        XCTAssertNil(opened.error)
+        opened.analysisRequest = .init(sheetID: sheetID, method: .distributionPlot)
+        let reopenedView = NSHostingView(rootView: WorkspaceView(workspace: opened))
+        window.contentView = reopenedView
+        for _ in 0..<80 {
+            reopenedView.layoutSubtreeIfNeeded()
+            if opened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(opened.analysisRequest)
+        try await Task.sleep(for: .milliseconds(150))
+        func textFields(_ root: NSView) -> [NSTextField] {
+            ((root as? NSTextField).map { [$0] } ?? []) + root.subviews.flatMap(textFields)
+        }
+        func isOutsideTable(_ field: NSTextField) -> Bool {
+            var parent = field.superview
+            while let view = parent {
+                if view is NSTableView { return false }
+                parent = view.superview
+            }
+            return true
+        }
+        let parameters = textFields(reopenedView).filter { $0.isEditable && isOutsideTable($0) }
+        XCTAssertEqual(parameters.map(\.stringValue), ["3", "4"])
+    }
+
+    func testECDFHistoricalNormalParametersReachFittedCurve() throws {
+        XCTAssertEqual(try AnalysisInspector.ecdfHistoricalCommands(mean: nil, deviation: nil), [])
+        XCTAssertThrowsError(try AnalysisInspector.ecdfHistoricalCommands(mean: 10, deviation: nil))
+        XCTAssertEqual(try AnalysisInspector.ecdfHistoricalCommands(mean: nil, deviation: 2), ["HPARAMETERS '*' 2.0"])
+        XCTAssertThrowsError(try AnalysisInspector.ecdfHistoricalCommands(mean: 10, deviation: 0))
+        XCTAssertThrowsError(try AnalysisInspector.ecdfHistoricalCommands(mean: .nan, deviation: 2))
+        let parameters = try AnalysisInspector.ecdfHistoricalCommands(mean: 10, deviation: 2)
+        let workbook = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n".utf8), name: "ECDF")
+        let command = (["ECDF C1", "DISTRIBUTION", "NORMAL"] + parameters + ["PTILES 50 84.1344746068543"]).joined(separator: ";\n") + "."
+        let output = try SessionCommands.execute(command, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        let series = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+        XCTAssertEqual(series.references.count, 2)
+        XCTAssertEqual(series.references[0].point.x, 10, accuracy: 1e-10)
+        XCTAssertEqual(series.references[1].point.x, 12, accuracy: 1e-7)
+        let project = SigmaProject(workbook: workbook, runs: [run])
+        let reopened = try SigmaProject.decode(project.encode())
+        let restored = try XCTUnwrap(reopened.runs.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+        XCTAssertEqual(restored.references[1].point.x, 12, accuracy: 1e-7)
+    }
+
+    func testECDFHistoricalFamiliesUseTheirParameterOrder() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n3\n4\n5\n".utf8), name: "Historical ECDF")
+        let cases: [(CapabilityDistribution, [Double?], Double)] = [
+            (.weibull, [2, 3], 1 - exp(-1)), (.gamma, [1, 3], 1 - exp(-1)),
+            (.exponential, [3], 1 - exp(-1)), (.shiftedLognormal, [0, 1, 2], 0.5)
+        ]
+        for (family, values, expected) in cases {
+            let parameters = try AnalysisInspector.ecdfHistoricalCommands(values: values, parameters: family.parameters)
+            let command = (["ECDF C1", "DISTRIBUTION", family.rawValue] + parameters + ["PTILES 3", "DVALUE"]).joined(separator: ";\n") + "."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(result.issue, family.rawValue)
+            let run = try XCTUnwrap(result.reports.first)
+            let point = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init)?.series.first?.references.first?.point)
+            XCTAssertEqual(point.x, 3)
+            XCTAssertEqual(point.probability, expected, accuracy: 1e-10, family.rawValue)
+            let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(project).write(to: url)
+            let restored = try XCTUnwrap(WorkbookReading.openProject(url).runs.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first?.references.first?.point)
+            XCTAssertEqual(restored.probability, expected, accuracy: 1e-10, family.rawValue)
+        }
+        XCTAssertEqual(try AnalysisInspector.ecdfHistoricalCommands(values: [nil, nil], parameters: [.shape, .scale]), [])
+        XCTAssertEqual(try AnalysisInspector.ecdfHistoricalCommands(values: [2, nil, 0.5], parameters: [.shape, .scale, .threshold]),
+                       ["HPARAMETERS 2.0 '*' 0.5"])
+        XCTAssertThrowsError(try AnalysisInspector.ecdfHistoricalCommands(values: [0, 3], parameters: [.shape, .scale]))
+        XCTAssertThrowsError(try AnalysisInspector.ecdfHistoricalCommands(values: [3], parameters: [.shape, .scale]))
+        XCTAssertThrowsError(try AnalysisInspector.ecdfHistoricalCommands(values: [.infinity], parameters: [.scale]))
+    }
+
+    func testECDFBrushRequiresSameRowsAndWorksheetRevision() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let rows = IndexSet([1, 3])
+        let saved = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: rows)
+        let restored = try JSONDecoder().decode(AnalysisInspector.ECDFBrush.self, from: JSONEncoder().encode(saved))
+        XCTAssertTrue(restored.matches(sheet: sheet, rows: rows))
+        XCTAssertFalse(restored.matches(sheet: sheet, rows: IndexSet([1, 4])))
+        XCTAssertFalse(restored.matches(sheet: sheet, rows: []))
+        var changed = sheet
+        try changed.editCell(row: 0, columnID: "C1", text: "99")
+        XCTAssertFalse(restored.matches(sheet: changed, rows: rows))
+        let invalid = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision,
+                                                   rows: IndexSet(integer: sheet.rowCount + 1))
+        XCTAssertFalse(invalid.matches(sheet: sheet, rows: invalid.rows))
+        let invalidMode = AnalysisInspector.ECDFBrush(mode: "INVALID", revision: sheet.dataRevision, rows: rows)
+        XCTAssertFalse(invalidMode.matches(sheet: sheet, rows: rows))
+
+        var legacyData = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(sheet)) as? [String: Any])
+        legacyData.removeValue(forKey: "dataRevision")
+        var legacy = try JSONDecoder().decode(Worksheet.self, from: JSONSerialization.data(withJSONObject: legacyData))
+        XCTAssertNil(legacy.dataRevision)
+        let legacyBrush = AnalysisInspector.ECDFBrush(mode: "EXCLUDE", revision: nil, rows: rows)
+        XCTAssertTrue(legacyBrush.matches(sheet: legacy, rows: rows))
+        try legacy.editCell(row: 0, columnID: "C1", text: "99")
+        XCTAssertNotNil(legacy.dataRevision)
+        XCTAssertFalse(legacyBrush.matches(sheet: legacy, rows: rows))
+    }
+
+    func testStaleBrushErrorClearsWhenSavedSelectionMatchesAgain() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let savedRows = IndexSet([1, 3])
+        let brush = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: savedRows)
+        let stale = AnalysisInspector.staleBrushMessage
+
+        // Пользователь вручную возвращает прежнее выделение: ошибка снимается.
+        var error: String? = stale
+        error = AnalysisInspector.clearedBrushErrorAfterSelectionChange(error, brush: brush, sheet: sheet, rows: savedRows)
+        XCTAssertNil(error)
+
+        // Несовпавшие строки и изменённый лист: ошибка остаётся.
+        XCTAssertEqual(AnalysisInspector.clearedBrushErrorAfterSelectionChange(stale, brush: brush, sheet: sheet,
+                                                                               rows: IndexSet([1, 4])), stale)
+        var changed = sheet
+        try changed.editCell(row: 0, columnID: "C1", text: "99")
+        XCTAssertEqual(AnalysisInspector.clearedBrushErrorAfterSelectionChange(stale, brush: brush, sheet: changed,
+                                                                               rows: savedRows), stale)
+
+        // Другая ошибка не стирается даже при совпавшем выделении.
+        let other = "Выберите переменные и до трёх столбцов группировки."
+        XCTAssertEqual(AnalysisInspector.clearedBrushErrorAfterSelectionChange(other, brush: brush, sheet: sheet,
+                                                                               rows: savedRows), other)
+
+        // Последовательность: ошибка снята после возврата выделения и не возвращается.
+        XCTAssertNil(AnalysisInspector.clearedBrushErrorAfterSelectionChange(nil, brush: brush, sheet: sheet,
+                                                                              rows: savedRows))
+    }
+
+    func testECDFSavedSelectionAndTiedPointsOnBBFixture() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_BRUSH_FIXTURE"] else {
+            throw XCTSkip("SIGMATAB_ECDF_BRUSH_FIXTURE is not set")
+        }
+        let project = try SigmaProject.decode(Data(contentsOf: URL(fileURLWithPath: path)))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let settings = try XCTUnwrap(project.dialogSettings?["analysis-ecdf/\(sheet.id)"])
+        let form = try XCTUnwrap(JSONSerialization.jsonObject(with: settings) as? [String: Any])
+        let brushData = try JSONSerialization.data(withJSONObject: XCTUnwrap(form["brush"]))
+        let brush = try JSONDecoder().decode(AnalysisInspector.ECDFBrush.self, from: brushData)
+        XCTAssertEqual(brush.mode, "EXCLUDE")
+        XCTAssertEqual(brush.rows, IndexSet([1, 3]))
+        let changed = IndexSet([1, 4, 8, 11, 17])
+        XCTAssertFalse(brush.matches(sheet: sheet, rows: changed))
+        XCTAssertEqual(AnalysisInspector.clearedBrushErrorAfterSelectionChange(AnalysisInspector.staleBrushMessage,
+                                                                               brush: brush, sheet: sheet, rows: changed),
+                       AnalysisInspector.staleBrushMessage)
+        XCTAssertTrue(brush.matches(sheet: sheet, rows: [1, 3]))
+        XCTAssertNil(AnalysisInspector.clearedBrushErrorAfterSelectionChange(AnalysisInspector.staleBrushMessage,
+                                                                             brush: brush, sheet: sheet, rows: [1, 3]))
+
+        func points(_ command: String, selection: IndexSet? = nil) throws -> [EmpiricalCDF.Point] {
+            let selected = selection.map { [sheet.id: SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: $0)] } ?? [:]
+            let result = try SessionCommands.execute(command, workbook: project.workbook, sheetID: sheet.id, brushedSelections: selected)
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first?.points)
+        }
+        let all = try points("ECDF C1.")
+        XCTAssertEqual(try XCTUnwrap(all.first { abs($0.x - 11.9) < 1e-12 }).sourceRows, [4, 17])
+        XCTAssertEqual(try XCTUnwrap(all.first { abs($0.x - 12.1) < 1e-12 }).sourceRows, [1, 8])
+        let selected = try points("ECDF C1;\nINCLUDE;\nBRUSHED.", selection: [1, 3])
+        XCTAssertEqual(try XCTUnwrap(selected.first { abs($0.x - 12.1) < 1e-12 }).sourceRows, [1])
+        XCTAssertEqual(selected.flatMap(\.sourceRows).sorted(), [1, 3])
+    }
+
+    func testECDFSavedBrushRequiresExplicitRestore() async throws {
+        try await checkECDFSavedBrushRequiresExplicitRestore(mode: "INCLUDE")
+    }
+
+    func testRestoringSavedBrushReplacesActiveSelectionOnlyOnSameUnchangedSheet() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let projectID = workspace.projectID
+        let original = try XCTUnwrap(workspace.project)
+        for mode in ["INCLUDE", "EXCLUDE"] {
+            let saved = AnalysisInspector.ECDFBrush(mode: mode, revision: sheet.dataRevision, rows: [1, 3])
+            workspace.brushRows([2, 4], of: sheet, add: false)
+            XCTAssertEqual(workspace.brushedRows(for: sheet), [2, 4])
+            XCTAssertTrue(AnalysisInspector.restoreSavedBrush(saved, projectID: projectID, sheetID: sheet.id, workspace: workspace))
+            XCTAssertEqual(workspace.brushedRows(for: sheet), [1, 3])
+            XCTAssertEqual(workspace.project, original)
+            let selection = SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: workspace.brushedRows(for: sheet))
+            let result = try SessionCommands.execute("ECDF C1;\n\(mode);\nBRUSHED.", workbook: original.workbook,
+                                                     sheetID: sheet.id, brushedSelections: [sheet.id: selection])
+            XCTAssertNil(result.issue)
+            let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+            let usedRows = plot.series.flatMap(\.points).flatMap(\.sourceRows).sorted()
+            XCTAssertEqual(usedRows, mode == "INCLUDE" ? [1, 3] : (1...sheet.rowCount).filter { ![1, 3].contains($0) })
+            workspace.brushRows([], of: sheet, add: false)
+            XCTAssertTrue(AnalysisInspector.restoreSavedBrush(saved, projectID: projectID, sheetID: sheet.id, workspace: workspace))
+            XCTAssertEqual(workspace.brushedRows(for: sheet), [1, 3])
+        }
+        workspace.brushRows([2, 4], of: sheet, add: false)
+        let valid = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: [1, 3])
+        let invalidMode = AnalysisInspector.ECDFBrush(mode: "INVALID", revision: sheet.dataRevision, rows: [1, 3])
+        let empty = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: [])
+        let outside = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: [sheet.rowCount + 1])
+        let stale = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: UUID(), rows: [1, 3])
+        for bad in [invalidMode, empty, outside, stale] {
+            XCTAssertFalse(AnalysisInspector.restoreSavedBrush(bad, projectID: projectID, sheetID: sheet.id, workspace: workspace))
+            XCTAssertEqual(workspace.brushedRows(for: sheet), [2, 4])
+        }
+        XCTAssertFalse(AnalysisInspector.restoreSavedBrush(valid, projectID: UUID(), sheetID: sheet.id, workspace: workspace))
+        XCTAssertFalse(AnalysisInspector.restoreSavedBrush(valid, projectID: projectID, sheetID: sheet.id + 1, workspace: workspace))
+        XCTAssertEqual(workspace.brushedRows(for: sheet), [2, 4])
+        workspace.newWorksheet()
+        XCTAssertNotEqual(workspace.activeSheetID, sheet.id)
+        XCTAssertFalse(AnalysisInspector.restoreSavedBrush(valid, projectID: projectID, sheetID: sheet.id, workspace: workspace))
+        XCTAssertEqual(workspace.brushedRows(for: sheet), [2, 4])
+        workspace.activeSheetID = sheet.id
+        workspace.editSheet(sheet.id, action: "Изменить данные") { try $0.editCell(row: 0, columnID: "C1", text: "99") }
+        let changed = try XCTUnwrap(workspace.activeSheet)
+        workspace.brushRows([2, 4], of: changed, add: false)
+        XCTAssertFalse(AnalysisInspector.restoreSavedBrush(valid, projectID: projectID, sheetID: sheet.id, workspace: workspace))
+        XCTAssertEqual(workspace.brushedRows(for: changed), [2, 4])
+    }
+
+    func testECDFSavedExcludedBrushRequiresExplicitRestore() async throws {
+        try await checkECDFSavedBrushRequiresExplicitRestore(mode: "EXCLUDE")
+    }
+
+    private func checkECDFSavedBrushRequiresExplicitRestore(mode: String) async throws {
+        _ = NSApplication.shared
+        let source = Workspace()
+        source.openDemo()
+        let sheet = try XCTUnwrap(source.activeSheet)
+        let rows = IndexSet([1, 3])
+        let brush = AnalysisInspector.ECDFBrush(mode: mode, revision: sheet.dataRevision, rows: rows)
+        let brushObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(brush))
+        let form: [String: Any] = ["inputs": ["C1"], "groups": [], "percent": true, "overlay": false,
+                                   "fit": "NORMAL", "percentiles": "", "referenceValues": "", "brush": brushObject]
+        source.project?.dialogSettings = ["analysis-ecdf/\(sheet.id)": try JSONSerialization.data(withJSONObject: form)]
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("ECDF.sigmatab")
+        try XCTUnwrap(source.project).encode().write(to: url, options: .atomic)
+        let opened = Workspace()
+        opened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !opened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(opened.loading)
+        XCTAssertNil(opened.error)
+        let openedSheet = try XCTUnwrap(opened.activeSheet)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: opened))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(250))
+        XCTAssertTrue(opened.brushedRows(for: openedSheet).isEmpty)
+        opened.analysisRequest = .init(sheetID: openedSheet.id, method: .empiricalCDF)
+        for _ in 0..<80 {
+            if opened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(opened.analysisRequest)
+        XCTAssertTrue(opened.brushedRows(for: openedSheet).isEmpty)
+        func storedBrush(_ workspace: Workspace) throws -> AnalysisInspector.ECDFBrush {
+            let settings = try XCTUnwrap(workspace.project?.dialogSettings?["analysis-ecdf/\(sheet.id)"])
+            let form = try XCTUnwrap(JSONSerialization.jsonObject(with: settings) as? [String: Any])
+            let saved = try XCTUnwrap(form["brush"])
+            return try JSONDecoder().decode(AnalysisInspector.ECDFBrush.self, from: JSONSerialization.data(withJSONObject: saved))
+        }
+        XCTAssertEqual(try storedBrush(opened), brush)
+        opened.brushRows(rows, of: openedSheet, add: false)
+        XCTAssertEqual(opened.brushedRows(for: openedSheet), rows)
+        opened.brushRows(IndexSet(integer: 2), of: openedSheet, add: false)
+        XCTAssertFalse(brush.matches(sheet: openedSheet, rows: opened.brushedRows(for: openedSheet)))
+        if mode == "INCLUDE", let folder = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_RESTORE_SAMPLE"] {
+            try await Task.sleep(for: .milliseconds(200))
+            view.layoutSubtreeIfNeeded()
+            func scrollViews(_ node: NSView) -> [NSScrollView] {
+                ((node as? NSScrollView).map { [$0] } ?? []) + node.subviews.flatMap(scrollViews)
+            }
+            let candidates = scrollViews(view).filter { scroll in
+                guard let document = scroll.documentView else { return false }
+                return scroll.bounds.width < 500 && document.bounds.height > scroll.contentView.bounds.height + 1
+            }
+            if let scroll = candidates.max(by: { $0.convert(.zero, to: view).x < $1.convert(.zero, to: view).x }),
+               let document = scroll.documentView {
+                let bottom = document.isFlipped ? document.bounds.maxY - scroll.contentView.bounds.height : document.bounds.minY
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: bottom))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
+            view.wantsLayer = true
+            view.layer?.backgroundColor = NSColor.white.cgColor
+            view.displayIfNeeded()
+            let bitmap = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent("active-selection.png"))
+        }
+        opened.brushRows([], of: openedSheet, add: false)
+        opened.analysisRequest = .init(sheetID: openedSheet.id, method: .stem)
+        for _ in 0..<80 {
+            if opened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(opened.analysisRequest)
+        opened.analysisRequest = .init(sheetID: openedSheet.id, method: .empiricalCDF)
+        for _ in 0..<80 {
+            if opened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(opened.analysisRequest)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(opened.brushedRows(for: openedSheet).isEmpty)
+        try XCTUnwrap(opened.project).encode().write(to: url, options: .atomic)
+        let reopened = Workspace()
+        reopened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !reopened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(reopened.loading)
+        XCTAssertNil(reopened.error)
+        let reopenedSheet = try XCTUnwrap(reopened.activeSheet)
+        reopened.analysisRequest = .init(sheetID: reopenedSheet.id, method: .empiricalCDF)
+        window.contentView = NSHostingView(rootView: WorkspaceView(workspace: reopened))
+        window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<80 {
+            if reopened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(reopened.analysisRequest)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(reopened.brushedRows(for: reopenedSheet).isEmpty)
+        XCTAssertEqual(try storedBrush(reopened), brush)
+    }
+
+    func testECDFRestoresAndSanitizesSavedSettings() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        let key = "analysis-ecdf/\(sheetID)"
+        let input: [String: Any] = ["inputs": ["C1", "C2", "C999"], "groups": ["C2", "C999"],
+                                    "panels": ["C1", "C999"], "panelVariables": true, "panelVariablesFirst": false, "splitPanels": true, "hideSeparateSubtitle": true, "panelRows": "1", "panelColumns": "2", "panelMargin": "0.1",
+                                    "frequency": "C2", "percent": false, "overlay": true,
+                                    "fit": "unknown", "historicalMean": "10,5", "historicalStDev": "2",
+                                    "historicalParameters": ["WEIBULL Форма": "2", "WEIBULL Масштаб": "3", "LNORMAL Положение": "0"],
+                                    "rowNumbers": "1:7/2", "excludeRows": true,
+                                    "title": "Партия", "subtitle1": "Смена А", "subtitle2": "День", "extraSubtitles": ["Третья", "День"],
+                                    "footnote1": "Источник", "footnote2": "Примечание", "extraFootnotes": ["Третья сноска"], "xLabel": "Время", "yLabel": "Доля",
+                                    "xLabelColumn": "C2", "yLabelColumn": "C999", "xReferences": "1.5 C3", "yReferences": "25 75", "majorGrid": false, "noFrame": true, "sameX": true, "sameY": false,
+                                    "xMinimum": "0", "xMaximum": "5", "yMinimum": "20", "yMaximum": "80",
+                                    "xTicks": "C3", "yMajorTickCount": "5", "xMinorTickCount": "1", "yMinorTickCount": "2", "xMinorGrid": true, "yMinorGrid": false,
+                                    "xLowDisplay": [false, true, false, true], "xHighDisplay": [true, true, true, true],
+                                    "yLowDisplay": [true, false, true, false], "yHighDisplay": [false, true, false, false],
+                                    "percentiles": "25 90", "referenceValues": "42"]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: input)]
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .empiricalCDF)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               Set(decoded["inputs"] as? [String] ?? []) == ["C1"],
+               Set(decoded["groups"] as? [String] ?? []) == ["C2"], decoded["frequency"] == nil {
+                restored = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(restored)
+        XCTAssertEqual(restored?["percent"] as? Bool, false)
+        XCTAssertEqual(restored?["fit"] as? String, "NORMAL")
+        XCTAssertEqual(restored?["historicalMean"] as? String, "10,5")
+        XCTAssertEqual(restored?["historicalStDev"] as? String, "2")
+        let reopenedSettings = try SigmaProject.decode(XCTUnwrap(workspace.project).encode()).dialogSettings?[key]
+        let reopenedForm = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(reopenedSettings)) as? [String: Any])
+        XCTAssertEqual(reopenedForm["historicalMean"] as? String, "10,5")
+        XCTAssertEqual(reopenedForm["historicalStDev"] as? String, "2")
+        XCTAssertEqual(reopenedForm["rowNumbers"] as? String, "1:7/2")
+        XCTAssertEqual(reopenedForm["excludeRows"] as? Bool, true)
+        XCTAssertEqual(reopenedForm["title"] as? String, "Партия")
+        XCTAssertEqual(reopenedForm["subtitle1"] as? String, "Смена А")
+        XCTAssertEqual(reopenedForm["subtitle2"] as? String, "День")
+        XCTAssertEqual(reopenedForm["extraSubtitles"] as? [String], ["Третья", "День"])
+        XCTAssertEqual(reopenedForm["extraFootnotes"] as? [String], ["Третья сноска"])
+        XCTAssertEqual(reopenedForm["footnote1"] as? String, "Источник")
+        XCTAssertEqual(reopenedForm["footnote2"] as? String, "Примечание")
+        XCTAssertEqual(reopenedForm["xLabel"] as? String, "Время")
+        XCTAssertEqual(reopenedForm["yLabel"] as? String, "Доля")
+        XCTAssertEqual(reopenedForm["xLabelColumn"] as? String, "C2")
+        XCTAssertEqual(reopenedForm["yLabelColumn"] as? String, "C999")
+        XCTAssertEqual(reopenedForm["xReferences"] as? String, "1.5 C3")
+        XCTAssertEqual(reopenedForm["yReferences"] as? String, "25 75")
+        XCTAssertEqual(reopenedForm["majorGrid"] as? Bool, false)
+        XCTAssertEqual(reopenedForm["noFrame"] as? Bool, true)
+        XCTAssertEqual(reopenedForm["sameX"] as? Bool, true)
+        XCTAssertEqual(reopenedForm["sameY"] as? Bool, false)
+        XCTAssertEqual(Set(reopenedForm["panels"] as? [String] ?? []), ["C1"])
+        XCTAssertEqual(reopenedForm["panelVariables"] as? Bool, true)
+        XCTAssertEqual(reopenedForm["panelVariablesFirst"] as? Bool, false)
+        XCTAssertEqual(reopenedForm["splitPanels"] as? Bool, true)
+        XCTAssertEqual(reopenedForm["hideSeparateSubtitle"] as? Bool, true)
+        XCTAssertEqual(reopenedForm["panelRows"] as? String, "1")
+        XCTAssertEqual(reopenedForm["panelColumns"] as? String, "2")
+        XCTAssertEqual(reopenedForm["panelMargin"] as? String, "0.1")
+        XCTAssertEqual(reopenedForm["xMinimum"] as? String, "0")
+        XCTAssertEqual(reopenedForm["xMaximum"] as? String, "5")
+        XCTAssertEqual(reopenedForm["yMinimum"] as? String, "20")
+        XCTAssertEqual(reopenedForm["yMaximum"] as? String, "80")
+        XCTAssertEqual(reopenedForm["xTicks"] as? String, "C3")
+        XCTAssertEqual(reopenedForm["yMajorTickCount"] as? String, "5")
+        XCTAssertEqual(reopenedForm["xMinorTickCount"] as? String, "1")
+        XCTAssertEqual(reopenedForm["yMinorTickCount"] as? String, "2")
+        XCTAssertEqual(reopenedForm["xMinorGrid"] as? Bool, true)
+        XCTAssertEqual(reopenedForm["yMinorGrid"] as? Bool, false)
+        XCTAssertEqual(reopenedForm["xLowDisplay"] as? [Bool], [false, true, false, true])
+        XCTAssertEqual(reopenedForm["xHighDisplay"] as? [Bool], [true, true, true, true])
+        XCTAssertEqual(reopenedForm["yLowDisplay"] as? [Bool], [true, false, true, false])
+        XCTAssertEqual(reopenedForm["yHighDisplay"] as? [Bool], [false, true, false, false])
+        XCTAssertEqual(reopenedForm["historicalParameters"] as? [String: String],
+                       ["WEIBULL Форма": "2", "WEIBULL Масштаб": "3", "LNORMAL Положение": "0"])
+        XCTAssertEqual(restored?["percentiles"] as? String, "25 90")
+        XCTAssertEqual(restored?["referenceValues"] as? String, "42")
+        workspace.editSheet(sheetID, action: "Удалить столбец") { try $0.deleteColumn(id: "C1") }
+        var afterDeletion: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (decoded["inputs"] as? [String])?.isEmpty == true {
+                afterDeletion = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(afterDeletion)
+        XCTAssertEqual(afterDeletion?["percentiles"] as? String, "25 90")
+        XCTAssertEqual(Set(afterDeletion?["groups"] as? [String] ?? []), ["C2"])
+        XCTAssertEqual(afterDeletion?["xLabelColumn"] as? String, "C2")
+        XCTAssertEqual(afterDeletion?["yLabelColumn"] as? String, "C999")
+    }
+
+    func testStemSettingsSurviveHidingAnalysisPanel() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .stem)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        func findField(_ root: NSView) -> NSTextField? {
+            if let field = root as? NSTextField, field.accessibilityLabel() == "Шаг между строками" { return field }
+            return root.subviews.lazy.compactMap(findField).first
+        }
+        func waitForField(_ present: Bool) async throws -> NSTextField? {
+            for _ in 0..<80 {
+                view.layoutSubtreeIfNeeded()
+                let field = findField(view)
+                if (field != nil) == present { return field }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            return findField(view)
+        }
+        let initialField = try await waitForField(true)
+        let field = try XCTUnwrap(initialField)
+        field.stringValue = "2,5"
+        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+        for _ in 0..<80 {
+            if workspace.project?.dialogSettings?["analysis-stem/\(sheetID)"] != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(workspace.project?.dialogSettings?["analysis-stem/\(sheetID)"])
+        workspace.analysisVisible = false
+        let hiddenField = try await waitForField(false)
+        XCTAssertNil(hiddenField)
+        window.contentView = nil
+        view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .stem)
+        workspace.analysisVisible = true
+        let restoredField = try await waitForField(true)
+        let restored = try XCTUnwrap(restoredField)
+        XCTAssertEqual(restored.stringValue, "2,5")
+
+        let encoded = try XCTUnwrap(workspace.project).encode()
+        window.contentView = nil
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Stem.sigmatab")
+        try encoded.write(to: url, options: .atomic)
+        let opened = Workspace()
+        opened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !opened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(opened.loading)
+        XCTAssertNil(opened.error)
+        opened.analysisRequest = .init(sheetID: sheetID, method: .stem)
+        view = NSHostingView(rootView: WorkspaceView(workspace: opened))
+        window.contentView = view
+        let openedField = try await waitForField(true)
+        XCTAssertEqual(try XCTUnwrap(openedField).stringValue, "2,5")
+        window.contentView = nil
+        workspace.project = try SigmaProject.decode(encoded)
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .stem)
+        view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        let reopenedField = try await waitForField(true)
+        XCTAssertEqual(try XCTUnwrap(reopenedField).stringValue, "2,5")
+
+        window.contentView = nil
+        var project = try XCTUnwrap(workspace.project)
+        let key = "analysis-stem/\(sheetID)"
+        let savedData = try XCTUnwrap(project.dialogSettings?[key])
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: savedData) as? [String: Any])
+        saved["responses"] = ["C1", "C2", "C999"]
+        saved["by"] = "C2"
+        project.dialogSettings?[key] = try JSONSerialization.data(withJSONObject: saved)
+        workspace.project = project
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .stem)
+        view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        _ = try await waitForField(true)
+        var sanitized: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               Set(decoded["responses"] as? [String] ?? []) == ["C1"], decoded["by"] == nil {
+                sanitized = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(sanitized)
+        XCTAssertEqual(sanitized?["increment"] as? String, "2,5")
+        window.contentView = nil
+        let pretty = try JSONSerialization.data(withJSONObject: XCTUnwrap(sanitized), options: [.prettyPrinted, .sortedKeys])
+        workspace.project?.dialogSettings?[key] = pretty
+        workspace.dirty = false
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .stem)
+        view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        let prettyField = try await waitForField(true)
+        XCTAssertEqual(try XCTUnwrap(prettyField).stringValue, "2,5")
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertFalse(workspace.dirty)
+        XCTAssertEqual(workspace.project?.dialogSettings?[key], pretty)
+        workspace.editSheet(sheetID, action: "Удалить столбец") { try $0.deleteColumn(id: "C1") }
+        var afterDeletion: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (decoded["responses"] as? [String])?.isEmpty == true {
+                afterDeletion = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(afterDeletion)
+        XCTAssertEqual(afterDeletion?["increment"] as? String, "2,5")
+
+        window.contentView = nil
+        let oldProjectID = workspace.projectID
+        workspace.dirty = false
+        workspace.openDemo()
+        XCTAssertNotEqual(workspace.projectID, oldProjectID)
+        XCTAssertEqual(workspace.activeSheetID, sheetID)
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .stem)
+        view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        let otherProjectField = try await waitForField(true)
+        XCTAssertEqual(try XCTUnwrap(otherProjectField).stringValue, "")
+
+        window.contentView = nil
+        workspace.project?.dialogSettings = [key: Data("invalid".utf8)]
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .stem)
+        view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        let invalidSettingsField = try await waitForField(true)
+        XCTAssertEqual(try XCTUnwrap(invalidSettingsField).stringValue, "")
+        XCTAssertEqual(workspace.project?.dialogSettings?[key], Data("invalid".utf8))
+
+        window.contentView = nil
+        workspace.project?.dialogSettings?[key] = try JSONSerialization.data(withJSONObject: [
+            "responses": ["C999"], "trim": false, "increment": ""
+        ])
+        workspace.dirty = false
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .stem)
+        view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        _ = try await waitForField(true)
+        var cleanedDefault: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (decoded["responses"] as? [String])?.isEmpty == true {
+                cleanedDefault = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(cleanedDefault)
+        XCTAssertTrue(workspace.dirty)
+    }
+
+    func testProbabilitySettingsRestoreWithoutChangingGlobalPreference() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let key = "analysis-probability/\(sheet.id)"
+        let preference = UserDefaults.standard.string(forKey: "probabilityPlotPosition")
+        defer {
+            if let preference { UserDefaults.standard.set(preference, forKey: "probabilityPlotPosition") }
+            else { UserDefaults.standard.removeObject(forKey: "probabilityPlotPosition") }
+        }
+        let brush = AnalysisInspector.ECDFBrush(mode: "EXCLUDE", revision: sheet.dataRevision, rows: [1, 3])
+        let saved: [String: Any] = ["inputs": ["C1", "C2", "C999"], "groups": ["C2", "C999"],
+            "frequency": "C2", "frequencies": ["C1": "C2", "C999": "C1"],
+            "distribution": "WEIBULL", "scale": "PROBABILITY", "position": "Херд — Джонсон",
+            "overlay": true, "intervals": false, "adjustsThreshold": false,
+            "rowCondition": "C1 > 2", "excludeRows": true,
+            "historical": ["WEIBULL Shape": "2,5"],
+            "brush": try JSONSerialization.jsonObject(with: JSONEncoder().encode(brush))]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        workspace.analysisRequest = .init(sheetID: sheet.id, method: .probabilityPlot)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView?.layoutSubtreeIfNeeded()
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let value = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               Set(value["inputs"] as? [String] ?? []) == ["C1"],
+               Set(value["groups"] as? [String] ?? []) == ["C2"] {
+                restored = value
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let result = try XCTUnwrap(restored)
+        XCTAssertNil(result["frequency"])
+        XCTAssertTrue((result["frequencies"] as? [String: String])?.isEmpty == true)
+        XCTAssertEqual(result["distribution"] as? String, "WEIBULL")
+        XCTAssertEqual(result["scale"] as? String, "PROBABILITY")
+        XCTAssertEqual(result["position"] as? String, "Херд — Джонсон")
+        XCTAssertEqual(result["rowCondition"] as? String, "C1 > 2")
+        XCTAssertEqual(result["excludeRows"] as? Bool, true)
+        XCTAssertEqual((result["historical"] as? [String: String])?["WEIBULL Shape"], "2,5")
+        XCTAssertNotNil(result["brush"])
+        XCTAssertTrue(workspace.brushedRows(for: sheet).isEmpty)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "probabilityPlotPosition"), preference)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Probability.sigmatab")
+        try XCTUnwrap(workspace.project).encode().write(to: url, options: .atomic)
+        window.contentView = nil
+        let reopened = Workspace()
+        reopened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !reopened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(reopened.loading)
+        XCTAssertNil(reopened.error)
+        reopened.analysisRequest = .init(sheetID: sheet.id, method: .probabilityPlot)
+        let view = NSHostingView(rootView: WorkspaceView(workspace: reopened))
+        window.contentView = view
+        func positionPicker(_ node: NSView) -> NSPopUpButton? {
+            if let button = node as? NSPopUpButton, button.title == "Херд — Джонсон" { return button }
+            return node.subviews.lazy.compactMap(positionPicker).first
+        }
+        for _ in 0..<80 {
+            view.layoutSubtreeIfNeeded()
+            if positionPicker(view) != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let picker = try XCTUnwrap(positionPicker(view))
+        XCTAssertTrue(reopened.brushedRows(for: try XCTUnwrap(reopened.activeSheet)).isEmpty)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "probabilityPlotPosition"), preference)
+        let chosen = ReliabilityDistributionID.Position.kaplanMeier.rawValue
+        XCTAssertNotNil(picker.item(withTitle: chosen))
+        picker.selectItem(withTitle: chosen)
+        let menu = try XCTUnwrap(picker.menu)
+        let index = menu.indexOfItem(withTitle: chosen)
+        guard index >= 0 else { return XCTFail("В меню нет выбранного варианта") }
+        menu.performActionForItem(at: index)
+        for _ in 0..<80 {
+            if let data = reopened.project?.dialogSettings?[key],
+               let form = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               form["position"] as? String == chosen,
+               UserDefaults.standard.string(forKey: "probabilityPlotPosition") == chosen { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let changed = try XCTUnwrap(reopened.project?.dialogSettings?[key])
+        let changedForm = try XCTUnwrap(JSONSerialization.jsonObject(with: changed) as? [String: Any])
+        XCTAssertEqual(changedForm["position"] as? String, chosen)
+        XCTAssertEqual(UserDefaults.standard.string(forKey: "probabilityPlotPosition"), chosen)
+    }
+
+    func testMarginalAndScatterSettingsRemainSeparateAndDiscardInvalidColumns() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let brush = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: [1, 3])
+        let brushValue = try JSONSerialization.jsonObject(with: JSONEncoder().encode(brush))
+        let marginal: [String: Any] = ["x": "C1", "y": "C999", "frequency": "C2", "groups": ["C2", "C999"],
+                                      "regression": false, "style": 2, "margins": 1, "brush": brushValue, "symbolType": "3", "symbolColor": "25", "symbolSize": "2",
+                                      "title": "Заголовок \"А\"", "subtitle1": "Подзаголовок", "footnote2": "Сноска", "xMinimum": "1.5", "yMaximum": "5.5", "xTicks": "1 2 3", "yTicks": "0:10/5", "xReferences": "1 2", "yReferences": "4 8", "xMajorTickCount": "4", "yMajorTickCount": "5", "xMinorTickCount": "3", "yMinorTickCount": "0", "xMinorGrid": true, "yMinorGrid": false, "xGrid": false, "yGrid": true, "xLowDisplay": [true, false, true, true], "yLowDisplay": [false, true, false, false], "xHighDisplay": [false, true, true, false], "yHighDisplay": [true, false, true, true], "xLabel": "Время", "yLabel": "Отклик", "rowNumbers": "1 3:5", "rowCondition": "C1 > 5", "excludeRowNumbers": true, "histogramLabels": true]
+        let scatter: [String: Any] = ["x": "C999", "y": "C1", "groups": ["C2", "C999"],
+                                     "regression": true, "style": 1, "margins": 0, "title": "Scatter title", "xGrid": false, "rowNumbers": "2 4",
+                                     "symbolType": "2 3", "symbolColor": "25 74", "symbolSize": "1 2"]
+        let marginalKey = "analysis-marginal/\(sheet.id)", scatterKey = "analysis-scatter/\(sheet.id)"
+        workspace.project?.dialogSettings = [marginalKey: try JSONSerialization.data(withJSONObject: marginal),
+                                             scatterKey: try JSONSerialization.data(withJSONObject: scatter)]
+        workspace.analysisRequest = .init(sheetID: sheet.id, method: .marginalPlot)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        var first: [String: Any]?, second: [String: Any]?
+        for _ in 0..<80 {
+            if let a = workspace.project?.dialogSettings?[marginalKey],
+               let b = workspace.project?.dialogSettings?[scatterKey],
+               let ma = try JSONSerialization.jsonObject(with: a) as? [String: Any],
+               let sc = try JSONSerialization.jsonObject(with: b) as? [String: Any],
+               ma["y"] == nil, sc["x"] == nil,
+               Set(ma["groups"] as? [String] ?? []) == ["C2"],
+               Set(sc["groups"] as? [String] ?? []) == ["C2"] {
+                first = ma
+                second = sc
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(first?["x"] as? String, "C1")
+        XCTAssertNil(first?["frequency"])
+        XCTAssertEqual(first?["style"] as? Int, 2)
+        XCTAssertEqual(first?["margins"] as? Int, 1)
+        XCTAssertEqual(first?["title"] as? String, "Заголовок \"А\"")
+        XCTAssertEqual(first?["subtitle1"] as? String, "Подзаголовок")
+        XCTAssertEqual(first?["footnote2"] as? String, "Сноска")
+        XCTAssertEqual(first?["xMinimum"] as? String, "1.5")
+        XCTAssertEqual(first?["yMaximum"] as? String, "5.5")
+        XCTAssertEqual(first?["xTicks"] as? String, "1 2 3")
+        XCTAssertEqual(first?["yTicks"] as? String, "0:10/5")
+        XCTAssertEqual(first?["xReferences"] as? String, "1 2")
+        XCTAssertEqual(first?["yReferences"] as? String, "4 8")
+        XCTAssertEqual(first?["xMajorTickCount"] as? String, "4")
+        XCTAssertEqual(first?["yMajorTickCount"] as? String, "5")
+        XCTAssertEqual(first?["xMinorTickCount"] as? String, "3")
+        XCTAssertEqual(first?["yMinorTickCount"] as? String, "0")
+        XCTAssertEqual(first?["xGrid"] as? Bool, false)
+        XCTAssertEqual(first?["yGrid"] as? Bool, true)
+        XCTAssertEqual(first?["xMinorGrid"] as? Bool, true)
+        XCTAssertEqual(first?["yMinorGrid"] as? Bool, false)
+        XCTAssertEqual(first?["xLowDisplay"] as? [Bool], [true, false, true, true])
+        XCTAssertEqual(first?["yLowDisplay"] as? [Bool], [false, true, false, false])
+        XCTAssertEqual(first?["xHighDisplay"] as? [Bool], [false, true, true, false])
+        XCTAssertEqual(first?["yHighDisplay"] as? [Bool], [true, false, true, true])
+        XCTAssertEqual(first?["xLabel"] as? String, "Время")
+        XCTAssertEqual(first?["yLabel"] as? String, "Отклик")
+        XCTAssertEqual(first?["rowNumbers"] as? String, "1 3:5")
+        XCTAssertEqual(first?["rowCondition"] as? String, "C1 > 5")
+        XCTAssertEqual(first?["excludeRowNumbers"] as? Bool, true)
+        XCTAssertEqual(first?["histogramLabels"] as? Bool, true)
+        XCTAssertEqual(first?["symbolType"] as? String, "3")
+        XCTAssertEqual(first?["symbolColor"] as? String, "25")
+        XCTAssertEqual(first?["symbolSize"] as? String, "2")
+        XCTAssertNotNil(first?["brush"])
+        XCTAssertEqual(second?["y"] as? String, "C1")
+        XCTAssertEqual(second?["regression"] as? Bool, true)
+        XCTAssertEqual(second?["title"] as? String, "Scatter title")
+        XCTAssertEqual(second?["xGrid"] as? Bool, false)
+        XCTAssertEqual(second?["rowNumbers"] as? String, "2 4")
+        XCTAssertEqual(second?["symbolType"] as? String, "2 3")
+        XCTAssertEqual(second?["symbolColor"] as? String, "25 74")
+        XCTAssertEqual(second?["symbolSize"] as? String, "1 2")
+        XCTAssertTrue(workspace.brushedRows(for: sheet).isEmpty)
+        workspace.analysisRequest = .init(sheetID: sheet.id, method: .scatterPlot)
+        for _ in 0..<80 {
+            if workspace.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(workspace.analysisRequest)
+        workspace.analysisRequest = .init(sheetID: sheet.id, method: .marginalPlot)
+        for _ in 0..<80 {
+            if workspace.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(workspace.analysisRequest)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("PairedPlots.sigmatab")
+        try XCTUnwrap(workspace.project).encode().write(to: url, options: .atomic)
+        window.contentView = nil
+        let reopened = Workspace()
+        reopened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !reopened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(reopened.loading)
+        XCTAssertNil(reopened.error)
+        reopened.analysisRequest = .init(sheetID: sheet.id, method: .marginalPlot)
+        window.contentView = NSHostingView(rootView: WorkspaceView(workspace: reopened))
+        window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<80 {
+            if reopened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(reopened.analysisRequest)
+        let afterData = try XCTUnwrap(reopened.project?.dialogSettings?[marginalKey])
+        let after = try XCTUnwrap(JSONSerialization.jsonObject(with: afterData) as? [String: Any])
+        XCTAssertEqual(after["x"] as? String, "C1")
+        XCTAssertEqual(after["style"] as? Int, 2)
+        XCTAssertEqual(after["title"] as? String, "Заголовок \"А\"")
+        XCTAssertEqual(after["xReferences"] as? String, "1 2")
+        XCTAssertEqual(after["yReferences"] as? String, "4 8")
+        XCTAssertEqual(after["xMajorTickCount"] as? String, "4")
+        XCTAssertEqual(after["yMajorTickCount"] as? String, "5")
+        XCTAssertEqual(after["xMinorTickCount"] as? String, "3")
+        XCTAssertEqual(after["yMinorTickCount"] as? String, "0")
+        XCTAssertEqual(after["xGrid"] as? Bool, false)
+        XCTAssertEqual(after["yGrid"] as? Bool, true)
+        XCTAssertEqual(after["xMinorGrid"] as? Bool, true)
+        XCTAssertEqual(after["yMinorGrid"] as? Bool, false)
+        XCTAssertEqual(after["xLowDisplay"] as? [Bool], [true, false, true, true])
+        XCTAssertEqual(after["yLowDisplay"] as? [Bool], [false, true, false, false])
+        XCTAssertEqual(after["xHighDisplay"] as? [Bool], [false, true, true, false])
+        XCTAssertEqual(after["yHighDisplay"] as? [Bool], [true, false, true, true])
+        XCTAssertEqual(after["xLabel"] as? String, "Время")
+        XCTAssertEqual(after["yLabel"] as? String, "Отклик")
+        let savedScatter = try XCTUnwrap(reopened.project?.dialogSettings?[scatterKey])
+        let scatterAfter = try XCTUnwrap(JSONSerialization.jsonObject(with: savedScatter) as? [String: Any])
+        XCTAssertEqual(scatterAfter["title"] as? String, "Scatter title")
+        XCTAssertEqual(scatterAfter["xGrid"] as? Bool, false)
+        XCTAssertEqual(scatterAfter["rowNumbers"] as? String, "2 4")
+        XCTAssertEqual(scatterAfter["symbolType"] as? String, "2 3")
+        XCTAssertEqual(scatterAfter["symbolColor"] as? String, "25 74")
+        XCTAssertEqual(scatterAfter["symbolSize"] as? String, "1 2")
+        XCTAssertNotNil(after["brush"])
+        XCTAssertTrue(reopened.brushedRows(for: try XCTUnwrap(reopened.activeSheet)).isEmpty)
+    }
+
+    func testMarginalLegacySettingsAndLabelsRemainIsolatedBySheet() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let firstID = try XCTUnwrap(workspace.activeSheetID)
+        workspace.newWorksheet()
+        let secondID = try XCTUnwrap(workspace.activeSheetID)
+        XCTAssertNotEqual(firstID, secondID)
+        let firstKey = "analysis-marginal/\(firstID)"
+        let secondKey = "analysis-marginal/\(secondID)"
+        let legacy: [String: Any] = ["x": "C1", "y": "C999", "groups": [],
+                                     "regression": false, "style": 2, "margins": 1]
+        let labeled: [String: Any] = ["x": "C999", "groups": [], "regression": false,
+                                      "style": 1, "margins": 0, "title": "Второй лист",
+                                      "xLabel": "Ось X", "yLabel": "Ось Y"]
+        workspace.project?.dialogSettings = [firstKey: try JSONSerialization.data(withJSONObject: legacy),
+                                             secondKey: try JSONSerialization.data(withJSONObject: labeled)]
+        workspace.activeSheetID = firstID
+        workspace.selection = .sheet(firstID)
+        workspace.analysisRequest = .init(sheetID: firstID, method: .marginalPlot)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView?.layoutSubtreeIfNeeded()
+        func settings(_ key: String) throws -> [String: Any] {
+            let data = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        }
+        for _ in 0..<80 {
+            if try settings(firstKey)["y"] == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let restoredLegacy = try settings(firstKey)
+        XCTAssertNil(restoredLegacy["y"])
+        XCTAssertEqual(restoredLegacy["x"] as? String, "C1")
+        XCTAssertEqual(restoredLegacy["style"] as? Int, 2)
+        XCTAssertNil(restoredLegacy["title"])
+        workspace.activeSheetID = secondID
+        workspace.selection = .sheet(secondID)
+        workspace.analysisRequest = .init(sheetID: secondID, method: .marginalPlot)
+        for _ in 0..<80 {
+            if try settings(secondKey)["x"] == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let restoredSecond = try settings(secondKey)
+        XCTAssertNil(restoredSecond["x"])
+        XCTAssertEqual(restoredSecond["title"] as? String, "Второй лист")
+        XCTAssertEqual(restoredSecond["xLabel"] as? String, "Ось X")
+        XCTAssertEqual(restoredSecond["yLabel"] as? String, "Ось Y")
+        workspace.activeSheetID = firstID
+        workspace.selection = .sheet(firstID)
+        workspace.analysisRequest = .init(sheetID: firstID, method: .marginalPlot)
+        for _ in 0..<80 {
+            if workspace.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(workspace.analysisRequest)
+        XCTAssertNil(try settings(firstKey)["title"])
+        XCTAssertEqual(try settings(secondKey)["title"] as? String, "Второй лист")
+    }
+
+    func testBubbleFormRestoresAndSanitizesSavedSettings() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let brush = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: [1, 3])
+        let brushValue = try JSONSerialization.jsonObject(with: JSONEncoder().encode(brush))
+        let saved: [String: Any] = ["x": "C1", "y": "C2", "size": "C999", "groups": ["C2", "C999"],
+                                    "panels": ["C1", "C999"], "maximum": "35", "usesSymbolSizes": false,
+                                    "legend": false, "rowLabels": true, "logX": true, "logY": false, "brush": brushValue,
+                                    "title": "График \"А\"", "subtitle": "Подзаголовок", "footnote": "Сноска",
+                                    "xLabel": "Время", "yLabel": "Отклик"]
+        let key = "analysis-bubble/\(sheet.id)"
+        workspace.newWorksheet()
+        let secondID = try XCTUnwrap(workspace.activeSheetID)
+        let secondKey = "analysis-bubble/\(secondID)"
+        var second = saved
+        second["maximum"] = "15"
+        second["brush"] = nil
+        for key in ["title", "subtitle", "footnote", "xLabel", "yLabel"] { second[key] = nil }
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved),
+                                             secondKey: try JSONSerialization.data(withJSONObject: second)]
+        workspace.activeSheetID = sheet.id
+        workspace.selection = .sheet(sheet.id)
+        workspace.analysisRequest = .init(sheetID: sheet.id, method: .bubblePlot)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView?.layoutSubtreeIfNeeded()
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let form = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               form["y"] == nil, form["size"] == nil {
+                restored = form
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(restored?["x"] as? String, "C1")
+        XCTAssertNil(restored?["y"])
+        XCTAssertNil(restored?["size"])
+        XCTAssertEqual(Set(restored?["groups"] as? [String] ?? []), ["C2"])
+        XCTAssertEqual(Set(restored?["panels"] as? [String] ?? []), ["C1"])
+        XCTAssertEqual(restored?["maximum"] as? String, "35")
+        XCTAssertEqual(restored?["legend"] as? Bool, false)
+        XCTAssertEqual(restored?["rowLabels"] as? Bool, true)
+        XCTAssertEqual(restored?["logX"] as? Bool, true)
+        XCTAssertEqual(restored?["logY"] as? Bool, false)
+        XCTAssertNotNil(restored?["brush"])
+        XCTAssertEqual(restored?["title"] as? String, "График \"А\"")
+        XCTAssertEqual(restored?["subtitle"] as? String, "Подзаголовок")
+        XCTAssertEqual(restored?["footnote"] as? String, "Сноска")
+        XCTAssertEqual(restored?["xLabel"] as? String, "Время")
+        XCTAssertEqual(restored?["yLabel"] as? String, "Отклик")
+        workspace.activeSheetID = secondID
+        workspace.selection = .sheet(secondID)
+        workspace.analysisRequest = .init(sheetID: secondID, method: .bubblePlot)
+        var other: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[secondKey],
+               let form = try JSONSerialization.jsonObject(with: data) as? [String: Any], form["size"] == nil {
+                other = form
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(other?["maximum"] as? String, "15")
+        XCTAssertNil(other?["brush"])
+        XCTAssertNil(other?["title"])
+        workspace.activeSheetID = sheet.id
+        workspace.selection = .sheet(sheet.id)
+        workspace.analysisRequest = .init(sheetID: sheet.id, method: .bubblePlot)
+        for _ in 0..<80 {
+            if workspace.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(workspace.analysisRequest)
+        let firstAfter = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+        XCTAssertEqual(try (JSONSerialization.jsonObject(with: firstAfter) as? [String: Any])?["maximum"] as? String, "35")
+        let data = try XCTUnwrap(workspace.project).encode()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sigmatab")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try data.write(to: file)
+        window.contentView = nil
+        let reopened = Workspace()
+        reopened.open(file, from: .project)
+        for _ in 0..<120 {
+            if !reopened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(reopened.loading)
+        XCTAssertNil(reopened.error)
+        reopened.activeSheetID = sheet.id
+        reopened.selection = .sheet(sheet.id)
+        reopened.analysisRequest = .init(sheetID: sheet.id, method: .bubblePlot)
+        window.contentView = NSHostingView(rootView: WorkspaceView(workspace: reopened))
+        window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<80 {
+            if reopened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(reopened.analysisRequest)
+        let reopenedData = try XCTUnwrap(reopened.project?.dialogSettings?[key])
+        let reopenedForm = try XCTUnwrap(JSONSerialization.jsonObject(with: reopenedData) as? [String: Any])
+        XCTAssertEqual(reopenedForm["maximum"] as? String, "35")
+        XCTAssertEqual(reopenedForm["x"] as? String, "C1")
+        XCTAssertNotNil(reopenedForm["brush"])
+        XCTAssertEqual(reopenedForm["title"] as? String, "График \"А\"")
+        XCTAssertEqual(reopenedForm["yLabel"] as? String, "Отклик")
+        reopened.editSheet(sheet.id, action: "Удалить столбец") { try $0.deleteColumn(id: "C1") }
+        var afterDeletion: [String: Any]?
+        for _ in 0..<80 {
+            if let saved = reopened.project?.dialogSettings?[key],
+               let form = try JSONSerialization.jsonObject(with: saved) as? [String: Any], form["x"] == nil {
+                afterDeletion = form
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(afterDeletion)
+        XCTAssertNil(afterDeletion?["x"])
+        XCTAssertTrue((afterDeletion?["panels"] as? [String] ?? []).isEmpty)
+    }
+
+    func testBinnedFormRestoresOrderedPairsAndSettingsPerSheet() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let firstID = try XCTUnwrap(workspace.activeSheetID)
+        workspace.newWorksheet()
+        let secondID = try XCTUnwrap(workspace.activeSheetID)
+        let firstKey = "analysis-binned/\(firstID)", secondKey = "analysis-binned/\(secondID)"
+        let firstPair = UUID().uuidString, secondPair = UUID().uuidString
+        let saved: [String: Any] = ["pairs": [["id": firstPair, "x": "C1", "y": "C999"],
+                                                ["id": secondPair, "x": "C2", "y": "C1"]],
+                                    "allPairs": false, "x": ["C1", "C2", "C999"], "y": ["C1"],
+                                    "groups": ["C2", "C999"], "independent": true, "mean": "C2",
+                                    "gradient": 1, "center": "12.5", "logX": true, "logY": false,
+                                    "sameX": true, "sameY": false, "sameGradient": true]
+        var other = saved
+        other["center"] = "99"
+        other["gradient"] = 999
+        other["pairs"] = [["id": firstPair, "x": "C999", "y": "C999"],
+                          ["id": firstPair, "x": "C999", "y": "C999"]]
+        workspace.project?.dialogSettings = [firstKey: try JSONSerialization.data(withJSONObject: saved),
+                                             secondKey: try JSONSerialization.data(withJSONObject: other)]
+        workspace.activeSheetID = firstID
+        workspace.selection = .sheet(firstID)
+        workspace.analysisRequest = .init(sheetID: firstID, method: .binnedScatterPlot)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView?.layoutSubtreeIfNeeded()
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[firstKey],
+               let form = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let pairs = form["pairs"] as? [[String: Any]], pairs.count == 2,
+               pairs[0]["y"] == nil, pairs[1]["x"] == nil {
+                restored = form
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let pairs = try XCTUnwrap(restored?["pairs"] as? [[String: Any]])
+        XCTAssertEqual(pairs.compactMap { $0["id"] as? String }, [firstPair, secondPair])
+        XCTAssertEqual(pairs[0]["x"] as? String, "C1")
+        XCTAssertEqual(pairs[1]["y"] as? String, "C1")
+        XCTAssertEqual(Set(restored?["x"] as? [String] ?? []), ["C1"])
+        XCTAssertEqual(Set(restored?["groups"] as? [String] ?? []), ["C2"])
+        XCTAssertNil(restored?["mean"])
+        XCTAssertEqual(restored?["gradient"] as? Int, 1)
+        XCTAssertEqual(restored?["center"] as? String, "12.5")
+        XCTAssertEqual(restored?["logX"] as? Bool, true)
+        XCTAssertEqual(restored?["sameGradient"] as? Bool, true)
+        workspace.activeSheetID = secondID
+        workspace.selection = .sheet(secondID)
+        workspace.analysisRequest = .init(sheetID: secondID, method: .binnedScatterPlot)
+        var second: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[secondKey],
+               let form = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let pairs = form["pairs"] as? [[String: Any]], pairs.first?["y"] == nil {
+                second = form
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(second?["center"] as? String, "99")
+        XCTAssertEqual(second?["gradient"] as? Int, 0)
+        let secondPairs = try XCTUnwrap(second?["pairs"] as? [[String: Any]])
+        XCTAssertEqual(Set(secondPairs.compactMap { $0["id"] as? String }).count, 2)
+        let encoded = try XCTUnwrap(workspace.project).encode()
+        let reopened = try SigmaProject.decode(encoded)
+        XCTAssertEqual(reopened.dialogSettings?[firstKey], workspace.project?.dialogSettings?[firstKey])
+        XCTAssertEqual(reopened.dialogSettings?[secondKey], workspace.project?.dialogSettings?[secondKey])
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sigmatab")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try encoded.write(to: file)
+        window.contentView = nil
+        let opened = Workspace()
+        opened.open(file, from: .project)
+        for _ in 0..<120 {
+            if !opened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(opened.loading)
+        XCTAssertNil(opened.error)
+        opened.activeSheetID = firstID
+        opened.selection = .sheet(firstID)
+        opened.analysisRequest = .init(sheetID: firstID, method: .binnedScatterPlot)
+        window.contentView = NSHostingView(rootView: WorkspaceView(workspace: opened))
+        window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<80 {
+            if opened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(opened.analysisRequest)
+        opened.editSheet(firstID, action: "Удалить столбец") { try $0.deleteColumn(id: "C1") }
+        var afterDeletion: [String: Any]?
+        for _ in 0..<80 {
+            if let data = opened.project?.dialogSettings?[firstKey],
+               let form = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let pairs = form["pairs"] as? [[String: Any]], pairs.allSatisfy({ $0["x"] == nil && $0["y"] == nil }) {
+                afterDeletion = form
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(afterDeletion)
+        XCTAssertEqual(afterDeletion?["center"] as? String, "12.5")
+    }
+
+    func testECDFTickFieldsCreateColumnAndRangeCommands() throws {
+        XCTAssertEqual(try AnalysisInspector.ecdfTickCommands(["c3", "0:100/25"]),
+                       ["SCALE 1", "TICK C3", "SCALE 2", "TICK 0.0 25.0 50.0 75.0 100.0"])
+        XCTAssertThrowsError(try AnalysisInspector.ecdfTickCommands(["C3", "2 invalid"]))
+        XCTAssertThrowsError(try AnalysisInspector.marginalMajorTickCommands(["4", nil], ticks: ["C3", nil]))
+    }
+
+    func testECDFAxisLabelColumnCommandsUseSelectedSourceAndRejectStaleSelection() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Label\n1,Время\n2,\n3,\n".utf8), name: "Axis")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let x = try AnalysisInspector.ecdfAxisLabelCommands(axis: 1, text: "Сохранённый текст", column: "C2", sheet: sheet)
+        let y = try AnalysisInspector.ecdfAxisLabelCommands(axis: 2, text: "Доля \"готово\"", column: nil, sheet: sheet)
+        XCTAssertEqual(x, ["AXLABEL 1 C2"])
+        XCTAssertEqual(y, ["AXLABEL 2 \"Доля \"\"готово\"\"\""])
+        let result = try SessionCommands.execute((["ECDF C1"] + x + y).joined(separator: ";\n") + ".", workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plot.xAxisLabel, "Время")
+        XCTAssertEqual(plot.yAxisLabel, "Доля \"готово\"")
+        XCTAssertEqual(try AnalysisInspector.ecdfAxisLabelCommands(axis: 2, text: nil, column: "C2", sheet: sheet), ["AXLABEL 2 C2"])
+        for id in ["C1", "C999", "C2; TITLE 'bad'"] {
+            XCTAssertThrowsError(try AnalysisInspector.ecdfAxisLabelCommands(axis: 1, text: "fallback", column: id, sheet: sheet))
+        }
+    }
+
+    func testECDFAdditionalAnnotationsPreserveOrderAndProjects() throws {
+        var subtitle = "A", second: String? = "B", remaining: [String]? = ["C", "B"]
+        let extra = AnalysisInspector.ecdfAdditionalAnnotations(
+            second: Binding(get: { second }, set: { second = $0 }),
+            remaining: Binding(get: { remaining }, set: { remaining = $0 }))
+        XCTAssertEqual(extra.wrappedValue, ["B", "C", "B"])
+        var values = extra.wrappedValue
+        AnalysisInspector.moveDotAnnotation(first: &subtitle, extra: &values, index: 0, offset: -1)
+        extra.wrappedValue = values
+        XCTAssertEqual(subtitle, "B")
+        XCTAssertEqual(second, "A")
+        XCTAssertEqual(remaining, ["C", "B"])
+        let subtitles = [subtitle, second ?? ""] + (remaining ?? [])
+        let footnotes = ["Источник", "Вторая", "Третья", "Источник"]
+        let labels = try AnalysisInspector.marginalLabelCommands(title: "Процесс", x: nil, y: nil,
+            subtitles: subtitles.map(Optional.some), footnotes: footnotes.map(Optional.some))
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n".utf8), name: "Annotations")
+        let result = try SessionCommands.execute((["ECDF C1"] + labels).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plot.subtitles, ["B", "A", "C", "B"])
+        XCTAssertEqual(plot.footnotes, footnotes)
+        let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let reopened = try XCTUnwrap(WorkbookReading.openProject(url).runs.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(reopened.subtitles, plot.subtitles)
+        XCTAssertEqual(reopened.footnotes, footnotes)
+        extra.wrappedValue = []
+        XCTAssertNil(second)
+        XCTAssertNil(remaining)
+    }
+
+    func testDotPlotAnnotationMovementPreservesEveryValue() {
+        var first = "A", extra = ["B", "C", "B", ""]
+        AnalysisInspector.moveDotAnnotation(first: &first, extra: &extra, index: 0, offset: -1)
+        XCTAssertEqual(first, "B")
+        XCTAssertEqual(extra, ["A", "C", "B", ""])
+        AnalysisInspector.moveDotAnnotation(first: &first, extra: &extra, index: 1, offset: 1)
+        XCTAssertEqual(extra, ["A", "B", "C", ""])
+        AnalysisInspector.moveDotAnnotation(first: &first, extra: &extra, index: 3, offset: 1)
+        AnalysisInspector.moveDotAnnotation(first: &first, extra: &extra, index: 9, offset: -1)
+        AnalysisInspector.moveDotAnnotation(first: &first, extra: &extra, index: 0, offset: 0)
+        XCTAssertEqual(first, "B")
+        XCTAssertEqual(extra, ["A", "B", "C", ""])
+    }
+
+    func testDotPlotLabelsCanBeEditedAndRestored() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .dotPlot)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        func find(_ root: NSView, label: String) -> NSTextField? {
+            if let field = root as? NSTextField, field.accessibilityLabel() == label { return field }
+            return root.subviews.lazy.compactMap { find($0, label: label) }.first
+        }
+        func waitFor(_ label: String) async throws -> NSTextField {
+            for _ in 0..<80 {
+                view.layoutSubtreeIfNeeded()
+                if let field = find(view, label: label) { return field }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            return try XCTUnwrap(find(view, label: label))
+        }
+        let values = [("Заголовок графика", "Смена \"А\""), ("Подзаголовок", "Партия 1"),
+                      ("Сноска", "Данные за смену"), ("Подпись оси X", "Время"), ("Подпись оси Y", "Бригада")]
+        for (label, value) in values {
+            let field = try await waitFor(label)
+            field.stringValue = value
+            field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        let key = "analysis-dotplot/\(sheetID)"
+        let data = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var category = try XCTUnwrap(saved["category"] as? [String: Any])
+        category["responses"] = ["C1"]
+        category["groups"] = ["C2"]
+        saved["category"] = category
+        saved["extraSubtitles"] = ["Вторая строка", "Третья строка"]
+        saved["extraFootnotes"] = ["Вторая сноска"]
+        workspace.project?.dialogSettings?[key] = try JSONSerialization.data(withJSONObject: saved)
+        let project = try SigmaProject.decode(try XCTUnwrap(workspace.project).encode())
+        window.contentView = nil
+        workspace.project = project
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .dotPlot)
+        view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        for (label, value) in values {
+            let restored = try await waitFor(label)
+            XCTAssertEqual(restored.stringValue, value)
+        }
+        for (label, value) in [("Подзаголовок 2", "Вторая строка"), ("Подзаголовок 3", "Третья строка"),
+                               ("Сноска 2", "Вторая сноска")] {
+            let restored = try await waitFor(label)
+            XCTAssertEqual(restored.stringValue, value)
+        }
+        let third = try await waitFor("Подзаголовок 3")
+        third.stringValue = "Исправленная строка"
+        third.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: third))
+        try await Task.sleep(for: .milliseconds(150))
+        let persisted = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+        let form = try XCTUnwrap(JSONSerialization.jsonObject(with: persisted) as? [String: Any])
+        let labels = try AnalysisInspector.marginalLabelCommands(title: form["title"] as? String,
+                                                                  x: form["xLabel"] as? String,
+                                                                  y: form["yLabel"] as? String,
+                                                                  subtitles: [form["subtitle"] as? String] + (form["extraSubtitles"] as? [String] ?? []).map(Optional.some),
+                                                                  footnotes: [form["footnote"] as? String] + (form["extraFootnotes"] as? [String] ?? []).map(Optional.some))
+        let book = try XCTUnwrap(workspace.project?.workbook)
+        let command = (["DOTPLOT C1 * C2"] + labels).joined(separator: ";\n") + "."
+        let output = try SessionCommands.execute(command, workbook: book, sheetID: sheetID)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables?.compactMap(DotPlot.init(table:)).first)
+        XCTAssertEqual(plot.title, "Смена \"А\"")
+        XCTAssertEqual(plot.axis, "Время")
+        XCTAssertEqual(plot.category, "Бригада")
+        XCTAssertEqual(plot.subtitles, ["Партия 1", "Вторая строка", "Исправленная строка"])
+        XCTAssertEqual(plot.footnotes, ["Данные за смену", "Вторая сноска"])
+        let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(native).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        let restoredPlot = try XCTUnwrap(reopened.runs.last?.minitabTables?.compactMap(DotPlot.init(table:)).first)
+        XCTAssertEqual(restoredPlot.title, plot.title)
+        XCTAssertEqual(restoredPlot.axis, plot.axis)
+        XCTAssertEqual(restoredPlot.category, plot.category)
+        XCTAssertEqual(restoredPlot.subtitles, plot.subtitles)
+        XCTAssertEqual(restoredPlot.footnotes, plot.footnotes)
+    }
+
+    func testDotPlotRestoresIntervalCountAfterReopeningInspector() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        workspace.editSheet(sheetID, action: "Добавить группу") { try $0.addColumn(name: "Группа", kind: .text) }
+        workspace.editSheet(sheetID, action: "Добавить измерение") { try $0.addColumn(name: "Измерение", kind: .numeric) }
+        workspace.editSheet(sheetID, action: "Заполнить измерение") { sheet in
+            for row in 0..<sheet.rowCount { try sheet.editCell(row: row, columnID: "C4", text: String(row + 1)) }
+        }
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .dotPlot)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        var view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        func findField(_ root: NSView) -> NSTextField? {
+            if let field = root as? NSTextField, field.accessibilityLabel() == "Число интервалов" { return field }
+            return root.subviews.lazy.compactMap(findField).first
+        }
+        func waitForField() async throws -> NSTextField {
+            for _ in 0..<80 {
+                view.layoutSubtreeIfNeeded()
+                if let field = findField(view) { return field }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            return try XCTUnwrap(findField(view))
+        }
+        let field = try await waitForField()
+        field.stringValue = "7"
+        field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+        try await Task.sleep(for: .milliseconds(150))
+        window.contentView = nil
+        workspace.analysisRequest = .init(sheetID: sheetID, method: .dotPlot)
+        view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        let restored = try await waitForField()
+        XCTAssertEqual(restored.stringValue, "7")
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let key = "analysis-dotplot/\(sheetID)"
+        let savedData = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: savedData) as? [String: Any])
+        var category = try XCTUnwrap(saved["category"] as? [String: Any])
+        XCTAssertEqual(category["layout"] as? String, "Наложение")
+        category["responses"] = ["C1", "C4", "C999"]
+        category["groups"] = ["C2", "C3", "C999"]
+        category["layout"] = "Наложение"
+        category["frequency"] = "C2"
+        category["frequenciesByResponse"] = ["C1": "C2", "C999": "C1"]
+        saved["category"] = category
+        saved["groupOrder"] = ["C3", "C999", "C2", "C2"]
+        saved["variablesLast"] = true
+        let brush = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: [1, 3])
+        saved["brush"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(brush))
+        workspace.project?.dialogSettings?[key] = try JSONSerialization.data(withJSONObject: saved)
+        let encoded = try XCTUnwrap(workspace.project).encode()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("DotPlot.sigmatab")
+        try encoded.write(to: url, options: .atomic)
+        window.contentView = nil
+        let opened = Workspace()
+        opened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !opened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(opened.loading)
+        XCTAssertNil(opened.error)
+        opened.analysisRequest = .init(sheetID: sheetID, method: .dotPlot)
+        view = NSHostingView(rootView: WorkspaceView(workspace: opened))
+        window.contentView = view
+        let openedField = try await waitForField()
+        XCTAssertEqual(openedField.stringValue, "7")
+        var clean: [String: Any]?
+        for _ in 0..<80 {
+            if let data = opened.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let values = decoded["category"] as? [String: Any],
+               Set(values["responses"] as? [String] ?? []) == ["C1", "C4"],
+               Set(values["groups"] as? [String] ?? []) == ["C2", "C3"] {
+                clean = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let cleanCategory = try XCTUnwrap(clean?["category"] as? [String: Any])
+        XCTAssertNil(cleanCategory["frequency"])
+        XCTAssertTrue((cleanCategory["frequenciesByResponse"] as? [String: String])?.isEmpty == true)
+        XCTAssertEqual(clean?["groupOrder"] as? [String], ["C3", "C2"])
+        XCTAssertEqual(clean?["variablesLast"] as? Bool, true)
+        XCTAssertNotNil(clean?["brush"])
+        XCTAssertTrue(opened.brushedRows(for: try XCTUnwrap(opened.activeSheet)).isEmpty)
+        opened.analysisRequest = .init(sheetID: sheetID, method: .intervalPlot)
+        for _ in 0..<80 {
+            if opened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        opened.analysisRequest = .init(sheetID: sheetID, method: .dotPlot)
+        for _ in 0..<80 {
+            if opened.analysisRequest == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(opened.analysisRequest)
+        let switchedField = try await waitForField()
+        XCTAssertEqual(switchedField.stringValue, "7")
+        XCTAssertTrue(opened.brushedRows(for: try XCTUnwrap(opened.activeSheet)).isEmpty)
+
+        // Настройки, созданные до добавления порядка групп, должны открываться из проекта.
+        window.contentView = nil
+        saved.removeValue(forKey: "groupOrder")
+        saved.removeValue(forKey: "variablesLast")
+        var legacyCategorySettings = try XCTUnwrap(saved["category"] as? [String: Any])
+        legacyCategorySettings["layout"] = "Отдельные графики"
+        saved["category"] = legacyCategorySettings
+        var legacyProject = try XCTUnwrap(opened.project)
+        var legacySettings = legacyProject.dialogSettings ?? [:]
+        legacySettings[key] = try JSONSerialization.data(withJSONObject: saved)
+        legacyProject.dialogSettings = legacySettings
+        let legacyURL = directory.appendingPathComponent("LegacyDotPlot.sigmatab")
+        try legacyProject.encode().write(to: legacyURL, options: .atomic)
+        let legacy = Workspace()
+        legacy.open(legacyURL, from: .project)
+        for _ in 0..<120 {
+            if !legacy.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(legacy.loading)
+        XCTAssertNil(legacy.error)
+        legacy.analysisRequest = .init(sheetID: sheetID, method: .dotPlot)
+        view = NSHostingView(rootView: WorkspaceView(workspace: legacy))
+        window.contentView = view
+        let legacyField = try await waitForField()
+        XCTAssertEqual(legacyField.stringValue, "7")
+        var legacyClean: [String: Any]?
+        for _ in 0..<80 {
+            if let data = legacy.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let values = decoded["category"] as? [String: Any],
+               Set(values["groups"] as? [String] ?? []) == ["C2", "C3"] {
+                legacyClean = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let legacyCategory = try XCTUnwrap(legacyClean?["category"] as? [String: Any])
+        XCTAssertEqual(legacyCategory["layout"] as? String, "Отдельные графики")
+        let legacyGroups = Set(try XCTUnwrap(legacyCategory["groups"] as? [String]))
+        let legacySheet = try XCTUnwrap(legacy.activeSheet)
+        XCTAssertNil(legacyClean?["groupOrder"])
+        XCTAssertNil(legacyClean?["variablesLast"])
+        XCTAssertEqual(AnalysisInspector.orderedDotPlotGroups(selected: legacyGroups, saved: nil,
+                                                               columns: legacySheet.columns.map(\.id)), ["C2", "C3"])
+    }
+
+    func testGraphInspectorRouteSelectsMethodOnCurrentSheet() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        workspace.analysisVisible = false
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = NSHostingView(rootView: GraphRouteProbe(workspace: workspace, method: .dotPlot))
+        window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<80 {
+            if workspace.analysisRequest != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(workspace.analysisRequest?.sheetID, sheetID)
+        XCTAssertEqual(workspace.analysisRequest?.method, .dotPlot)
+        XCTAssertTrue(workspace.analysisVisible)
+        let project = try XCTUnwrap(workspace.project)
+        let dialog = try XCTUnwrap(project.lastDialog)
+        XCTAssertEqual(dialog.identifier, "analysis-inspector")
+        XCTAssertEqual(dialog.worksheetID, sheetID)
+        XCTAssertEqual(try JSONDecoder().decode(String.self, from: XCTUnwrap(dialog.parameters)), WorkspaceAnalysisMethod.dotPlot.rawValue)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).lastDialog, dialog)
+
+        workspace.analysisRequest = nil
+        workspace.analysisVisible = false
+        workspace.newWorksheet()
+        XCTAssertNotEqual(workspace.activeSheetID, sheetID)
+        window.contentView = NSHostingView(rootView: GraphRouteProbe(workspace: workspace, method: .dotPlot, reopen: true))
+        window.contentView?.layoutSubtreeIfNeeded()
+        for _ in 0..<80 {
+            if workspace.analysisRequest != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(workspace.analysisRequest?.sheetID, sheetID)
+        XCTAssertEqual(workspace.analysisRequest?.method, .dotPlot)
+        XCTAssertEqual(workspace.activeSheetID, sheetID)
+        XCTAssertTrue(workspace.analysisVisible)
+
+        workspace.newWorksheet()
+        let otherSheetID = try XCTUnwrap(workspace.activeSheetID)
+        workspace.analysisRequest = nil
+        workspace.project?.lastDialog = .init(identifier: "analysis-inspector", worksheetID: sheetID,
+                                               parameters: Data("invalid".utf8))
+        window.contentView = NSHostingView(rootView: GraphRouteProbe(workspace: workspace, method: .dotPlot, reopen: true))
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(workspace.activeSheetID, otherSheetID)
+        XCTAssertNil(workspace.analysisRequest)
+    }
+
+    func testBinnedGraphBuilderRestoresSelectedPreview() async throws {
+        try await checkBinnedGraphBuilderPreview(initial: 1, expected: 1, title: "Z · X")
+        try await checkBinnedGraphBuilderPreview(initial: 99, expected: 0, title: "Y · X")
+    }
+
+    private func checkBinnedGraphBuilderPreview(initial: Int, expected: Int, title: String) async throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y,Z\n1,2,5\n2,3,6\n3,4,7".utf8), name: "Pairs")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let workspace = Workspace()
+        workspace.openDemo()
+        workspace.project = SigmaProject(workbook: book)
+        workspace.activeSheetID = sheet.id
+        let key = "graph-builder-\(GraphBuilder.Kind.binned.rawValue)/\(sheet.id)"
+        var input = GraphBuilder.Input()
+        input.columns = [.response: ["C2", "C3"], .x: ["C1"]]
+        let saved: [String: Any] = ["chosenColumns": [], "kind": GraphBuilder.Kind.binned.rawValue,
+            "filter": GraphBuilder.Filter.all.rawValue,
+            "input": try JSONSerialization.jsonObject(with: JSONEncoder().encode(input)), "savedIndex": initial]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        workspace.project = try SigmaProject.decode(try XCTUnwrap(workspace.project).encode())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: LiveGraphBuilderProbe(workspace: workspace, kind: .binned))
+        window.contentView = view
+        func previewPicker(_ node: NSView) -> NSPopUpButton? {
+            if let picker = node as? NSPopUpButton, picker.itemTitles.contains("Z · X") { return picker }
+            return node.subviews.lazy.compactMap(previewPicker).first
+        }
+        var picker: NSPopUpButton?
+        for _ in 0..<120 {
+            view.layoutSubtreeIfNeeded()
+            if let found = previewPicker(view) { picker = found; break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let selected = try XCTUnwrap(picker)
+        XCTAssertEqual(selected.titleOfSelectedItem, title)
+        try await Task.sleep(for: .milliseconds(100))
+        func savedIndex() throws -> Int? {
+            let data = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+            let restored = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            return restored["savedIndex"] as? Int
+        }
+        XCTAssertEqual(try savedIndex(), expected)
+        if initial == 1 {
+            let oldRevision = workspace.activeSheet?.dataRevision
+            workspace.editSheet(sheet.id, action: "Обновить данные") { try $0.editCell(row: 0, columnID: "C1", text: "9") }
+            XCTAssertNotEqual(workspace.activeSheet?.dataRevision, oldRevision)
+            try await Task.sleep(for: .milliseconds(500))
+            view.layoutSubtreeIfNeeded()
+            XCTAssertEqual(previewPicker(view)?.titleOfSelectedItem, "Z · X")
+            XCTAssertEqual(try savedIndex(), 1)
+            workspace.editSheet(sheet.id, action: "Удалить столбец") { try $0.deleteColumn(id: "C3") }
+            for _ in 0..<80 {
+                if try savedIndex() == 0 { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertEqual(try savedIndex(), 0)
+        }
+    }
+
+    func testBinnedGraphBuilderSavesEveryPairAndKeepsPreviewSelected() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Z\n1,2,5\n2,3,6\n3,4,7".utf8), name: "Pairs")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let output = try SessionCommands.execute("NPLOT C2*C1 C3*C1;\nBINNED.", workbook: book, sheetID: sheet.id)
+        XCTAssertNil(output.issue)
+        XCTAssertEqual(output.reports.count, 2)
+        let workspace = Workspace()
+        workspace.project = SigmaProject(workbook: book)
+        let selected = output.reports[0]
+        GraphBuilderDialog.saveResults(output.reports, selected: selected, kind: .binned, workspace: workspace)
+        XCTAssertEqual(workspace.project?.runs.map(\.id), output.reports.map(\.id))
+        XCTAssertEqual(workspace.selection, .result(selected.id))
+        let reopened = try SigmaProject.decode(try XCTUnwrap(workspace.project).encode())
+        XCTAssertEqual(reopened.runs.map(\.minitabTables), output.reports.map(\.minitabTables))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(reopened).write(to: url)
+        XCTAssertEqual(try WorkbookReading.openProject(url).runs.map(\.minitabTables), output.reports.map(\.minitabTables))
+
+        let other = Workspace()
+        other.project = SigmaProject(workbook: book)
+        GraphBuilderDialog.saveResults(output.reports, selected: selected, kind: .scatter, workspace: other)
+        XCTAssertEqual(other.project?.runs.map(\.id), [selected.id])
+        GraphBuilderDialog.saveResults(output.reports, selected: selected, kind: .wafer, workspace: other)
+        XCTAssertEqual(other.project?.runs.suffix(2).map(\.id), output.reports.map(\.id))
+        XCTAssertEqual(other.selection, .result(selected.id))
+    }
+
+    func testBinnedGraphBuilderRestoresGradientCenterInForm() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let key = "graph-builder-\(GraphBuilder.Kind.binned.rawValue)/\(sheet.id)"
+        var input = GraphBuilder.Input()
+        var options = GraphBuilder.BinnedOptions()
+        options.center = "3,5"
+        options.logX = true
+        options.allPairs = true
+        input.binnedOptions = options
+        let saved: [String: Any] = ["chosenColumns": [], "kind": GraphBuilder.Kind.binned.rawValue,
+            "filter": GraphBuilder.Filter.all.rawValue,
+            "input": try JSONSerialization.jsonObject(with: JSONEncoder().encode(input)), "savedIndex": 0]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: GraphBuilderDialog(workspace: workspace, sheet: sheet,
+                                                               projectID: workspace.projectID, initialKind: .binned))
+        window.contentView = view
+        func containsCenter(_ node: NSView) -> Bool {
+            if let field = node as? NSTextField, field.isEditable, field.stringValue == "3,5" { return true }
+            return node.subviews.contains(where: containsCenter)
+        }
+        for _ in 0..<80 {
+            view.layoutSubtreeIfNeeded()
+            if containsCenter(view) { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertTrue(containsCenter(view))
+        func containsPairMode(_ node: NSView) -> Bool {
+            if let button = node as? NSPopUpButton, button.title == "Все сочетания X и Y" { return true }
+            return node.subviews.contains(where: containsPairMode)
+        }
+        XCTAssertTrue(containsPairMode(view))
+    }
+
+    func testBinnedGraphBuilderPreservesRepeatedPairsWhenRestoringForm() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let key = "graph-builder-\(GraphBuilder.Kind.binned.rawValue)/\(sheet.id)"
+        var input = GraphBuilder.Input()
+        input.columns = [.response: ["C1", "C1", "C1"], .x: ["C1", "C999", "C1"]]
+        let saved: [String: Any] = ["chosenColumns": [], "kind": GraphBuilder.Kind.binned.rawValue,
+            "filter": GraphBuilder.Filter.all.rawValue,
+            "input": try JSONSerialization.jsonObject(with: JSONEncoder().encode(input)), "savedIndex": 0]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: GraphBuilderDialog(workspace: workspace, sheet: sheet,
+                                                               projectID: workspace.projectID, initialKind: .binned))
+        window.contentView = view
+        var result: GraphBuilder.Input?
+        for _ in 0..<80 {
+            view.layoutSubtreeIfNeeded()
+            if let data = workspace.project?.dialogSettings?[key],
+               let form = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let object = form["input"], let encoded = try? JSONSerialization.data(withJSONObject: object),
+               let decoded = try? JSONDecoder().decode(GraphBuilder.Input.self, from: encoded),
+               decoded.columns[.x] == ["C1", "C1"] { result = decoded; break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let restored = try XCTUnwrap(result)
+        XCTAssertEqual(restored.columns[.response], ["C1", "C1"])
+        XCTAssertEqual(restored.columns[.x], ["C1", "C1"])
+        let project = try SigmaProject.decode(try XCTUnwrap(workspace.project).encode())
+        XCTAssertEqual(project.dialogSettings?[key], workspace.project?.dialogSettings?[key])
+    }
+
+    func testGraphBuilderRestoresDistinctSettingsForSheetsAndProjects() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let firstSheet = try XCTUnwrap(workspace.activeSheetID)
+        workspace.newWorksheet()
+        let secondSheet = try XCTUnwrap(workspace.activeSheetID)
+        XCTAssertNotEqual(firstSheet, secondSheet)
+        let kind = GraphBuilder.Kind.interval
+        func setting(_ value: Double) throws -> Data {
+            var input = GraphBuilder.Input()
+            input.columns[.measurements] = ["C1"]
+            input.confidence = value
+            return try JSONSerialization.data(withJSONObject: [
+                "chosenColumns": ["C1"], "kind": kind.rawValue, "filter": GraphBuilder.Filter.all.rawValue,
+                "input": JSONSerialization.jsonObject(with: JSONEncoder().encode(input)), "savedIndex": 0
+            ])
+        }
+        let firstKey = "graph-builder-\(kind.rawValue)/\(firstSheet)"
+        let secondKey = "graph-builder-\(kind.rawValue)/\(secondSheet)"
+        workspace.project?.dialogSettings = [firstKey: try setting(90), secondKey: try setting(80)]
+        workspace.activeSheetID = firstSheet
+        workspace.selection = .sheet(firstSheet)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: LiveGraphBuilderProbe(workspace: workspace, kind: kind))
+        window.contentView = view
+        func containsValue(_ node: NSView, _ value: Double) -> Bool {
+            if let field = node as? NSTextField, field.isEditable,
+               Double(field.stringValue.replacingOccurrences(of: ",", with: ".")) == value { return true }
+            return node.subviews.contains { containsValue($0, value) }
+        }
+        func waitForValue(_ value: Double) async throws {
+            for _ in 0..<80 {
+                view.layoutSubtreeIfNeeded()
+                if containsValue(view, value) { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTFail("Настройка \(value) не появилась")
+        }
+        try await waitForValue(90)
+        workspace.activeSheetID = secondSheet
+        workspace.selection = .sheet(secondSheet)
+        try await waitForValue(80)
+        workspace.activeSheetID = firstSheet
+        workspace.selection = .sheet(firstSheet)
+        try await waitForValue(90)
+        XCTAssertFalse(containsValue(view, 80))
+        let previousProject = workspace.projectID
+        workspace.dirty = false
+        workspace.openDemo()
+        XCTAssertNotEqual(workspace.projectID, previousProject)
+        workspace.project?.dialogSettings = [firstKey: try setting(70)]
+        try await waitForValue(70)
+        XCTAssertFalse(containsValue(view, 90))
+    }
+
+    func testGraphBuilderClearsRemovedColumnsWhileOpen() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let key = "graph-builder-Гистограмма/\(sheet.id)"
+        var input = GraphBuilder.Input()
+        input.columns[.measurements] = ["C1"]
+        input.confidence = 90
+        let inputObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(input))
+        let saved: [String: Any] = ["chosenColumns": ["C1"], "kind": GraphBuilder.Kind.histogram.rawValue,
+                                   "filter": GraphBuilder.Filter.all.rawValue, "input": inputObject, "savedIndex": 0]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: LiveGraphBuilderProbe(workspace: workspace))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        workspace.editSheet(sheet.id, action: "Удалить столбец") { try $0.deleteColumn(id: "C1") }
+        XCTAssertNil(workspace.error)
+        var cleaned: GraphBuilder.Input?
+        var chosen: [String]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let form = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let object = form["input"],
+               let decoded = try? JSONDecoder().decode(GraphBuilder.Input.self, from: JSONSerialization.data(withJSONObject: object)),
+               decoded.columns[.measurements, default: []].isEmpty,
+               let columns = form["chosenColumns"] as? [String], columns.isEmpty {
+                cleaned = decoded
+                chosen = columns
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNotNil(cleaned)
+        XCTAssertEqual(chosen, [])
+        XCTAssertEqual(cleaned?.confidence, 90)
+        let cleanData = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+        workspace.editSheet(sheet.id, action: "Добавить столбец") { try $0.addColumn(name: "Новый", kind: .numeric) }
+        XCTAssertNil(workspace.error)
+        XCTAssertTrue(try XCTUnwrap(workspace.activeSheet).columns.contains { $0.id == "C1" })
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(workspace.project?.dialogSettings?[key], cleanData)
+    }
+
+    func testGraphBuilderClearsOnlyIncompatibleColumnsWhenTypeChanges() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let key = "graph-builder-Гистограмма/\(sheet.id)"
+        var input = GraphBuilder.Input()
+        input.columns[.measurements] = ["C1"]
+        input.columns[.group] = ["C2"]
+        input.confidence = 90
+        let saved: [String: Any] = ["chosenColumns": ["C1", "C2"], "kind": GraphBuilder.Kind.histogram.rawValue,
+            "filter": GraphBuilder.Filter.all.rawValue,
+            "input": try JSONSerialization.jsonObject(with: JSONEncoder().encode(input)), "savedIndex": 0]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: LiveGraphBuilderProbe(workspace: workspace))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(300))
+        workspace.editSheet(sheet.id, action: "Заменить тип") { sheet in
+            let replacement = Column(id: "C1", name: "Строки", kind: .text,
+                                     values: Array(repeating: .text("a"), count: sheet.rowCount))
+            try sheet.storeAnalysisColumns([replacement], replacing: ["C1"])
+        }
+        XCTAssertNil(workspace.error)
+        var cleaned: GraphBuilder.Input?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[key],
+               let form = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let object = form["input"],
+               let value = try? JSONDecoder().decode(GraphBuilder.Input.self, from: JSONSerialization.data(withJSONObject: object)),
+               value.columns[.measurements, default: []].isEmpty {
+                cleaned = value
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(cleaned?.columns[.group], ["C2"])
+        XCTAssertEqual(cleaned?.confidence, 90)
+    }
+
+    func testScatterBuilderSymbolSettingsSurviveRestoreAndProjectReopen() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        var input = GraphBuilder.Input()
+        input.symbolTypes = "2 3"
+        input.symbolColors = "25 74"
+        input.symbolSizes = "1 2"
+        let encodedInput = try JSONSerialization.jsonObject(with: JSONEncoder().encode(input))
+        let key = "graph-builder-\(GraphBuilder.Kind.scatter.rawValue)/\(sheet.id)"
+        let saved: [String: Any] = ["kind": GraphBuilder.Kind.scatter.rawValue, "input": encodedInput,
+                                    "chosenColumns": ["C999"], "filter": GraphBuilder.Filter.all.rawValue, "savedIndex": 0]
+        workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: GraphBuilderDialog(workspace: workspace, sheet: sheet,
+                                                               projectID: workspace.projectID, initialKind: .scatter))
+        window.contentView = view
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            view.layoutSubtreeIfNeeded()
+            if let data = workspace.project?.dialogSettings?[key],
+               let form = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               (form["chosenColumns"] as? [String])?.isEmpty == true {
+                restored = form
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let settings = try XCTUnwrap(restored?["input"] as? [String: Any])
+        XCTAssertEqual(settings["symbolTypes"] as? String, "2 3")
+        XCTAssertEqual(settings["symbolColors"] as? String, "25 74")
+        XCTAssertEqual(settings["symbolSizes"] as? String, "1 2")
+        let project = try SigmaProject.decode(XCTUnwrap(workspace.project).encode())
+        let reopenedData = try XCTUnwrap(project.dialogSettings?[key])
+        let reopened = try XCTUnwrap(JSONSerialization.jsonObject(with: reopenedData) as? [String: Any])
+        XCTAssertEqual((reopened["input"] as? [String: Any])?["symbolColors"] as? String, "25 74")
+    }
+
+    func testDirectGraphDialogKeepsItsRequestedKind() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: GraphBuilderDialog(workspace: workspace, sheet: sheet,
+                                                               projectID: workspace.projectID, initialKind: .histogram))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        let key = "graph-builder-Гистограмма/\(sheet.id)"
+        for _ in 0..<80 {
+            if workspace.project?.dialogSettings?[key] != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let data = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+        let saved = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(saved["kind"] as? String, GraphBuilder.Kind.histogram.rawValue)
+
+        let scatterWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                                     styleMask: [.titled], backing: .buffered, defer: false)
+        scatterWindow.isReleasedWhenClosed = false
+        defer { scatterWindow.close() }
+        scatterWindow.contentView = NSHostingView(rootView: GraphBuilderDialog(workspace: workspace, sheet: sheet,
+                                                                                projectID: workspace.projectID, initialKind: .scatter))
+        scatterWindow.contentView?.layoutSubtreeIfNeeded()
+        let scatterKey = "graph-builder-\(GraphBuilder.Kind.scatter.rawValue)/\(sheet.id)"
+        for _ in 0..<80 {
+            if workspace.project?.dialogSettings?[scatterKey] != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        let scatterData = try XCTUnwrap(workspace.project?.dialogSettings?[scatterKey])
+        let scatter = try XCTUnwrap(JSONSerialization.jsonObject(with: scatterData) as? [String: Any])
+        XCTAssertEqual(scatter["kind"] as? String, GraphBuilder.Kind.scatter.rawValue)
+        XCTAssertEqual(workspace.project?.dialogSettings?[key], data)
+
+        window.close()
+        var project = try XCTUnwrap(workspace.project)
+        var wrong = scatter
+        var wrongInput = try XCTUnwrap(wrong["input"] as? [String: Any])
+        wrongInput["fittedLine"] = true
+        wrong["input"] = wrongInput
+        project.dialogSettings?[key] = try JSONSerialization.data(withJSONObject: wrong)
+        workspace.project = project
+        let restoredWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
+                                      styleMask: [.titled], backing: .buffered, defer: false)
+        restoredWindow.isReleasedWhenClosed = false
+        defer { restoredWindow.close() }
+        restoredWindow.contentView = NSHostingView(rootView: GraphBuilderDialog(workspace: workspace, sheet: sheet,
+                                                                                 projectID: workspace.projectID, initialKind: .histogram))
+        restoredWindow.contentView?.layoutSubtreeIfNeeded()
+        var restored: [String: Any]?
+        for _ in 0..<80 {
+            if let value = workspace.project?.dialogSettings?[key],
+               let decoded = try JSONSerialization.jsonObject(with: value) as? [String: Any],
+               decoded["kind"] as? String == GraphBuilder.Kind.histogram.rawValue {
+                restored = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(restored?["kind"] as? String, GraphBuilder.Kind.histogram.rawValue)
+        let restoredInput = try XCTUnwrap(restored?["input"] as? [String: Any])
+        XCTAssertEqual(restoredInput["fittedLine"] as? Bool, false)
+    }
+
+    func testNavigatorVisibilityChangesDisplayedSplitView() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        workspace.analysisVisible = false
+        let original = try XCTUnwrap(workspace.project)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        func splits(_ view: NSView) -> [NSSplitView] {
+            ((view as? NSSplitView).map { [$0] } ?? []) + view.subviews.flatMap(splits)
+        }
+        func waitForSplit(_ matches: (Int) -> Bool) async throws -> Int {
+            var last: Int?
+            for _ in 0..<80 {
+                view.layoutSubtreeIfNeeded()
+                last = splits(view).first(where: \.isVertical)?.subviews.count
+                if let last, matches(last) { return last }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            return try XCTUnwrap(last, "Панель не появилась в скрытом окне")
+        }
+        let shown = try await waitForSplit { $0 > 1 }
+        XCTAssertGreaterThan(shown, 1)
+        let selection = workspace.selection
+        workspace.navigatorVisible = false
+        let hidden = try await waitForSplit { $0 < shown }
+        XCTAssertGreaterThan(shown, hidden)
+        workspace.navigatorVisible = true
+        let restored = try await waitForSplit { $0 == shown }
+        XCTAssertEqual(restored, shown)
+        XCTAssertEqual(workspace.project, original)
+        XCTAssertEqual(workspace.selection, selection)
+    }
+
+    func testWorksheetDescriptionSurvivesSavingAndCanBeUndone() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        var description = Worksheet.Description()
+        description.creator = "Автор"
+        description.date = "07.12.2026"
+        description.comments = "Первая строка\nВторая строка"
+        workspace.editSheet(sheet.id, action: "Описание листа") { $0.sheetDescription = description }
+        let saved = try SigmaProject.decode(XCTUnwrap(workspace.project).encode())
+        XCTAssertEqual(saved.workbook.sheets.first?.sheetDescription, description)
+        XCTAssertEqual(saved.workbook.sheets.first?.columns, sheet.columns)
+        workspace.undo()
+        XCTAssertEqual(workspace.activeSheet?.sheetDescription, sheet.sheetDescription)
+    }
+
+    func testNewWorksheetCreatesDistinctSheetsAndSupportsUndo() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.newProject()
+        workspace.newWorksheet()
+        XCTAssertEqual(workspace.project?.workbook.sheets.map(\.name), ["Лист 1", "Лист 2"])
+        XCTAssertEqual(workspace.activeSheet?.name, "Лист 2")
+        workspace.undo()
+        XCTAssertEqual(workspace.project?.workbook.sheets.map(\.name), ["Лист 1"])
+        XCTAssertEqual(workspace.activeSheet?.name, "Лист 1")
+        workspace.redo()
+        workspace.newWorksheet()
+        XCTAssertEqual(workspace.project?.workbook.sheets.map(\.name), ["Лист 1", "Лист 2", "Лист 3"])
+        XCTAssertEqual(workspace.activeSheet?.name, "Лист 3")
+    }
+
+    func testDesignReplacementClearsBrushAndPreservesUndoRedo() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.newProject()
+        let original = try XCTUnwrap(workspace.activeSheet)
+        workspace.brushRows([1, 3], of: original, add: false)
+        XCTAssertEqual(workspace.brushedRows(for: original), [1, 3])
+        workspace.runSession("FDESIGN 2 2;\nDESIGN;\nBRIEF 3.")
+        for _ in 0..<200 {
+            if workspace.sessionTask == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(workspace.sessionTask)
+        XCTAssertNil(workspace.sessionIssue)
+        let design = try XCTUnwrap(workspace.activeSheet)
+        XCTAssertEqual(design.id, original.id)
+        XCTAssertNotEqual(design.dataRevision, original.dataRevision)
+        XCTAssertTrue(workspace.brushedRows(for: design).isEmpty)
+        workspace.undo()
+        XCTAssertEqual(workspace.activeSheet, original)
+        workspace.redo()
+        XCTAssertEqual(workspace.activeSheet, design)
+        XCTAssertTrue(workspace.brushedRows(for: design).isEmpty)
+    }
+
+    func testODBCBlankImportClearsBrushButAppendingPreservesIt() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.newProject()
+        let original = try XCTUnwrap(workspace.activeSheet)
+        let input = Column(id: "C1", name: "Imported", kind: .numeric, values: [.number(42), .number(84)])
+        func importColumns(_ columns: [Column]) {
+            workspace.changeWorkbook("ODBC", keepSourceResult: true) { workbook in
+                var sheet = try XCTUnwrap(workbook.sheets.first { $0.id == original.id })
+                try ODBCImport.append(columns, to: &sheet)
+                try workbook.replaceSheet(sheet, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true)
+                return sheet.id
+            }
+        }
+        workspace.brushRows([1], of: original, add: false)
+        importColumns([])
+        XCTAssertEqual(workspace.brushedRows(for: original), [1])
+        importColumns([input])
+        let imported = try XCTUnwrap(workspace.activeSheet)
+        XCTAssertNotEqual(imported.dataRevision, original.dataRevision)
+        XCTAssertTrue(workspace.brushedRows(for: imported).isEmpty)
+        workspace.undo()
+        XCTAssertEqual(workspace.activeSheet, original)
+        workspace.redo()
+        XCTAssertEqual(workspace.activeSheet, imported)
+        workspace.brushRows([1], of: imported, add: false)
+        importColumns([input])
+        let appended = try XCTUnwrap(workspace.activeSheet)
+        XCTAssertEqual(appended.dataRevision, imported.dataRevision)
+        XCTAssertEqual(workspace.brushedRows(for: appended), [1])
+    }
+
+    func testNewWorksheetStartsProjectWhenNoneIsOpen() {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.newWorksheet()
+        XCTAssertEqual(workspace.project?.workbook.sheets.map(\.name), ["Лист 1"])
+        XCTAssertEqual(workspace.activeSheet?.name, "Лист 1")
+    }
+
+    func testNewWorksheetDoesNothingWhileLoading() {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.newProject()
+        workspace.loading = true
+        workspace.newWorksheet()
+        XCTAssertEqual(workspace.project?.workbook.sheets.map(\.name), ["Лист 1"])
+        XCTAssertFalse(workspace.dirty)
+    }
+
+    func testNewWorksheetKeepsExistingDataAndReports() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let original = try XCTUnwrap(workspace.activeSheet)
+        workspace.addReport()
+        let reports = try XCTUnwrap(workspace.project?.reports)
+        XCTAssertEqual(reports.count, 1)
+        workspace.newWorksheet()
+        XCTAssertEqual(workspace.project?.workbook.sheets.first, original)
+        XCTAssertEqual(workspace.project?.reports, reports)
+        XCTAssertEqual(workspace.activeSheet?.name, "Лист 1")
+        XCTAssertTrue(workspace.dirty)
+        let project = try XCTUnwrap(workspace.project)
+        let restored = try SigmaProject.decode(project.encode())
+        XCTAssertEqual(restored.workbook, project.workbook)
+        XCTAssertEqual(restored.reports, reports)
+    }
+
+    func testNewWorksheetAvoidsNamesThatDifferOnlyInCase() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.newProject()
+        let id = try XCTUnwrap(workspace.activeSheet?.id)
+        workspace.changeWorkbook("Переименовать лист") { workbook in
+            try workbook.renameSheet(id: id, name: "лист 1")
+            return id
+        }
+        workspace.newWorksheet()
+        XCTAssertEqual(workspace.project?.workbook.sheets.map(\.name), ["лист 1", "Лист 2"])
+    }
+
+    func testNewWorksheetReopensFromProjectFile() async throws {
+        _ = NSApplication.shared
+        let original = Workspace()
+        original.openDemo()
+        original.addReport()
+        original.newWorksheet()
+        let project = try XCTUnwrap(original.project)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Project.sigmatab")
+        try project.encode().write(to: url, options: .atomic)
+
+        let reopened = Workspace()
+        reopened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !reopened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(reopened.loading)
+        XCTAssertNil(reopened.error)
+        XCTAssertEqual(reopened.project?.workbook, project.workbook)
+        XCTAssertEqual(reopened.project?.reports, project.reports)
+    }
+
+    func testSavePersistsNewWorksheetAndReport() async throws {
+        _ = NSApplication.shared
+        let seed = Workspace()
+        seed.openDemo()
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Project.sigmatab")
+        try XCTUnwrap(seed.project).encode().write(to: url, options: .atomic)
+
+        let workspace = Workspace()
+        workspace.open(url)
+        for _ in 0..<120 {
+            if !workspace.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(workspace.loading)
+        XCTAssertNil(workspace.error)
+        guard workspace.projectURL == url else {
+            XCTFail("Проект не открылся для сохранения в исходный файл")
+            return
+        }
+        let originalSheet = try XCTUnwrap(workspace.activeSheet)
+        workspace.newWorksheet()
+        workspace.addReport()
+        let saved = try XCTUnwrap(workspace.project)
+        XCTAssertTrue(workspace.dirty)
+        XCTAssertTrue(workspace.save())
+        XCTAssertFalse(workspace.dirty)
+        XCTAssertEqual(saved.workbook.sheets.first, originalSheet)
+        XCTAssertEqual(saved.workbook.sheets.count, 2)
+        XCTAssertEqual(saved.reports.count, 1)
+
+        let reopened = Workspace()
+        reopened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !reopened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(reopened.loading)
+        XCTAssertNil(reopened.error)
+        XCTAssertEqual(reopened.project?.workbook, saved.workbook)
+        XCTAssertEqual(reopened.project?.reports, saved.reports)
+    }
+
     func testWorkspaceToolbarsShowAndHideIndependently() {
         XCTAssertEqual(WorkspaceToolbar.allCases.count, 13)
         var visibility = WorkspaceToolbar.defaultVisibility
@@ -74,6 +3467,97 @@ final class WorkspaceNavigationTests: XCTestCase {
                                                                     rows: [["Rating", "69.8"]]))
         XCTAssertTrue(pdf.string?.contains("Average") == true)
         XCTAssertTrue(pdf.string?.contains("69.8") == true)
+    }
+
+    func testLongReportPrintsEveryTextLineWithinPageBounds() throws {
+        let rows = (0..<120).map { [String(format: "Record-%04d", $0), String(format: "Value-%04d", $0)] }
+        let pdf = try WorkspacePrinting.report(AnalysisResultsTable(header: ["Sample", "Value"], rows: rows))
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        for row in rows {
+            for value in row {
+                let matches = pdf.findString(value, withOptions: [])
+                let complete = matches.filter { selection in
+                    selection.pages.contains { page in
+                        page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(selection.bounds(for: page))
+                    }
+                }
+                XCTAssertEqual(complete.count, 1, value)
+            }
+        }
+    }
+
+    func testReportKeepsMultilineCellTextVisible() throws {
+        let rows = (0..<50).map { [String(format: "First-%04d\nSecond-%04d", $0, $0)] }
+        let pdf = try WorkspacePrinting.report(AnalysisResultsTable(header: ["Sample"], rows: rows))
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        for index in 0..<50 {
+            for prefix in ["First", "Second"] {
+                let value = String(format: "%@-%04d", prefix, index)
+                let complete = pdf.findString(value, withOptions: []).filter { selection in
+                    selection.pages.contains { page in
+                        page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(selection.bounds(for: page))
+                    }
+                }
+                XCTAssertEqual(complete.count, 1, value)
+            }
+        }
+    }
+
+    func testReportKeepsLargeTextOnOnePage() throws {
+        let pdf = try WorkspacePrinting.report(VStack(spacing: 3) {
+            ForEach(0..<15, id: \.self) { index in
+                Text(String(format: "Large-%04d", index)).font(.system(size: 80))
+            }
+        })
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        for index in 0..<15 {
+            let value = String(format: "Large-%04d", index)
+            let complete = pdf.findString(value, withOptions: []).filter { selection in
+                selection.pages.contains { page in
+                    page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(selection.bounds(for: page))
+                }
+            }
+            XCTAssertEqual(complete.count, 1, value)
+        }
+    }
+
+    func testReportRejectsTextTallerThanPrintablePage() {
+        XCTAssertThrowsError(try WorkspacePrinting.report(Text("Oversize").font(.system(size: 700)))) {
+            XCTAssertTrue($0.localizedDescription.contains("не помещается на странице"))
+        }
+    }
+
+    func testReportPreservesTallGraphicAcrossPages() throws {
+        let pdf = try WorkspacePrinting.report(VStack(spacing: 0) {
+            ForEach(0..<85, id: \.self) { index in
+                (index.isMultiple(of: 2) ? Color(red: 1, green: 0, blue: 0) : Color(red: 0, green: 0, blue: 1))
+                    .frame(width: 200, height: 10)
+            }
+        })
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        var bands: [(isRed: Bool, height: Int)] = []
+        for index in 0..<pdf.pageCount {
+            let page = try XCTUnwrap(pdf.page(at: index))
+            let image = page.thumbnail(of: NSSize(width: 842, height: 595), for: .mediaBox)
+            let cgImage = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            let bitmap = NSBitmapImageRep(cgImage: cgImage)
+            for y in 0..<bitmap.pixelsHigh {
+                guard let color = bitmap.colorAt(x: bitmap.pixelsWide / 2, y: y)?.usingColorSpace(.sRGB) else { continue }
+                let isRed = color.redComponent > 0.7 && color.greenComponent < 0.4 && color.blueComponent < 0.4
+                let isBlue = color.blueComponent > 0.7 && color.greenComponent < 0.5 && color.redComponent < 0.4
+                guard isRed || isBlue else { continue }
+                if let last = bands.indices.last, bands[last].isRed == isRed {
+                    bands[last].height += 1
+                } else {
+                    bands.append((isRed, 1))
+                }
+            }
+        }
+        XCTAssertEqual(bands.count, 85)
+        for (index, band) in bands.enumerated() {
+            XCTAssertEqual(band.isRed, index.isMultiple(of: 2))
+            XCTAssertEqual(Double(band.height), 10, accuracy: 2)
+        }
     }
 
     func testSavingOptimizerSettingsCanBeUndoneAndRedone() throws {
@@ -198,5 +3682,33 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertNil(workspace.activeOutput)
         XCTAssertNil(workspace.comparedOutput)
         XCTAssertEqual(workspace.paneMode, .dataAndOutput)
+    }
+}
+
+@MainActor
+private struct GraphRouteProbe: View {
+    @Environment(\.openWindow) private var openWindow
+    let workspace: Workspace
+    let method: WorkspaceAnalysisMethod
+    var reopen = false
+
+    var body: some View {
+        Text("Проверка маршрута")
+            .onAppear {
+                if reopen { WorkspaceDialogLauncher(action: openWindow, workspace: workspace).reopen() }
+                else { WorkspaceToolbarRouter(workspace: workspace, openWindow: openWindow).run(.analysis(method)) }
+            }
+    }
+}
+
+@MainActor
+private struct LiveGraphBuilderProbe: View {
+    let workspace: Workspace
+    var kind = GraphBuilder.Kind.histogram
+    var body: some View {
+        if let sheet = workspace.activeSheet {
+            GraphBuilderDialog(workspace: workspace, sheet: sheet, projectID: workspace.projectID, initialKind: kind)
+                .id("\(workspace.projectID)-\(sheet.id)-\(kind.rawValue)")
+        }
     }
 }

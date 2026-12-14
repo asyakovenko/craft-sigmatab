@@ -3,7 +3,7 @@ import Foundation
 public struct MarginalPlot {
     public static let title = "Диаграмма рассеяния с распределениями"
 
-    public enum Style: Int, CaseIterable {
+    public enum Style: Int, CaseIterable, Codable {
         case histogram = 1, box, dots
         public var title: String {
             switch self {
@@ -14,7 +14,7 @@ public struct MarginalPlot {
         }
     }
 
-    public enum Margins: Int, CaseIterable {
+    public enum Margins: Int, CaseIterable, Codable {
         case both, x, y, none
         public var title: String {
             switch self {
@@ -43,6 +43,29 @@ public struct MarginalPlot {
         public let yEnd: Double
     }
 
+    public struct SymbolStyle: Hashable {
+        public let type: Int?
+        public let color: Int?
+        public let size: Double?
+    }
+
+    public struct AxisDisplay: Equatable, Sendable {
+        public let line: Bool
+        public let majorTicks: Bool
+        public let majorLabels: Bool
+        public let minorTicks: Bool
+        public init(line: Bool, majorTicks: Bool, majorLabels: Bool, minorTicks: Bool) {
+            self.line = line; self.majorTicks = majorTicks; self.majorLabels = majorLabels; self.minorTicks = minorTicks
+        }
+        static let lowDefault = AxisDisplay(line: true, majorTicks: true, majorLabels: true, minorTicks: false)
+        static let highDefault = AxisDisplay(line: true, majorTicks: false, majorLabels: false, minorTicks: false)
+        var cells: [Cell] { [line, majorTicks, majorLabels, minorTicks].map { .number($0 ? 1 : 0) } }
+        init(_ cells: ArraySlice<Cell>) {
+            let values = cells.map { $0.number == 1 }
+            self.init(line: values[0], majorTicks: values[1], majorLabels: values[2], minorTicks: values[3])
+        }
+    }
+
     public struct Axis {
         public let name: String
         public let dateDisplay: Column.DateDisplay?
@@ -52,6 +75,11 @@ public struct MarginalPlot {
         public let grid: Bool
         public let minorGrid: Bool
         public let references: [Double]
+        public let ticks: [Double]?
+        public let majorTickCount: Int?
+        public let minorTickCount: Int?
+        public let lowDisplay: AxisDisplay
+        public let highDisplay: AxisDisplay
     }
 
     private enum Section: String, CaseIterable {
@@ -60,18 +88,38 @@ public struct MarginalPlot {
         case groups = "PLOT · Группы", regression = "PLOT · Линии регрессии"
         case x = "MARGPLOT · Распределение X", y = "MARGPLOT · Распределение Y"
         case xReferences = "MARGPLOT · Опорные линии X", yReferences = "MARGPLOT · Опорные линии Y"
+        case decoration = "MARGPLOT · Подписи"
+        case scale = "MARGPLOT · Границы шкал"
+        case xTicks = "MARGPLOT · Деления X", yTicks = "MARGPLOT · Деления Y"
+        case majorTicks = "MARGPLOT · Число основных делений"
+        case minorTicks = "MARGPLOT · Дополнительные деления"
+        case lowDisplay = "MARGPLOT · Нижняя и левая шкалы"
+        case highDisplay = "MARGPLOT · Верхняя и правая шкалы"
+        case symbol = "MARGPLOT · Символ"
+        case pointSymbols = "PLOT · Символы точек"
     }
 
     private static let binsHeader = ["Нижняя граница", "Верхняя граница", "Частота"]
     private static let boxHeader = ["Нижний ус", "Q1", "Медиана", "Q3", "Верхний ус", "Выброс"]
     private static let referenceHeader = ["Значение"]
     private static let regressionHeaders = ["Группа", "X начала", "Y начала", "X конца", "Y конца"]
+    private static let lowDisplayHeaders = ["X линия", "X отметки", "X подписи", "X мелкие", "Y линия", "Y отметки", "Y подписи", "Y мелкие"]
+    private static func minorGridFits(_ count: Int?, majorCount: Int, enabled: Bool) -> Bool {
+        // shortcut: максимум 32 000 дополнительных линий на ось; расширять после проверки производительности.
+        guard enabled, let count else { return true }
+        return count <= 32_000 / max(1, majorCount - 1)
+    }
     public let points: [Point]
     public let observationRows: [Int]?
     public let groupLabels: [String]
     public let groupTitle: String?
     public let regressionLines: [RegressionLine]
     public let showsSymbols: Bool
+    public let showsHistogramLabels: Bool
+    public let symbolStyle: SymbolStyle?
+    public let pointSymbols: [SymbolStyle]?
+    public let subtitles: [String]
+    public let footnotes: [String]
     public let style: Style
     public let margins: Margins
     public let x: Axis
@@ -91,11 +139,95 @@ public struct MarginalPlot {
         }
     }
 
+    public init?(importedGraph graph: MinitabProjectGraph) {
+        guard graph.marginalHistogram == true, let xy = graph.xy, xy.series.count == 1,
+              !xy.connected, xy.referenceX == nil, xy.referenceY == nil,
+              xy.equalityLine != true, xy.separatePanels != true,
+              xy.xBounds?.isValid != false, xy.yBounds?.isValid != false,
+              (xy.xBounds == nil) == (xy.yBounds == nil),
+              let histograms = graph.histograms, histograms.count == 2,
+              histograms[0].xAxis == xy.xAxis, histograms[1].xAxis == xy.yAxis,
+              histograms.allSatisfy({ $0.panels.count == 1 && $0.panels[0].fit.isEmpty }) else { return nil }
+        let scatter = MinitabProjectTable(section: Section.scatter.rawValue, title: "1 0 - - 0 0",
+            headers: [xy.xAxis, xy.yAxis, "Частота"],
+            rows: xy.series[0].points.map { [.number($0.x), .number($0.y), .number(1)] })
+        func panel(_ section: Section, _ histogram: MinitabProjectGraph.Histogram) -> MinitabProjectTable {
+            MinitabProjectTable(section: section.rawValue, title: nil, headers: Self.binsHeader,
+                rows: histogram.panels[0].bins.map { [.number($0.lower), .number($0.upper), .number(Double($0.count))] })
+        }
+        var tables = [scatter, panel(.x, histograms[0]), panel(.y, histograms[1])]
+        if let x = xy.xBounds, let y = xy.yBounds, x.isValid, y.isValid {
+            tables.append(.init(section: Section.scale.rawValue, title: nil,
+                headers: ["X от", "X до", "Y от", "Y до"],
+                rows: [[.number(x.lower), .number(x.upper), .number(y.lower), .number(y.upper)]]))
+        }
+        self.init(tables: tables)
+    }
+
     public init?(tables: [MinitabProjectTable]) {
         var parts: [Section: MinitabProjectTable] = [:]
         for table in tables {
             guard let key = table.section.flatMap(Section.init(rawValue:)) else { continue }
             guard parts.updateValue(table, forKey: key) == nil else { return nil }
+        }
+        if let symbol = parts[.symbol] {
+            guard symbol.title == nil, symbol.headers == ["Тип", "Цвет", "Размер"],
+                  symbol.rows.count == 1, let row = symbol.rows.first, row.count == 3,
+                  row.contains(where: { $0 != .missing }) else { return nil }
+            let type = row[0].number.flatMap(Int.init(exactly:))
+            let color = row[1].number.flatMap(Int.init(exactly:))
+            let size = row[2].number
+            guard (row[0] == .missing || type.map({ (1...30).contains($0) }) == true),
+                  (row[1] == .missing || color.map(BubblePlot.validColor) == true),
+                  (row[2] == .missing || size.map({ $0.isFinite && (0.01...100).contains($0) }) == true) else { return nil }
+            symbolStyle = .init(type: type, color: color, size: size)
+        } else {
+            symbolStyle = nil
+        }
+        let decoration = parts[.decoration]
+        var subtitles: [String] = [], footnotes: [String] = []
+        if let decoration {
+            guard decoration.title == nil, decoration.headers == ["Тип", "Текст"], !decoration.rows.isEmpty else { return nil }
+            for row in decoration.rows {
+                guard row.count == 2, case .text(let kind) = row[0], case .text(let value) = row[1] else { return nil }
+                switch kind {
+                case "SUBTITLE": subtitles.append(value)
+                case "FOOTNOTE": footnotes.append(value)
+                default: return nil
+                }
+            }
+        }
+        self.subtitles = subtitles
+        self.footnotes = footnotes
+        let scale = parts[.scale]
+        if let scale {
+            guard scale.title == nil, scale.headers == ["X от", "X до", "Y от", "Y до"],
+                  scale.rows.count == 1, scale.rows[0].count == 4,
+                  scale.rows[0].contains(where: { $0 != .missing }),
+                  scale.rows[0].allSatisfy({ $0 == .missing || $0.number?.isFinite == true }) else { return nil }
+        }
+        let majorTicks = parts[.majorTicks]
+        if let majorTicks {
+            guard majorTicks.title == nil, majorTicks.headers == ["X", "Y"], majorTicks.rows.count == 1,
+                  majorTicks.rows[0].count == 2, majorTicks.rows[0].contains(where: { $0 != .missing }),
+                  majorTicks.rows[0].allSatisfy({ cell in
+                      cell == .missing || cell.number.flatMap(Int.init(exactly:)).map { (2...2048).contains($0) } == true
+                  }) else { return nil }
+        }
+        let minorTicks = parts[.minorTicks]
+        if let minorTicks {
+            guard minorTicks.title == nil, minorTicks.headers == ["X", "Y"], minorTicks.rows.count == 1,
+                  minorTicks.rows[0].count == 2, minorTicks.rows[0].contains(where: { $0 != .missing }),
+                  minorTicks.rows[0].allSatisfy({ cell in
+                      cell == .missing || cell.number.flatMap(Int.init(exactly:)).map { (0...WorkbookReading.maxCells).contains($0) } == true
+                  }) else { return nil }
+        }
+        let lowDisplay = parts[.lowDisplay]
+        let highDisplay = parts[.highDisplay]
+        for display in [lowDisplay, highDisplay].compactMap({ $0 }) {
+            guard display.title == nil, display.headers == Self.lowDisplayHeaders,
+                  display.rows.count == 1, display.rows[0].count == 8,
+                  display.rows[0].allSatisfy({ $0.number == 0 || $0.number == 1 }) else { return nil }
         }
         let grouping = parts[.groups]
         let labels = grouping?.rows.compactMap { row -> String? in
@@ -106,12 +238,14 @@ public struct MarginalPlot {
         let width = grouping == nil ? 3 : 4
         guard let scatter = parts[.scatter], scatter.headers.count == width,
               (1...WorkbookReading.maxCells / width).contains(scatter.rows.count),
-              let settings = scatter.title?.split(separator: " "), settings.count == 6 || settings.count == 7,
+              let settings = scatter.title?.split(separator: " "), (6...8).contains(settings.count),
               let styleCode = Int(settings[0]), let style = Style(rawValue: styleCode),
               let sideCode = Int(settings[1]), let margins = Margins(rawValue: sideCode) else { return nil }
         let symbols = settings.count == 6 || settings[6] == "1"
-        guard settings.count == 6 || settings[6] == "0" || settings[6] == "1",
-              margins == .none || (grouping == nil && parts[.regression] == nil && settings.count == 6) else { return nil }
+        let histogramLabels = settings.count == 8
+        guard (settings.count == 6 || settings[6] == "0" || settings[6] == "1"),
+              (!histogramLabels || (settings[7] == "1" && symbols && margins != .none)),
+              margins == .none || (grouping == nil && parts[.regression] == nil && (settings.count == 6 || histogramLabels)) else { return nil }
         let points = scatter.rows.compactMap { row -> Point? in
             guard row.count == width, let x = row[0].number, x.isFinite, let y = row[1].number, y.isFinite,
                   let raw = row[2].number, let count = Int(exactly: raw), (1...WorkbookReading.maxCells).contains(count) else { return nil }
@@ -120,6 +254,22 @@ public struct MarginalPlot {
             return .init(x: x, y: y, count: count, group: group)
         }
         guard points.count == scatter.rows.count else { return nil }
+        if let symbols = parts[.pointSymbols] {
+            guard margins == .none, symbols.title == nil, symbols.headers == ["Тип", "Цвет", "Размер"],
+                  symbols.rows.count == points.count else { return nil }
+            var styles: [SymbolStyle] = []
+            for row in symbols.rows {
+                guard row.count == 3 else { return nil }
+                let type = row[0].number.flatMap(Int.init(exactly:))
+                let color = row[1].number.flatMap(Int.init(exactly:))
+                let size = row[2].number
+                guard (row[0] == .missing || type.map({ (1...30).contains($0) }) == true),
+                      (row[1] == .missing || color.map(BubblePlot.validColor) == true),
+                      (row[2] == .missing || size.map({ $0.isFinite && (0.01...100).contains($0) }) == true) else { return nil }
+                styles.append(.init(type: type, color: color, size: size))
+            }
+            pointSymbols = styles
+        } else { pointSymbols = nil }
         let sourceRows = parts[.observationRows]?.rows.compactMap { row -> Int? in
             guard row.count == 1, let number = row.first?.number, let index = Int(exactly: number),
                   (1...WorkbookReading.maxCells).contains(index) else { return nil }
@@ -160,6 +310,16 @@ public struct MarginalPlot {
             let lines = parts[horizontal ? .xReferences : .yReferences]
             let references = lines?.rows.compactMap { $0.first?.number }.filter(\.isFinite) ?? []
             guard lines == nil || (lines?.headers == Self.referenceHeader && references.count == lines?.rows.count && references.count <= 2048) else { return nil }
+            let tickTable = parts[horizontal ? .xTicks : .yTicks]
+            let ticks = tickTable?.rows.compactMap { $0.count == 1 ? $0[0].number : nil }.filter(\.isFinite)
+            guard tickTable == nil || (tickTable?.title == nil && tickTable?.headers == Self.referenceHeader &&
+                  ticks?.count == tickTable?.rows.count && (1...2048).contains(ticks?.count ?? 0)) else { return nil }
+            let majorCount = majorTicks?.rows[0][horizontal ? 0 : 1].number.flatMap(Int.init(exactly:))
+            guard majorCount == nil || ticks == nil else { return nil }
+            let minorCount = minorTicks?.rows[0][horizontal ? 0 : 1].number.flatMap(Int.init(exactly:))
+            let display = lowDisplay.map { AxisDisplay($0.rows[0][horizontal ? 0..<4 : 4..<8]) } ?? .lowDefault
+            let high = highDisplay.map { AxisDisplay($0.rows[0][horizontal ? 0..<4 : 4..<8]) } ?? .highDefault
+            guard Self.minorGridFits(minorCount, majorCount: ticks?.count ?? majorCount ?? 16, enabled: grid & 2 != 0 || display.minorTicks || high.minorTicks) else { return nil }
             var bins: [HistogramBin] = []
             var box: BoxPlotSummary?
             if let panel {
@@ -190,9 +350,16 @@ public struct MarginalPlot {
             // A reference outside the observed range remains visible.
             minimum = min(minimum, references.min() ?? minimum)
             maximum = max(maximum, references.max() ?? maximum)
-            guard let domain = Self.paddedDomain(minimum: minimum, maximum: maximum) else { return nil }
+            minimum = min(minimum, ticks?.min() ?? minimum)
+            maximum = max(maximum, ticks?.max() ?? maximum)
+            guard let automatic = Self.paddedDomain(minimum: minimum, maximum: maximum) else { return nil }
+            let start = horizontal ? 0 : 2
+            let lower = scale?.rows[0][start].number ?? automatic.lowerBound
+            let upper = scale?.rows[0][start + 1].number ?? automatic.upperBound
+            guard lower.isFinite, upper.isFinite, upper > lower, (upper - lower).isFinite else { return nil }
+            let domain = lower...upper
             return .init(name: scatter.headers[horizontal ? 0 : 1], dateDisplay: date, domain: domain,
-                         bins: bins, box: box, grid: grid & 1 != 0, minorGrid: grid & 2 != 0, references: references)
+                         bins: bins, box: box, grid: grid & 1 != 0, minorGrid: grid & 2 != 0, references: references, ticks: ticks, majorTickCount: majorCount, minorTickCount: minorCount, lowDisplay: display, highDisplay: high)
         }
 
         guard let x = axis(true, values: points.map(\.x) + lines.flatMap { [$0.xStart, $0.xEnd] }, visible: margins.showsX),
@@ -206,6 +373,7 @@ public struct MarginalPlot {
         self.groupTitle = grouping?.title
         self.regressionLines = lines
         self.showsSymbols = symbols
+        self.showsHistogramLabels = histogramLabels
     }
 
     static func paddedDomain(minimum: Double, maximum: Double) -> ClosedRange<Double>? {
@@ -223,6 +391,30 @@ public struct MarginalPlot {
         var regress = false
         var regressByGroup = false
         var showsSymbols = true
+        var showsHistogramLabels = false
+        var symbolType: Int?
+        var symbolColor: Int?
+        var symbolSize: Double?
+        var symbolTypes: [Int?]?
+        var symbolColors: [Int?]?
+        var symbolSizes: [Double?]?
+        var symbolGroupMode = false
+        var subtitles: [String] = []
+        var footnotes: [String] = []
+        var xMinimum: Double?
+        var xMaximum: Double?
+        var yMinimum: Double?
+        var yMaximum: Double?
+        var xTicks: [Double]?
+        var yTicks: [Double]?
+        var xMajorTickCount: Int?
+        var yMajorTickCount: Int?
+        var xMinorTickCount: Int?
+        var yMinorTickCount: Int?
+        var xLowDisplay: AxisDisplay?
+        var yLowDisplay: AxisDisplay?
+        var xHighDisplay: AxisDisplay?
+        var yHighDisplay: AxisDisplay?
         var xLabel: String?
         var yLabel: String?
         var xGrid = true
@@ -273,6 +465,10 @@ public struct MarginalPlot {
 
     static func tables(x: Column, y: Column, frequency: Column?, selectedRows: Set<Int>?, exclude: Bool,
                        options: Options, cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
+        guard minorGridFits(options.xMinorTickCount, majorCount: options.xTicks?.count ?? options.xMajorTickCount ?? 16, enabled: options.xMinorGrid || options.xLowDisplay?.minorTicks == true || options.xHighDisplay?.minorTicks == true),
+              minorGridFits(options.yMinorTickCount, majorCount: options.yTicks?.count ?? options.yMajorTickCount ?? 16, enabled: options.yMinorGrid || options.yLowDisplay?.minorTicks == true || options.yHighDisplay?.minorTicks == true) else {
+            throw SigmaError.invalid("Слишком много дополнительных отметок или линий сетки. Уменьшите число основных или дополнительных делений.")
+        }
         let length = x.dataRowCount
         guard x.kind != .text, y.kind != .text, length == y.dataRowCount,
               frequency == nil || (frequency?.kind == .numeric && frequency?.dataRowCount == length) else {
@@ -348,7 +544,8 @@ public struct MarginalPlot {
         let xGrid = (options.xGrid ? 1 : 0) + (options.xMinorGrid ? 2 : 0)
         let yGrid = (options.yGrid ? 1 : 0) + (options.yMinorGrid ? 2 : 0)
         var codes = [String(options.style.rawValue), String(options.margins.rawValue), dateCode(x), dateCode(y), String(xGrid), String(yGrid)]
-        if !options.showsSymbols { codes.append("0") }
+        if options.showsHistogramLabels { codes += ["1", "1"] }
+        else if !options.showsSymbols { codes.append("0") }
         var tables = [MinitabProjectTable(section: Section.scatter.rawValue, title: codes.joined(separator: " "),
                                          headers: [options.xLabel ?? x.name, options.yLabel ?? y.name, "Частота"] + (grouping ? ["Группа"] : []),
                                          rows: points.map { point in
@@ -401,6 +598,56 @@ public struct MarginalPlot {
         for (section, values) in [(Section.xReferences, options.xReferences), (.yReferences, options.yReferences)] where !values.isEmpty {
             tables.append(.init(section: section.rawValue, title: nil, headers: Self.referenceHeader,
                                 rows: values.map { [.number($0)] }))
+        }
+        let decorations = options.subtitles.map { [Cell.text("SUBTITLE"), .text($0)] }
+            + options.footnotes.map { [Cell.text("FOOTNOTE"), .text($0)] }
+        if !decorations.isEmpty {
+            tables.append(.init(section: Section.decoration.rawValue, title: nil, headers: ["Тип", "Текст"], rows: decorations))
+        }
+        let scale: [Cell] = [options.xMinimum, options.xMaximum, options.yMinimum, options.yMaximum].map { $0.map(Cell.number) ?? .missing }
+        if scale.contains(where: { $0 != .missing }) {
+            tables.append(.init(section: Section.scale.rawValue, title: nil, headers: ["X от", "X до", "Y от", "Y до"], rows: [scale]))
+        }
+        for (section, values) in [(Section.xTicks, options.xTicks), (.yTicks, options.yTicks)] {
+            if let values {
+                tables.append(.init(section: section.rawValue, title: nil, headers: Self.referenceHeader, rows: values.map { [.number($0)] }))
+            }
+        }
+        let major: [Cell] = [options.xMajorTickCount, options.yMajorTickCount].map { $0.map { .number(Double($0)) } ?? .missing }
+        if major.contains(where: { $0 != .missing }) {
+            tables.append(.init(section: Section.majorTicks.rawValue, title: nil, headers: ["X", "Y"], rows: [major]))
+        }
+        let minor: [Cell] = [options.xMinorTickCount, options.yMinorTickCount].map { $0.map { .number(Double($0)) } ?? .missing }
+        if minor.contains(where: { $0 != .missing }) {
+            tables.append(.init(section: Section.minorTicks.rawValue, title: nil, headers: ["X", "Y"], rows: [minor]))
+        }
+        if options.xLowDisplay != nil || options.yLowDisplay != nil {
+            tables.append(.init(section: Section.lowDisplay.rawValue, title: nil, headers: lowDisplayHeaders,
+                                rows: [(options.xLowDisplay ?? .lowDefault).cells + (options.yLowDisplay ?? .lowDefault).cells]))
+        }
+        if options.xHighDisplay != nil || options.yHighDisplay != nil {
+            tables.append(.init(section: Section.highDisplay.rawValue, title: nil, headers: lowDisplayHeaders,
+                                rows: [(options.xHighDisplay ?? .highDefault).cells + (options.yHighDisplay ?? .highDefault).cells]))
+        }
+        let symbol: [Cell] = [options.symbolType.map { .number(Double($0)) } ?? .missing,
+                              options.symbolColor.map { .number(Double($0)) } ?? .missing,
+                              options.symbolSize.map(Cell.number) ?? .missing]
+        if symbol.contains(where: { $0 != .missing }) {
+            tables.append(.init(section: Section.symbol.rawValue, title: nil, headers: ["Тип", "Цвет", "Размер"], rows: [symbol]))
+        }
+        if options.symbolTypes != nil || options.symbolColors != nil || options.symbolSizes != nil {
+            func value<T>(_ values: [T?]?, at index: Int) -> T? {
+                guard let values, !values.isEmpty else { return nil }
+                let slot = values.count == 1 ? 0 : index
+                return values.indices.contains(slot) ? values[slot] : nil
+            }
+            let rows: [[Cell]] = points.enumerated().map { index, point in
+                let slot = options.symbolGroupMode ? point.group : Int(sourceRows[index][0].number!) - 1
+                return [value(options.symbolTypes, at: slot).map { .number(Double($0)) } ?? .missing,
+                        value(options.symbolColors, at: slot).map { .number(Double($0)) } ?? .missing,
+                        value(options.symbolSizes, at: slot).map(Cell.number) ?? .missing]
+            }
+            tables.append(.init(section: Section.pointSymbols.rawValue, title: nil, headers: ["Тип", "Цвет", "Размер"], rows: rows))
         }
         guard tables.reduce(0, { $0 + $1.rows.count * $1.headers.count }) <= WorkbookReading.maxCells,
               MarginalPlot(tables: tables) != nil else { throw Statistics.rangeError }

@@ -3,6 +3,64 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testGraphWhereKeepsOnlyActualColumnDependencies() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Z,Filter,Group,Unused\n0,0,2,1,A,0\n1,0,7,1,A,0\n4,0,3,1,A,0\n0,3,4,1,A,0\n1,3,9,1,A,0\n4,3,5,0,A,0".utf8), name: "Where")
+        let verbs = ["TSPLOT C1", "ARGRAPH C1", "PLOT C2*C1", "MARGPLOT C2 * C1",
+                     "BUBBLEPLOT C2 * C1;\nBSIZE C3", "DOTPLOT C1", "INDPLOT C1",
+                     "PLTX C3*C2*C1", "SURFACEPLOT C3*C2*C1", "CONTOURPLOT C3*C2*C1"]
+        for command in verbs {
+            let execution = try SessionCommands.execute(command + ";\nINCLUDE;\nWHERE 'C4 > 0 AND C5 = \"A\"'.", workbook: book, sheetID: 0)
+            XCTAssertNil(execution.issue, command)
+            let report = try XCTUnwrap(execution.reports.first, command)
+            XCTAssertEqual(report.minitabSourceColumns?.filter { $0 == "C4" }.count, 1, command)
+            XCTAssertEqual(report.minitabSourceColumns?.filter { $0 == "C5" }.count, 1, command)
+            XCTAssertFalse(report.minitabSourceColumns?.contains("C6") ?? true, command)
+            let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: [report]).encode())
+            XCTAssertEqual(project.runs.first?.minitabSourceColumns, report.minitabSourceColumns, command)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            do {
+                let bytes = try MinitabProjectWriting.encode(project)
+                try bytes.write(to: url)
+                let restored = try XCTUnwrap(WorkbookReading.openProject(url).runs.first, command)
+                XCTAssertEqual(restored.minitabSourceColumns, report.minitabSourceColumns, command)
+            } catch { XCTFail("\(command): \(error)") }
+        }
+        let name = try SessionCommands.execute("TSPLOT C1;\nINCLUDE;\nWHERE \"'Filter' > 0 AND C4 > 0\".", workbook: book, sheetID: 0)
+        XCTAssertNil(name.issue)
+        XCTAssertEqual(name.reports.first?.minitabSourceColumns?.filter { $0 == "C4" }.count, 1)
+        let overwritten = try SessionCommands.execute("TSPLOT C1;\nINCLUDE;\nWHERE 'C4 > 0';\nEXCLUDE;\nROWS 1.", workbook: book, sheetID: 0)
+        XCTAssertNil(overwritten.issue)
+        XCTAssertFalse(overwritten.reports.first?.minitabSourceColumns?.contains("C4") ?? false)
+        let expression = try SessionCalculator.evaluateFormulaWithSources("IF(C4 > 0, C1, C2)", in: book.sheets[0], cancellation: {})
+        XCTAssertEqual(expression.columns, ["C4", "C1", "C2"])
+        XCTAssertEqual(expression.value.cells.map(\.number), [0, 1, 4, 0, 1, 3])
+        let indexed = try SessionCalculator.evaluateFormulaWithSources("C4[C6[1] + 1]", in: book.sheets[0], cancellation: {})
+        XCTAssertEqual(indexed.columns, ["C6", "C4"])
+        XCTAssertEqual(indexed.value.cells.first?.number, 1)
+    }
+
+    func testDistributionGraphWhereKeepsConditionSourcesAndLastSelection() throws {
+        let data = "Value,Group,Filter,Unused\n1,A,1,9\n2,A,1,9\n4,A,1,9\n5,B,1,9\n7,B,1,9\n8,B,0,9"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Where")
+        for graph in ["ECDF C1;\nCONNECT C2", "PPLOT C1;\nSYMBOL C2;\nFITD C2"] {
+            let command = graph + ";\nINCLUDE;\nWHERE 'C3 > 0 AND (C2 = \"A\" OR C2 = \"B\")'."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue, graph)
+            let report = try XCTUnwrap(result.reports.first, graph)
+            XCTAssertEqual(report.minitabSourceColumns, ["C1", "C2", "C3"], graph)
+            let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: [report]).encode())
+            XCTAssertEqual(project.runs.first?.minitabSourceColumns, report.minitabSourceColumns, graph)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(project).write(to: url)
+            XCTAssertEqual(try WorkbookReading.openProject(url).runs.first?.minitabSourceColumns, report.minitabSourceColumns, graph)
+            let replaced = try SessionCommands.execute(graph + ";\nINCLUDE;\nWHERE 'C3 > 0';\nEXCLUDE;\nROWS 6.", workbook: book, sheetID: 0)
+            XCTAssertNil(replaced.issue, graph)
+            XCTAssertEqual(replaced.reports.first?.minitabSourceColumns, ["C1", "C2"], graph)
+        }
+    }
+
     func testScatterPlotRetainsSourceRowsThroughMissingPairsAndExplicitFilters() throws {
         let data = "X,Y\n1,10\n2,*\n3,30\n3,30\n5,50"
         let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Brush")
@@ -100,6 +158,91 @@ final class SessionCommandsTests: XCTestCase {
         XCTAssertNil(result.issue)
         XCTAssertEqual(result.worksheet.columns.first?.numbers, [7, 8])
         XCTAssertEqual(result.history.filter { $0.text.hasPrefix("LET C1") }.count, 3)
+    }
+
+    func testWorksheetSaveUsesExecDirectoryAndTheSheetAtCommandTime() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let nested = root.appending(path: "nested", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = #"""
+            SET C1
+              1 2
+            END
+            WSAVE "worksheet snapshot".
+            LET C1 = C1 + 10
+            """#
+        try source.write(to: nested.appending(path: "save.mtb"), atomically: false, encoding: .utf8)
+        let sheet = Worksheet(id: 1, name: "Original", rowCount: 0, columns: [])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let result = try SessionCommands.execute(#"EXECUTE "nested/save.mtb"."#, workbook: book, sheetID: sheet.id,
+                                                 execDirectory: root)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.first?.numbers, [11, 12])
+        let export = try XCTUnwrap(result.worksheetExports.first)
+        let destination = nested.appending(path: "worksheet snapshot.MWX").standardizedFileURL
+        XCTAssertEqual(result.worksheetExports.count, 1)
+        XCTAssertEqual(export.destination, destination)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+        try Data("previous".utf8).write(to: destination)
+        try export.write()
+        let saved = try WorkbookReading.read(destination)
+        XCTAssertEqual(saved.sheets.first?.columns.first?.numbers, [1, 2])
+        XCTAssertEqual(book.sheets.first?.columns.count, 0)
+
+        let protected = nested.appending(path: "protected.MWX")
+        try Data("protected".utf8).write(to: protected)
+        try FileManager.default.removeItem(at: destination)
+        try FileManager.default.createSymbolicLink(at: destination, withDestinationURL: protected)
+        XCTAssertThrowsError(try export.write())
+        XCTAssertEqual(try Data(contentsOf: protected), Data("protected".utf8))
+
+        let denied = try SessionCommands.execute(#"WSAVE "snapshot.MWX"."#, workbook: book, sheetID: sheet.id)
+        XCTAssertTrue(denied.issue?.contains("локальный каталог") == true)
+        XCTAssertTrue(denied.worksheetExports.isEmpty)
+        let alternateFormat = try SessionCommands.execute(#"WSAV "snapshot.csv"."#, workbook: book, sheetID: sheet.id,
+                                                          execDirectory: root)
+        XCTAssertTrue(alternateFormat.issue?.contains("MWX") == true)
+        XCTAssertTrue(alternateFormat.worksheetExports.isEmpty)
+    }
+
+    func testCDChangesRelativeExecAndWorksheetSaveWithoutChangingProcessDirectory() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let output = root.appending(path: "output set", directoryHint: .isDirectory)
+        try files.createDirectory(at: output, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        try #"WSAVE "sheet"."#.write(to: output.appending(path: "save.mtb"), atomically: false, encoding: .utf8)
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n".utf8), name: "Values")
+        let id = book.sheets[0].id
+        let processDirectory = files.currentDirectoryPath
+        let result = try SessionCommands.execute(#"""
+            CD "output set".
+            EXECUTE "save.mtb".
+            CD
+            CD ..
+            CD
+            """#, workbook: book, sheetID: id, execDirectory: root)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheetExports.map(\.destination), [output.appending(path: "sheet.MWX").standardizedFileURL])
+        XCTAssertEqual(result.reports.compactMap { $0.minitabTables?.first?.rows.first?.first },
+                       [.text(output.standardizedFileURL.path), .text(root.standardizedFileURL.path)])
+        XCTAssertEqual(result.workingDirectory?.path, root.standardizedFileURL.path)
+        let selected = try SessionCommands.execute(#"CD "output set"."#, workbook: book, sheetID: id, execDirectory: root)
+        XCTAssertNil(selected.issue)
+        let next = try SessionCommands.execute(#"WSAVE "retained.MWX"."#, workbook: book, sheetID: id,
+                                               execDirectory: root, workingDirectory: selected.workingDirectory)
+        XCTAssertNil(next.issue)
+        XCTAssertEqual(next.worksheetExports.map(\.destination),
+                       [output.appending(path: "retained.MWX").standardizedFileURL])
+        let invalid = try SessionCommands.execute(#"CD "missing"."#, workbook: book, sheetID: id,
+                                                  execDirectory: root, workingDirectory: selected.workingDirectory)
+        XCTAssertTrue(invalid.issue?.contains("не найден") == true)
+        XCTAssertEqual(invalid.workingDirectory, selected.workingDirectory)
+        let denied = try SessionCommands.execute("CD", workbook: book, sheetID: id, workingDirectory: root)
+        XCTAssertTrue(denied.issue?.contains("локальный каталог") == true)
+        XCTAssertNil(denied.workingDirectory)
+        XCTAssertEqual(files.currentDirectoryPath, processDirectory)
     }
 
     func testExecReportsNestedLocationAndKeepsCompletedCommands() throws {

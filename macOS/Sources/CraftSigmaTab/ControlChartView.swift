@@ -10,23 +10,52 @@ struct ControlChartView: View {
     var standardized = false
     var stacked = false
     var showsLimits = false
+    var segment: Range<Int>? = nil
     @State private var selectedIndex: Int?
     @State private var page = 0
     @State private var showsSignals = false
 
-    private var pageSize: Int { interactive ? 100 : max(1, series.points.count) }
-    private var start: Int { page * pageSize }
-    private var end: Int { min(series.points.count, start + pageSize) }
-    private var points: ArraySlice<ControlChartPoint> { series.points[start..<end] }
+    private var visiblePoints: ArraySlice<ControlChartPoint> {
+        let visible = series.visiblePoints
+        return segment.map { visible[$0] } ?? visible
+    }
+    private var pageSize: Int { interactive ? 100 : max(1, visiblePoints.count) }
+    private var currentPage: Int { min(page, max(0, (visiblePoints.count - 1) / pageSize)) }
+    private var start: Int { visiblePoints.startIndex + currentPage * pageSize }
+    private var end: Int { min(visiblePoints.endIndex, start + pageSize) }
+    private var points: ArraySlice<ControlChartPoint> { visiblePoints[start..<end] }
     private var selected: ControlChartPoint? { points.first { $0.index == selectedIndex } }
     private var hasSubgroups: Bool { subgroupMeans || series.kind == .mean || series.kind == .range || series.kind == .standardDeviation }
     private var attributeChart: Bool { series.kind.attributeCommand != nil }
+    private var lastLimitedPoint: ControlChartPoint? { points.last { $0.limits != nil } }
     private var borderLabels: [Double: String] {
-        guard attributeChart || stacked, let limits = points.last(where: { $0.limits != nil })?.limits else { return [:] }
+        if series.rareEventLabelsInside == true { return [:] }
+        if series.kind == .t || series.rareEventDisplayLines != nil,
+           let point = lastLimitedPoint, let limits = point.limits {
+            let lines = (series.rareEventDisplayLines ?? []).filter { $0.start <= point.index && point.index <= $0.end }
+            return rareEventBorderLabels(limits, lines: lines)
+        }
+        guard attributeChart || stacked, let limits = lastLimitedPoint?.limits else { return [:] }
         let centerLabel = stacked ? "CL" : (series.kind.attributeSymbol ?? series.kind.rawValue.uppercased())
         let lines = [("LCL", limits.lower), (centerLabel, limits.center), ("UCL", limits.upper)]
         return Dictionary(grouping: lines, by: { $0.1 }).mapValues { lines in
             lines.map { $0.0 }.joined(separator: "/") + " " + format(lines[0].1)
+        }
+    }
+
+    private var timeLimitLabels: [Double: String] {
+        guard series.kind == .t, series.rareEventLabelsInside != true,
+              let point = lastLimitedPoint, let limits = point.limits else { return [:] }
+        let bounds = (series.rareEventDisplayLines ?? []).filter {
+            $0.kind != .percentile && $0.start <= point.index && point.index <= $0.end
+        }
+        return rareEventBorderLabels(limits, lines: bounds)
+    }
+
+    private func rareEventBorderLabels(_ limits: ControlLimits, lines: [RareEventDisplayLine]) -> [Double: String] {
+        Dictionary(grouping: rareEventBands(limits, lines), by: { $0.1 }).mapValues { group in
+            let names = group.map { $0.0 }.joined(separator: "/")
+            return series.kind == .t ? names + " " + bandValue(group[0].1) : names
         }
     }
     private var stampedTicks: [Int] {
@@ -73,12 +102,33 @@ struct ControlChartView: View {
     }
 
     var body: some View {
-        let signals = series.signals
-        VStack(alignment: .leading, spacing: stacked ? 2 : 10) {
+        let ranges = segment == nil && series.rareEventSplit != nil ? series.visibleSegments : []
+        if ranges.count > 1 {
+            if interactive {
+                LazyVStack(alignment: .leading, spacing: 8) { segmentCharts(ranges) }
+            } else {
+                VStack(alignment: .leading, spacing: 8) { segmentCharts(ranges) }
+            }
+        } else {
+            chartBody
+        }
+    }
+
+    private func segmentCharts(_ ranges: [Range<Int>]) -> some View {
+        ForEach(ranges, id: \.lowerBound) { range in
+            ControlChartView(series: series, accent: accent, interactive: interactive, subgroupMeans: subgroupMeans,
+                             standardized: standardized, stacked: stacked, showsLimits: showsLimits, segment: range)
+        }
+    }
+
+    private var chartBody: some View {
+        let signals = visiblePoints.filter(\.isSignal)
+        return VStack(alignment: .leading, spacing: stacked ? 2 : 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title)
+                let heading = segment.map { "\(title) · \($0.lowerBound + 1)–\($0.upperBound)" } ?? title
+                Text(heading)
                     .font(stacked ? .caption.bold() : .headline)
-                    .accessibilityLabel(([title] + borderLabels.sorted { $0.key < $1.key }.map(\.value)).joined(separator: ", "))
+                    .accessibilityLabel(([heading] + borderLabels.sorted { $0.key < $1.key }.map(\.value)).joined(separator: ", "))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text("Сигналы: \(signals.count)").font(stacked ? .caption : .callout)
@@ -86,7 +136,22 @@ struct ControlChartView: View {
                     .monospacedDigit()
             }
             if points.contains(where: { $0.value != nil }) {
-                plot.padding(.top, points.first?.stage == nil ? 0 : 9)
+                HStack(spacing: 8) {
+                    plot
+                    let labels = timeLimitLabels
+                    if !labels.isEmpty {
+                        VStack(alignment: .leading, spacing: 3) {
+                            ForEach(labels.keys.sorted(by: >), id: \.self) { value in
+                                if let label = labels[value] {
+                                    Text(verbatim: label).font(.caption2.monospacedDigit())
+                                }
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                        .fixedSize()
+                    }
+                }
+                .padding(.top, points.first?.stage == nil ? 0 : 9)
             } else {
                 Text("На этом участке нет значений.")
                     .foregroundStyle(.secondary)
@@ -97,14 +162,14 @@ struct ControlChartView: View {
             } else if !stacked, (interactive && !attributeChart || showsLimits), let point = points.first(where: { $0.limits != nil }) {
                 details(point)
             }
-            if series.points.count > pageSize {
+            if visiblePoints.count > pageSize {
                 HStack {
-                    Button { setPage(page - 1) } label: { Image(systemName: "chevron.left") }
-                        .disabled(page == 0).accessibilityLabel("Предыдущие точки")
+                    Button { setPage(currentPage - 1) } label: { Image(systemName: "chevron.left") }
+                        .disabled(currentPage == 0).accessibilityLabel("Предыдущие точки")
                     Text("\(start + 1)–\(end) из \(series.points.count)")
                         .monospacedDigit()
-                    Button { setPage(page + 1) } label: { Image(systemName: "chevron.right") }
-                        .disabled(end == series.points.count).accessibilityLabel("Следующие точки")
+                    Button { setPage(currentPage + 1) } label: { Image(systemName: "chevron.right") }
+                        .disabled(end == visiblePoints.endIndex).accessibilityLabel("Следующие точки")
                 }
                 .controlSize(.small)
             }
@@ -114,7 +179,7 @@ struct ControlChartView: View {
                         LazyVStack(alignment: .leading, spacing: 7) {
                             ForEach(signals) { point in
                                 Button {
-                                    setPage((point.index - 1) / pageSize)
+                                    setPage((point.index - 1 - visiblePoints.startIndex) / pageSize)
                                     selectedIndex = point.index
                                 } label: {
                                     HStack {
@@ -190,11 +255,12 @@ struct ControlChartView: View {
         }
         .chartYAxis {
             AxisMarks(position: .leading)
-            let labels = borderLabels
+            let summary = timeLimitLabels
+            let labels = borderLabels.filter { summary[$0.key] != $0.value }
             if !labels.isEmpty {
                 AxisMarks(position: .trailing, values: labels.keys.sorted()) { value in
                     if let coordinate = value.as(Double.self), let label = labels[coordinate] {
-                        AxisValueLabel {
+                        AxisValueLabel(collisionResolution: .greedy) {
                             Text(verbatim: label).font(.caption2.monospacedDigit()).fixedSize()
                         }
                     }
@@ -210,7 +276,9 @@ struct ControlChartView: View {
 
     @ChartContentBuilder
     private var limitMarks: some ChartContent {
-        if series.kind == .vMask {
+        if series.rareEventLabelsInside == true || series.rareEventDisplayLines != nil {
+            rareEventLimitMarks(series.rareEventDisplayLines ?? [])
+        } else if series.kind == .vMask {
             let end = series.points.last { $0.limits != nil }
             ForEach(points) { point in
                 if let limits = point.limits {
@@ -256,6 +324,42 @@ struct ControlChartView: View {
                 }
             }
         }
+    }
+
+    @ChartContentBuilder
+    private func rareEventLimitMarks(_ display: [RareEventDisplayLine]) -> some ChartContent {
+        ForEach(segments(where: { $0.limits != nil }), id: \.startIndex) { segment in
+            if let first = segment.first, let last = segment.last, let limits = first.limits {
+                let lines = display.filter { $0.start <= last.index && first.index <= $0.end }
+                let groups = Dictionary(grouping: rareEventBands(limits, lines), by: { $0.1 })
+                ForEach(groups.keys.sorted(), id: \.self) { value in
+                    let labels = groups[value]?.map { $0.0 } ?? []
+                    let center = labels.contains("CL")
+                    let bound = labels.contains { ["LB", "UB", "LCL", "UCL"].contains($0) }
+                    let isLower = labels.contains("LCL") || labels.contains("LB")
+                    RuleMark(xStart: .value("Начало", Double(first.index) - 0.45),
+                             xEnd: .value("Конец", Double(last.index) + 0.45), y: .value("Граница", value))
+                        .foregroundStyle(bound ? Color.orange : Color.secondary)
+                        .lineStyle(StrokeStyle(lineWidth: 1, dash: center ? [2, 3] : [5, 4]))
+                        .annotation(position: .top, alignment: isLower ? .leading : .trailing, spacing: 1,
+                                    overflowResolution: .init(x: .fit(to: .plot), y: .fit(to: .plot))) {
+                            if series.rareEventLabelsInside == true, bound || center {
+                                Text(verbatim: labels.joined(separator: "/") + " " + bandValue(value))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                }
+            }
+        }
+    }
+
+    private func rareEventBands(_ limits: ControlLimits, _ lines: [RareEventDisplayLine]) -> [(String, Double)] {
+        let lower = lines.first { $0.kind == .lower }
+        let upper = lines.first { $0.kind == .upper }
+        let bands = [(lower == nil ? "LCL" : "LB", lower?.value ?? limits.lower),
+                     ("CL", limits.center), (upper == nil ? "UCL" : "UB", upper?.value ?? limits.upper)]
+        return bands + lines.compactMap { line in line.percentile.map { ("\($0.formatted())% PL", line.value) } }
     }
 
     @ChartContentBuilder
@@ -343,7 +447,18 @@ struct ControlChartView: View {
                 Text("Накопленный балл \(format(score))")
             }
             if let limits = point.limits {
-                if series.kind == .mewma {
+                if let display = series.rareEventDisplayLines {
+                    let lines = display.filter { $0.start <= point.index && point.index <= $0.end }
+                    let lower = lines.first { $0.kind == .lower }
+                    let upper = lines.first { $0.kind == .upper }
+                    let lowerLabel = lower == nil ? "LCL" : "LB"
+                    let upperLabel = upper == nil ? "UCL" : "UB"
+                    Text("\(lowerLabel) \(format(lower?.value ?? limits.lower))   ·   CL \(format(limits.center))   ·   \(upperLabel) \(format(upper?.value ?? limits.upper))")
+                    let percentiles = lines.compactMap { line in
+                        line.percentile.map { "\($0.formatted())% PL \(format(line.value))" }
+                    }
+                    if !percentiles.isEmpty { Text(percentiles.joined(separator: "   ·   ")) }
+                } else if series.kind == .mewma {
                     Text("UCL \(format(limits.upper))")
                 } else {
                     Text("LCL \(format(limits.lower))   ·   CL \(format(limits.center))   ·   UCL \(format(limits.upper))")
@@ -376,6 +491,10 @@ struct ControlChartView: View {
 
     private func format(_ value: Double) -> String {
         value.formatted(.number.precision(.significantDigits(1...9)))
+    }
+
+    private func bandValue(_ value: Double) -> String {
+        value.formatted(.number.precision(.significantDigits(1...5)))
     }
 }
 

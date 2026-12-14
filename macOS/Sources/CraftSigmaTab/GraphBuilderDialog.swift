@@ -28,6 +28,7 @@ struct GraphBuilderDialog: View {
     let sheet: Worksheet
     let projectID: UUID
     var tablesOnly = false
+    var initialKind: GraphBuilder.Kind? = nil
 
     @State private var chosenColumns: [String] = []
     @State private var kind: Kind?
@@ -37,6 +38,7 @@ struct GraphBuilderDialog: View {
     @State private var issues: [Job: String] = [:]
     @State private var drawing = false
     @State private var savedIndex = 0
+    @State private var lastPreparedJob: Job?
     @State private var editedField: Field?
     @State private var fieldText = ""
     @State private var fieldIssue: String?
@@ -51,6 +53,10 @@ struct GraphBuilderDialog: View {
             input = form.input
             savedIndex = form.savedIndex
         })
+    }
+
+    private var binnedOptions: Binding<GraphBuilder.BinnedOptions> {
+        Binding(get: { input.binnedOptions ?? .init() }, set: { input.binnedOptions = $0 })
     }
 
     private var candidates: [Kind: GraphBuilder.Input] {
@@ -79,11 +85,11 @@ struct GraphBuilderDialog: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(tablesOnly ? "Описательная статистика" : "Конструктор графиков").font(.title2.bold())
+                    Text(tablesOnly ? "Описательная статистика" : initialKind?.rawValue ?? "Конструктор графиков").font(.title2.bold())
                     Text(sheet.name).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if !tablesOnly {
+                if !tablesOnly && initialKind == nil {
                 Picker("Тип графика", selection: Binding(get: { kind }, set: { value in chooseKind(value) })) {
                     Text("Галерея").tag(nil as Kind?)
                     ForEach(Kind.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
@@ -114,24 +120,45 @@ struct GraphBuilderDialog: View {
             .padding(15)
         }
         .frame(minWidth: 830, idealWidth: 1_030, minHeight: 580, idealHeight: 710)
-        .onAppear { if tablesOnly && kind == nil { chooseKind(.tabulated) } }
-        .rememberDialog(tablesOnly ? "tabulated-statistics" : "graph-builder", workspace: workspace, form: rememberedForm) { form, sheet in
-            let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
-            let kind = form.kind
-            form.chosenColumns = form.chosenColumns.filter { columns[$0] != nil }
-            form.input.columns = form.input.columns.mapValues { $0.filter { columns[$0] != nil } }
-            for field in form.input.columns.keys {
-                form.input.columns[field]?.removeAll { id in
-                    guard let column = columns[id] else { return true }
-                    return !(kind?.accepts(column, for: field) ?? true)
-                }
-            }
-            form.input.tableLayers = form.input.tableLayers.filter { columns[$0] != nil }
-            form.input.tableSummaries = form.input.tableSummaries?.filter { columns[$0.key]?.kind == .numeric }
-            if let id = form.input.tableFrequency, columns[id]?.kind != .numeric { form.input.tableFrequency = nil }
+        .onAppear { if kind == nil { chooseKind(tablesOnly ? .tabulated : initialKind) } }
+        .rememberDialog(tablesOnly ? "tabulated-statistics" : initialKind.map { "graph-builder-\($0.rawValue)" } ?? "graph-builder", workspace: workspace, form: rememberedForm, sanitize: sanitize)
+        .onChange(of: sheet.dataRevision) { _, _ in
+            var form = rememberedForm.wrappedValue
+            sanitize(&form, sheet)
+            if form != rememberedForm.wrappedValue { rememberedForm.wrappedValue = form }
         }
         .task(id: request) { await prepare(request) }
         .tint(.workspaceAccent)
+    }
+
+    private func sanitize(_ form: inout Form, _ sheet: Worksheet) {
+        let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        if let initialKind, form.kind != initialKind {
+            form.kind = initialKind
+            form.input = GraphBuilder.Input()
+        }
+        let kind = form.kind
+        if kind == .binned, form.input.binnedOptions?.allPairs != true,
+           let ys = form.input.columns[.response], let xs = form.input.columns[.x],
+           ys.count == xs.count, ys.count > 1 {
+            let pairs = zip(ys, xs).filter { y, x in
+                columns[y].map { Kind.binned.accepts($0, for: .response) } == true &&
+                    columns[x].map { Kind.binned.accepts($0, for: .x) } == true
+            }
+            form.input.columns[.response] = pairs.map(\.0)
+            form.input.columns[.x] = pairs.map(\.1)
+        }
+        form.chosenColumns = form.chosenColumns.filter { columns[$0] != nil }
+        form.input.columns = form.input.columns.mapValues { $0.filter { columns[$0] != nil } }
+        for field in form.input.columns.keys {
+            form.input.columns[field]?.removeAll { id in
+                guard let column = columns[id] else { return true }
+                return !(kind?.accepts(column, for: field) ?? true)
+            }
+        }
+        form.input.tableLayers = form.input.tableLayers.filter { columns[$0] != nil }
+        form.input.tableSummaries = form.input.tableSummaries?.filter { columns[$0.key]?.kind == .numeric }
+        if let id = form.input.tableFrequency, columns[id]?.kind != .numeric { form.input.tableFrequency = nil }
     }
 
     private var sidebar: some View {
@@ -267,29 +294,49 @@ struct GraphBuilderDialog: View {
     private func columnField(_ field: Field, kind: Kind) -> some View {
         let ids = input.columns[field, default: []]
         let maximum = kind.interval(for: field).upperBound
+        let repeatedAxes = kind == .binned && (field == .x || field == .response)
+        let title = kind == .binned && field == .summary ? "Среднее для цвета" : field.rawValue
         return HStack(spacing: 7) {
-            Text(field.rawValue).font(.callout).frame(width: 135, alignment: .leading)
+            Text(title).font(.callout).frame(width: 135, alignment: .leading)
             ScrollView(.horizontal) {
                 HStack(spacing: 6) {
-                    ForEach(ids, id: \.self) { id in
+                    ForEach(Array(ids.enumerated()), id: \.offset) { index, id in
                         HStack(spacing: 3) {
                             Text(sheet.columns.first(where: { $0.id == id })?.name ?? id).font(.callout)
                             Button {
-                                input.columns[field]?.removeAll { $0 == id }
+                                guard input.columns[field] == ids else { return }
+                                var updated = input
+                                updated.columns[field]?.remove(at: index)
+                                let other: Field = field == .x ? .response : .x
+                                if repeatedAxes, input.binnedOptions?.allPairs != true,
+                                   ids.count > 1, input.columns[other]?.count == ids.count {
+                                    updated.columns[other]?.remove(at: index)
+                                }
+                                input = updated
                             } label: {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("Убрать \(id)")
+                            .accessibilityLabel(repeatedAxes ? "Убрать \(id), позиция \(index + 1)" : "Убрать \(id)")
                         }
                         .padding(.horizontal, 6).padding(.vertical, 3)
                         .background(.quaternary, in: .capsule)
-                        .draggable(id)
+                        .draggable(repeatedAxes ? "\(id)|\(field.rawValue)|\(index)" : id)
                         .dropDestination(for: String.self) { items, _ in
-                            guard let moving = items.first, moving != id, ids.contains(moving) else { return false }
-                            var reordered = ids.filter { $0 != moving }
-                            guard let destination = reordered.firstIndex(of: id) else { return false }
-                            reordered.insert(moving, at: destination)
+                            guard let moving = items.first, input.columns[field] == ids else { return false }
+                            let parts = moving.split(separator: "|", omittingEmptySubsequences: false)
+                            let source: Int?
+                            if repeatedAxes {
+                                guard parts.count == 3, parts[1] == field.rawValue,
+                                      let position = Int(parts[2]), ids.indices.contains(position),
+                                      ids[position] == parts[0] else { return false }
+                                source = position
+                            } else { source = ids.firstIndex(of: moving) }
+                            guard let source else { return false }
+                            if source == index { return true }
+                            var reordered = ids
+                            let column = reordered.remove(at: source)
+                            reordered.insert(column, at: source < index ? index - 1 : index)
                             input.columns[field] = reordered
                             return true
                         }
@@ -308,18 +355,18 @@ struct GraphBuilderDialog: View {
             Menu {
                 Button("Ввести имя или номер…") { editedField = field; fieldText = "" }
                 Divider()
-                ForEach(sheet.columns.filter { kind.accepts($0, for: field) && !ids.contains($0.id) }) { column in
+                ForEach(sheet.columns.filter { kind.accepts($0, for: field) && (repeatedAxes || !ids.contains($0.id)) }) { column in
                     Button("\(column.id)  \(column.name)") { assign(column.id, to: field, maximum: maximum) }
                 }
             } label: {
                 Image(systemName: "plus")
             }
-            .accessibilityLabel("Добавить · \(field.rawValue)")
+            .accessibilityLabel("Добавить · \(title)")
             .fixedSize()
         }
         .padding(.vertical, 2)
         .dropDestination(for: String.self) { columns, _ in
-            for column in columns { assign(column, to: field, maximum: maximum) }
+            for column in columns { assign(column.components(separatedBy: "|").first ?? "", to: field, maximum: maximum) }
             return !columns.isEmpty
         }
     }
@@ -339,7 +386,42 @@ struct GraphBuilderDialog: View {
             Picker("Распределение", selection: $input.distribution) {
                 ForEach(GroupedProbabilityPlot.Distribution.allCases, id: \.self) { Text($0.title).tag($0) }
             }.fixedSize()
-        case .scatter: Toggle("Линия регрессии", isOn: $input.fittedLine)
+        case .scatter:
+            Toggle("Линия регрессии", isOn: $input.fittedLine)
+            DisclosureGroup("Символы точек") {
+                LabeledContent("Формы символов (коды)") {
+                    TextField("Формы символов (коды)", text: Binding(get: { input.symbolTypes ?? "" }, set: { input.symbolTypes = $0.isEmpty ? nil : $0 }), prompt: Text("Например, 2 3 или C5"))
+                }
+                LabeledContent("Цвета символов (коды)") {
+                    TextField("Цвета символов (коды)", text: Binding(get: { input.symbolColors ?? "" }, set: { input.symbolColors = $0.isEmpty ? nil : $0 }), prompt: Text("Например, 25 74 или C6"))
+                }
+                LabeledContent("Размеры символов") {
+                    TextField("Размеры символов", text: Binding(get: { input.symbolSizes ?? "" }, set: { input.symbolSizes = $0.isEmpty ? nil : $0 }), prompt: Text("Например, 1 2 или C7"))
+                }
+                Text("Одно значение применяется ко всем точкам; несколько — к строкам или группам по порядку.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        case .binned:
+            Picker("Сопоставление осей", selection: binnedOptions.allPairs) {
+                Text("Пары по порядку").tag(false)
+                Text("Все сочетания X и Y").tag(true)
+            }
+            if input.columns[.group, default: []].count > 1 {
+                Toggle("Группировать по каждому столбцу отдельно", isOn: binnedOptions.independent)
+            }
+            Toggle("Общая ось X", isOn: binnedOptions.sameX)
+            Toggle("Общая ось Y", isOn: binnedOptions.sameY)
+            Toggle("Общая цветовая шкала", isOn: binnedOptions.sameGradient)
+            Toggle("Логарифмическая ось X", isOn: binnedOptions.logX)
+            Toggle("Логарифмическая ось Y", isOn: binnedOptions.logY)
+            Picker("Цветовая шкала", selection: binnedOptions.gradient) {
+                ForEach(GraphColorGradient.allCases, id: \.self) { gradient in
+                    Text(gradient.label).tag(gradient.rawValue)
+                }
+            }
+            if binnedOptions.wrappedValue.gradient == GraphColorGradient.diverging.rawValue {
+                TextField("Центр шкалы", text: binnedOptions.center, prompt: Text("Автоматически"))
+            }
         case .tabulated:
             ForEach(input.columns[.summary, default: []], id: \.self) { id in
                 if let column = sheet.columns.first(where: { $0.id == id }) {
@@ -434,7 +516,7 @@ struct GraphBuilderDialog: View {
         }
         let ids = input.columns[field, default: []]
         if field == .category || field == .secondCategory { input.tableLayers.removeAll { $0 == id } }
-        if ids.contains(id) {
+        if ids.contains(id) && !(kind == .binned && (field == .x || field == .response)) {
             fieldIssue = nil
             return
         }
@@ -444,7 +526,10 @@ struct GraphBuilderDialog: View {
             guard ids.count < maximum else { fieldIssue = "Допустимо столбцов: \(maximum)."; return }
             input.columns[field] = ids + [id]
         }
-        for role in kind.fields where role != field { input.columns[role]?.removeAll { $0 == id } }
+        for role in kind.fields where role != field {
+            if kind == .binned { continue }
+            input.columns[role]?.removeAll { $0 == id }
+        }
         fieldIssue = nil
     }
 
@@ -452,7 +537,10 @@ struct GraphBuilderDialog: View {
         ready = [:]
         issues = [:]
         drawing = !request.jobs.isEmpty
-        savedIndex = 0
+        if let job = request.jobs.first {
+            if let previous = lastPreparedJob, previous != job { savedIndex = 0 }
+            lastPreparedJob = job
+        }
         let book = Workbook(name: sheet.name, sheets: [sheet])
         for job in request.jobs {
             do {
@@ -460,7 +548,10 @@ struct GraphBuilderDialog: View {
                 let output = try await SessionCommands.executeInBackground(job.command, workbook: book, sheetID: sheet.id)
                 try Task.checkCancellation()
                 if let issue = output.issue { issues[job] = issue }
-                else { ready[job] = output.reports }
+                else {
+                    if job == request.jobs.first, !output.reports.indices.contains(savedIndex) { savedIndex = 0 }
+                    ready[job] = output.reports
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -478,13 +569,18 @@ struct GraphBuilderDialog: View {
             fieldIssue = "Исходный лист изменился. Дождитесь обновления графика."
             return
         }
-        if kind == .variability || kind == .wafer {
-            for result in selectedReports { workspace.addResult(result) }
-            workspace.selection = .result(report.id)
-        } else {
-            workspace.addResult(report)
-        }
+        Self.saveResults(selectedReports, selected: report, kind: kind, workspace: workspace)
         dismiss()
+    }
+
+    @MainActor static func saveResults(_ reports: [AnalysisRun], selected: AnalysisRun,
+                                       kind: GraphBuilder.Kind?, workspace: Workspace) {
+        if kind == .variability || kind == .wafer || kind == .binned {
+            for result in reports { workspace.addResult(result) }
+            workspace.selection = .result(selected.id)
+        } else {
+            workspace.addResult(selected)
+        }
     }
 }
 

@@ -179,6 +179,225 @@ final class RareEventChartTests: XCTestCase {
         XCTAssertEqual(restored.runs.first?.controlCharts, [chart])
     }
 
+    func testRareEventDisplayLimitsDoNotChangeSignalsOrStoredLimits() throws {
+        let sheet = Worksheet(id: 1, name: "Events", rowCount: 8, columns: [
+            Column(id: "C1", name: "Intervals", kind: .numeric, values: [1.0, 2, 3, 80, 1, 2, 3, 4].map(Cell.number)),
+            Column(id: "C2", name: "Phase", kind: .text,
+                   values: ["Before", "After"].flatMap { Array(repeating: Cell.text($0), count: 4) }),
+            Column(id: "C3", name: "Percentiles", kind: .numeric,
+                   values: [.number(25), .number(75)] + Array(repeating: .missing, count: 6), storedRowCount: 2)
+        ])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        for (verb, fit) in [("GCHART", "P 0.1 0.2"), ("TCHART", "WSHAPE 1;\nWSCALE 4 8")] {
+            let base = "\(verb) C1;\nHPROCESS C2;\n\(fit);\n"
+            let normal = try SessionCommands.execute(base + "CONLIMITS C4-C5.", workbook: book, sheetID: sheet.id)
+            let altered = try SessionCommands.execute(base + "PLIMITS C3;\nLOWER 0.5;\nUPPER 10;\nCONLIMITS C4-C5.",
+                                                      workbook: book, sheetID: sheet.id)
+            XCTAssertNil(altered.issue)
+            let original = try XCTUnwrap(normal.reports.first?.controlCharts?.first)
+            let display = try XCTUnwrap(altered.reports.first?.controlCharts?.first)
+            XCTAssertEqual(display.points, original.points)
+            XCTAssertEqual(altered.worksheet.columns, normal.worksheet.columns)
+            let lines = try XCTUnwrap(display.rareEventDisplayLines)
+            XCTAssertEqual(lines.filter { $0.kind == .lower }.map(\.value), [0.5, 0.5])
+            XCTAssertEqual(lines.filter { $0.kind == .upper }.map(\.value), [10, 10])
+            let percentiles = lines.filter { $0.kind == .percentile }
+            XCTAssertEqual(percentiles.map(\.start), [1, 1, 5, 5])
+            XCTAssertEqual(percentiles.map(\.end), [4, 4, 8, 8])
+            XCTAssertEqual(percentiles.compactMap(\.percentile), [25, 75, 25, 75])
+            if verb == "TCHART" {
+                XCTAssertEqual(try XCTUnwrap(percentiles.first?.value), -4 * log(0.75), accuracy: 1e-12)
+                XCTAssertEqual(percentiles[1].value, -4 * log(0.25), accuracy: 1e-12)
+                XCTAssertEqual(percentiles.last?.value, 10)
+            }
+            let project = SigmaProject(workbook: altered.workbook, runs: altered.reports)
+            XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.controlCharts, [display])
+            let restored = try roundTripMPX(project)
+            XCTAssertEqual(restored.runs.first?.controlCharts, [display])
+            XCTAssertEqual(try roundTripMPX(restored).runs.first?.controlCharts, [display])
+            for invalid in ["PLIMITS 0", "PLIMITS 100", "LOWER -1", "LOWER 10;\nUPPER 9"] {
+                let failure = try SessionCommands.execute(base + invalid + ";\nCONLIMITS C4-C5.", workbook: book, sheetID: sheet.id)
+                XCTAssertNotNil(failure.issue)
+                XCTAssertTrue(failure.reports.isEmpty)
+                XCTAssertEqual(failure.worksheet.columns, sheet.columns)
+            }
+        }
+    }
+
+    func testTStageLabelCommandsPreserveSignalsAndProjectRoundTrips() throws {
+        let sheet = Worksheet(id: 1, name: "Events", rowCount: 8, columns: [
+            Column(id: "C1", name: "Intervals", kind: .numeric, values: [1.0, 2, 3, 80, 1, 2, 3, 4].map(Cell.number)),
+            Column(id: "C2", name: "Phase", kind: .text,
+                   values: ["Before", "After"].flatMap { Array(repeating: Cell.text($0), count: 4) })
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let base = "TCHART C1;\nHPROCESS C2;\nWSHAPE 1;\nWSCALE 4 8;\nTEST 1;\n"
+        let storage = "CONLIMITS C3 C4;\nCENLINE C5;\nTRESULTS C6."
+        let baseline = try SessionCommands.execute(base + storage, workbook: workbook, sheetID: sheet.id)
+        let labeled = try SessionCommands.execute(base + "INLABELS;\n" + storage, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(baseline.issue)
+        XCTAssertNil(labeled.issue)
+        let baselineChart = try XCTUnwrap(baseline.reports.first?.controlCharts?.first)
+        let labeledChart = try XCTUnwrap(labeled.reports.first?.controlCharts?.first)
+        XCTAssertEqual(labeledChart.rareEventLabelsInside, true)
+        XCTAssertNil(baselineChart.rareEventLabelsInside)
+        XCTAssertEqual(labeledChart.points, baselineChart.points)
+        XCTAssertEqual(labeledChart.signals.map(\.index), [4])
+        XCTAssertEqual(labeled.worksheet.columns, baseline.worksheet.columns)
+
+        let outside = try SessionCommands.execute(base + "INLABELS;\nOUTLABELS;\n" + storage, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(outside.issue)
+        XCTAssertEqual(outside.reports.first?.controlCharts, [baselineChart])
+
+        let project = SigmaProject(workbook: labeled.workbook, runs: labeled.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.controlCharts, [labeledChart])
+        let restored = try roundTripMPX(project)
+        XCTAssertEqual(restored.runs.first?.controlCharts, [labeledChart])
+        XCTAssertEqual(try roundTripMPX(restored).runs.first?.controlCharts, [labeledChart])
+
+        let source = sheet.columns[0]
+        let stage = sheet.columns[1]
+        let fit = try ControlCharts.fitRareEventStages(source.numbers, stage: stage, chronological: false) { points, index in
+            try ControlCharts.eventTime(points, input: .days, distribution: .exponential,
+                                        scale: index == 0 ? 4 : 8, options: ControlChartOptions(tests: [1])).stageStatistics
+        }
+        let formReport = fit.report(in: sheet, source: source, title: "Контрольная карта T", stage: stage,
+                                    sourceIDs: [source.id, stage.id], labelsInside: true)
+        XCTAssertEqual(formReport.controlCharts, [labeledChart])
+        XCTAssertEqual(try roundTripMPX(SigmaProject(workbook: workbook, runs: [formReport])).runs.first?.controlCharts,
+                       [labeledChart])
+
+        let invalid = try SessionCommands.execute(base + "INLABELS 3;\n" + storage, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.worksheet.columns, sheet.columns)
+    }
+
+    func testTDisplayKeepsFullCalculationAndStoresOriginalObservationRange() throws {
+        let sheet = Worksheet(id: 1, name: "Events", rowCount: 8, columns: [
+            Column(id: "C1", name: "Intervals", kind: .numeric, values: [1.0, 2, 3, 80, 1, 2, 3, 4].map(Cell.number)),
+            Column(id: "C2", name: "Phase", kind: .numeric, values: [1.0, 1, 1, 1, 2, 2, 2, 2].map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let base = "TCHART C1;\nHPROCESS C2;\nWSHAPE 1;\nWSCALE 4 8;\nINLABELS;\nTEST 1;\n"
+        let storage = "CONLIMITS C3 C4;\nCENLINE C5;\nTRESULTS C6."
+        let baseline = try SessionCommands.execute(base + storage, workbook: workbook, sheetID: sheet.id)
+        let displayed = try SessionCommands.execute(base + "DISPLAY 3;\n" + storage, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(displayed.issue)
+        let chart = try XCTUnwrap(displayed.reports.first?.controlCharts?.first)
+        XCTAssertEqual(chart.points, baseline.reports.first?.controlCharts?.first?.points)
+        XCTAssertEqual(chart.visiblePoints.map(\.index), [6, 7, 8])
+        XCTAssertEqual(chart.signals.map(\.index), [4])
+        XCTAssertEqual(displayed.worksheet.columns, baseline.worksheet.columns)
+
+        let allVisible = try SessionCommands.execute(base + "DISPLAY 100;\n" + storage, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(allVisible.issue)
+        XCTAssertEqual(allVisible.reports.first?.controlCharts?.first?.visiblePoints.map(\.index), Array(1...8))
+
+        let project = SigmaProject(workbook: displayed.workbook, runs: displayed.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.controlCharts, [chart])
+        let exported = try roundTripMPX(project)
+        XCTAssertEqual(exported.runs.first?.controlCharts, [chart])
+        XCTAssertEqual(try roundTripMPX(exported).runs.first?.controlCharts, [chart])
+
+        for invalid in ["DISPLAY", "DISPLAY 0", "DISPLAY -1", "DISPLAY 2.5", "DISPLAY 1 2"] {
+            let result = try SessionCommands.execute(base + invalid + ";\n" + storage, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNotNil(result.issue, invalid)
+            XCTAssertEqual(result.worksheet.columns, sheet.columns)
+        }
+    }
+
+    func testTSplitPreservesFullCalculationAndProjectRoundTrips() throws {
+        let sheet = Worksheet(id: 1, name: "Events", rowCount: 8, columns: [
+            Column(id: "C1", name: "Intervals", kind: .numeric, values: [1.0, 2, 3, 80, 1, 2, 3, 4].map(Cell.number)),
+            Column(id: "C2", name: "Phase", kind: .numeric, values: [1.0, 1, 1, 1, 2, 2, 2, 2].map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let base = "TCHART C1;\nHPROCESS C2;\nWSHAPE 1;\nWSCALE 4 8;\nTEST 1;\n"
+        let storage = "CONLIMITS C3 C4;\nTRESULTS C5."
+        let baseline = try SessionCommands.execute(base + storage, workbook: workbook, sheetID: sheet.id)
+        let full = try XCTUnwrap(baseline.reports.first?.controlCharts?.first)
+
+        let cases: [(String, [Range<Int>])] = [
+            ("SPLIT", [0..<4, 4..<8]),
+            ("SPLIT 3", [0..<3, 3..<6, 6..<8]),
+            ("DISPLAY 5;\nSPLIT 3", [3..<6, 6..<8]),
+            ("SPLIT 100", [0..<8]),
+        ]
+        for (option, ranges) in cases {
+            let result = try SessionCommands.execute(base + option + ";\n" + storage, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNil(result.issue, option)
+            let chart = try XCTUnwrap(result.reports.first?.controlCharts?.first)
+            XCTAssertEqual(chart.visibleSegments, ranges)
+            XCTAssertEqual(ranges.flatMap { chart.points[$0].map(\.index) }, chart.visiblePoints.map(\.index))
+            if option == "SPLIT 3" {
+                XCTAssertNotEqual(chart.points[3].limits, chart.points[4].limits)
+                XCTAssertEqual(chart.points[4].limits, chart.points[5].limits)
+            }
+            XCTAssertEqual(chart.points, full.points)
+            XCTAssertEqual(chart.signals.map(\.index), [4])
+            XCTAssertEqual(result.worksheet.columns, baseline.worksheet.columns)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.controlCharts, [chart])
+            let mpx = try roundTripMPX(project)
+            XCTAssertEqual(mpx.runs.first?.controlCharts, [chart])
+            XCTAssertEqual(try roundTripMPX(mpx).runs.first?.controlCharts, [chart])
+        }
+        for option in ["SPLIT 0", "SPLIT 2.5", "SPLIT -1", "SPLIT 1 2"] {
+            let result = try SessionCommands.execute(base + option + ";\n" + storage, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNotNil(result.issue, option)
+            XCTAssertEqual(result.worksheet.columns, sheet.columns)
+        }
+    }
+
+    func testTNoSessionSuppressesOnlyTextTestResults() throws {
+        let sheet = Worksheet(id: 1, name: "Events", rowCount: 8, columns: [
+            Column(id: "C1", name: "Intervals", kind: .numeric, values: [1.0, 2, 3, 80, 1, 2, 3, 4].map(Cell.number)),
+            Column(id: "C2", name: "Phase", kind: .numeric, values: [1.0, 1, 1, 1, 2, 2, 2, 2].map(Cell.number))
+        ])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let base = "TCHART C1;\nHPROCESS C2;\nWSHAPE 1;\nWSCALE 4 8;\nTEST 1;\nDISPLAY 3;\n"
+        let output = "TRESULTS C3."
+        let title = "Результаты тестов карты T"
+        let normal = try SessionCommands.execute(base + output, workbook: workbook, sheetID: sheet.id)
+        let suppressed = try SessionCommands.execute(base + "NSESSION;\n" + output, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(normal.issue)
+        XCTAssertNil(suppressed.issue)
+        let report = try XCTUnwrap(normal.reports.first)
+        let hiddenReport = try XCTUnwrap(suppressed.reports.first)
+        let table = try XCTUnwrap(report.minitabTables?.first { $0.title == title })
+        XCTAssertEqual(table.rows, [[.number(1), .text("4")]])
+        XCTAssertFalse(hiddenReport.minitabTables?.contains { $0.title == title } ?? false)
+        XCTAssertEqual(report.minitabTables?.filter { $0.title != title }, hiddenReport.minitabTables)
+        XCTAssertEqual(normal.worksheet.columns, suppressed.worksheet.columns)
+        XCTAssertEqual(report.controlCharts, hiddenReport.controlCharts)
+        XCTAssertEqual(hiddenReport.controlCharts?.first?.signals.map(\.index), [4])
+        XCTAssertEqual(hiddenReport.controlCharts?.first?.visiblePoints.map(\.index), [6, 7, 8])
+
+        let enabled = try SessionCommands.execute(base + "NSESSION;\nSESSION;\n" + output,
+                                                  workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(enabled.issue)
+        XCTAssertEqual(enabled.reports.first?.minitabTables, report.minitabTables)
+        let disabled = try SessionCommands.execute(base + "SESSION;\nNSESSION;\n" + output,
+                                                   workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(disabled.issue)
+        XCTAssertEqual(disabled.reports.first?.minitabTables, hiddenReport.minitabTables)
+
+        for (session, expected) in [(normal, true), (suppressed, false)] {
+            let project = SigmaProject(workbook: session.workbook, runs: session.reports)
+            let native = try SigmaProject.decode(project.encode())
+            let exported = try roundTripMPX(project)
+            let repeated = try roundTripMPX(exported)
+            for restored in [native, exported, repeated] {
+                XCTAssertEqual(restored.runs.first?.minitabTables?.contains { $0.title == title } ?? false, expected)
+                XCTAssertEqual(restored.runs.first?.controlCharts?.first?.signals.map(\.index), [4])
+            }
+        }
+
+        let invalid = try SessionCommands.execute(base + "NSESSION 1;\n" + output, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertEqual(invalid.worksheet.columns, sheet.columns)
+    }
+
     func testGStoresPointsCenterAndNumberedTestsBeforeBenneyan() throws {
         let source = try column("PostSurgicalInfections")
         let sheet = Worksheet(id: 1, name: "Events", rowCount: source.values.count, columns: [source])
@@ -448,6 +667,22 @@ final class RareEventChartTests: XCTestCase {
         XCTAssertEqual(limits.center, 3.37, accuracy: 0.005)
         XCTAssertEqual(limits.upper, 23.99, accuracy: 0.005)
         XCTAssertEqual(limits.lower, 0.014802507, accuracy: 1e-8)
+
+        let sheet = Worksheet(id: 1, name: "NeedleSticks", rowCount: column.values.count, columns: [column])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let fit = try ControlCharts.fitRareEventStages(column.numbers, stage: nil, chronological: true) { values, _ in
+            try ControlCharts.eventTime(values, input: .dates).stageStatistics
+        }
+        let report = fit.report(in: sheet, source: column, title: "T", stage: nil, sourceIDs: [column.id])
+        let hidden = fit.report(in: sheet, source: column, title: "T", stage: nil, sourceIDs: [column.id], showTestResults: false)
+        XCTAssertEqual(report.minitabTables?.first?.rows, [[.number(2), .text("39")]])
+        XCTAssertNil(hidden.minitabTables)
+        XCTAssertEqual(report.controlCharts, hidden.controlCharts)
+        let restored = try roundTripMPX(SigmaProject(workbook: workbook, runs: [report]))
+        let tables = try XCTUnwrap(restored.runs.first?.minitabTables)
+        XCTAssertEqual(tables.first { $0.title == "Результаты тестов карты T" }?.rows, [[.number(2), .text("39")]])
+        XCTAssertEqual(tables.first { $0.headers == ["Показатель", "Значение"] }?.rows,
+                       report.metrics.map { [.text($0.name), .number($0.value)] })
     }
 
     func testExponentialWeibullAndProbabilityZones() throws {

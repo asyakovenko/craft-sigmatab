@@ -22,10 +22,10 @@ struct AnalysisResultsTable: View {
             if header.contains(where: { !$0.isEmpty }) {
                 GridRow {
                     if selection != nil {
-                        Text("Решение").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text("Решение").font(printLayout ? .custom("Helvetica", size: 10).weight(.semibold) : .caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
                     ForEach(header.indices, id: \.self) { i in
-                        Text(header[i]).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text(header[i]).font(printLayout ? .custom("Helvetica", size: 10).weight(.semibold) : .caption.weight(.semibold)).foregroundStyle(.secondary)
                     }
                 }
                 Divider().gridCellUnsizedAxes(.horizontal)
@@ -48,10 +48,10 @@ struct AnalysisResultsTable: View {
                     }
                     ForEach(rows[i].indices, id: \.self) { j in
                         if let selection {
-                            Text(rows[i][j]).font(.callout).monospacedDigit()
+                            Text(rows[i][j]).font(printLayout ? .custom("Helvetica", size: 12) : .callout).monospacedDigit()
                                 .onTapGesture { selection.wrappedValue = rowOffset + i }
                         } else {
-                            Text(rows[i][j]).font(.callout).monospacedDigit().textSelection(.enabled)
+                            Text(rows[i][j]).font(printLayout ? .custom("Helvetica", size: 12) : .callout).monospacedDigit().textSelection(.enabled)
                         }
                     }
                 }

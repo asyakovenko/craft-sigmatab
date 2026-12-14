@@ -6,6 +6,8 @@ struct MinitabImportedGraphView: View {
     let graph: MinitabProjectGraph
     var showTitle = true
     var brushing: GraphBrushing? = nil
+    var panelRange: Range<Int>? = nil
+    var highlightedRows: IndexSet = []
     @State private var individualBrushing = Set<Int>()
 
     var body: some View {
@@ -26,6 +28,10 @@ struct MinitabImportedGraphView: View {
         if let scale = graph.detectionScale { DetectionScaleView(scale: scale) }
         if let paired = graph.pairedDependence {
             TreeNetPairedDependenceView(plot: paired)
+        } else if let marginal = MarginalPlot(importedGraph: graph) {
+            MarginalPlotView(plot: marginal, accent: .accentColor, brushing: brushing)
+        } else if graph.marginalHistogram == true {
+            Text("Не удалось отобразить составной график: сохранённые данные несовместимы.")
         } else if let xy = graph.xy {
             if xy.separatePanels == true, xy.series.count > 1 {
                 diagnosticPanels(xy)
@@ -33,7 +39,7 @@ struct MinitabImportedGraphView: View {
                 diagnosticsChart(xy, samples: xy.series)
             }
         } else if let series = graph.timeSeries {
-            ImportedTimeSeriesChart(series: series, brushing: brushing)
+            ImportedTimeSeriesChart(series: series, brushing: brushing, highlightedRows: highlightedRows)
         } else if let bars = graph.bars, bars.horizontal == true {
             Chart {
                 ForEach(bars.categories.indices, id: \.self) { category in
@@ -297,8 +303,9 @@ struct MinitabImportedGraphView: View {
                 }
             ))
         }
-        panelGrid(count: plot.panels.count, layout: plot.panelLayout) { panel in
-            individualChart(plot.panels[panel], plot: plot, seriesNames: seriesNames,
+        let range = panelRange ?? 0..<plot.panels.count
+        panelGrid(count: range.count, layout: plot.panelLayout, columnLimit: panelRange == nil ? nil : 2) { panel in
+            individualChart(plot.panels[range.lowerBound + panel], plot: plot, seriesNames: seriesNames,
                             brushing: activeBrush, brushingEnabled: individualBrushing.contains(index))
         }
     }
@@ -395,8 +402,9 @@ struct MinitabImportedGraphView: View {
     }
 
     private func boxplotCharts(_ boxplot: MinitabProjectGraph.Boxplot) -> some View {
-        panelGrid(count: boxplot.panels.count, layout: boxplot.panelLayout) { panelIndex in
-            let panel = boxplot.panels[panelIndex]
+        let range = panelRange ?? 0..<boxplot.panels.count
+        return panelGrid(count: range.count, layout: boxplot.panelLayout, columnLimit: panelRange == nil ? nil : 2) { panelIndex in
+            let panel = boxplot.panels[range.lowerBound + panelIndex]
             let range = boxplot.valueRange ?? panel.dataRange
             let dateColumn = boxplot.valueDateDisplay.map {
                 Column(id: "", name: "", kind: .dateSerial, values: [], dateDisplay: $0)
@@ -495,7 +503,7 @@ struct MinitabImportedGraphView: View {
 
     private func histogramCharts(_ histogram: MinitabProjectGraph.Histogram) -> some View {
         let sharedMaximum = histogram.panels.map(histogramMaximum).max()
-        return ForEach(histogram.panels.indices, id: \.self) { index in
+        return ForEach(panelRange ?? histogram.panels.indices, id: \.self) { index in
             let panel = histogram.panels[index]
             let yMax = histogram.sharedY ? sharedMaximum ?? 1 : histogramMaximum(panel)
             if let first = panel.bins.first, let last = panel.bins.last {
@@ -604,9 +612,10 @@ struct MinitabImportedGraphView: View {
 private struct ImportedTimeSeriesChart: View {
     let series: MinitabProjectGraph.TimeSeries
     let brushing: GraphBrushing?
+    var highlightedRows: IndexSet = []
     @State private var brushingEnabled = false
 
-    private func x(_ index: Int) -> Double { series.axes?.positions[index] ?? Double(index) }
+    private func x(_ index: Int) -> Double { series.axes?.positions[index] ?? series.positions?[index] ?? Double(index) }
 
     var body: some View {
         let rows = series.sourceRows
@@ -617,9 +626,9 @@ private struct ImportedTimeSeriesChart: View {
         let chart = Chart(series.values.indices, id: \.self) { index in
             let time = PlottableValue.value(series.timeAxis, x(index))
             let value = PlottableValue.value(series.valueAxis, series.values[index])
-            if series.connected { LineMark(x: time, y: value) }
+            if series.connected { LineMark(x: time, y: value, series: .value("Segment", series.segments?[index] ?? 0)) }
             if series.symbols || brushingEnabled { PointMark(x: time, y: value) }
-            if let brushing, let rows, brushing.rows.contains(rows[index]) {
+            if let rows, (brushing?.rows ?? highlightedRows).contains(rows[index]) {
                 PointMark(x: time, y: value).foregroundStyle(.orange).symbolSize(52)
             }
         }
@@ -645,15 +654,31 @@ private struct ImportedTimeSeriesChart: View {
         if let axes = series.axes {
             chart.chartXScale(domain: axes.xMin...axes.xMax)
                 .chartYScale(domain: axes.yMin...axes.yMax)
-                .chartYAxis { AxisMarks(position: .leading) }
+                .chartYAxis {
+                    if let ticks = axes.yTicks {
+                        AxisMarks(position: .leading, values: ticks) { _ in
+                            if axes.yGrid == true { AxisGridLine() }
+                            AxisTick()
+                            AxisValueLabel()
+                        }
+                    } else {
+                        AxisMarks(position: .leading)
+                    }
+                }
                 .chartXAxis {
                     AxisMarks(values: axes.ticks) { tick in
+                        if axes.xGrid == true { AxisGridLine() }
                         AxisTick()
                         if let value = tick.as(Double.self), let index = axes.ticks.firstIndex(of: value) {
-                            AxisValueLabel(orientation: .vertical) { Text(verbatim: axes.labels[index]) }
+                            AxisValueLabel(anchor: series.positions == nil ? nil : (index == 0 ? .topLeading : (index == axes.ticks.count - 1 ? .topTrailing : .top)),
+                                           orientation: series.positions == nil ? .vertical : .horizontal) {
+                                Text(verbatim: axes.labels[index]).fixedSize()
+                            }
                         }
                     }
                 }
+        } else if series.positions != nil {
+            chart
         } else {
             chart.chartXAxis {
                 AxisMarks(values: Array(stride(from: 0, to: series.values.count, by: max(1, (series.values.count + 5) / 6)))) { tick in

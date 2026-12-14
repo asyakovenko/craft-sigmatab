@@ -167,6 +167,7 @@ extension Workbook {
             sheet.responseSurfacePlan = surface
             sheet.mixturePlan = mixture
             sheet.taguchiPlan = taguchi
+            sheet.dataRevision = UUID()
             try replaceSheet(sheet, cancellation: cancellation)
             return sheet.id
         }

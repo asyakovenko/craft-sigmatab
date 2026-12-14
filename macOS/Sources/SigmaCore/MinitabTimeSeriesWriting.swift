@@ -5,6 +5,14 @@ enum MinitabTimeSeriesWriting {
         plot.options.categoricalLinePlot == true || plot.options.area != nil
             || plot.options.title == AssistantGraphicalAnalysis.Kind.timeSeries.reportTitle
             || !plot.grouping.isEmpty || plot.facets.count > 1 || plot.facets.first?.title.isEmpty == false
+            || usesSubsetSnapshot(plot)
+    }
+
+    static func usesSubsetSnapshot(_ plot: TimeSeriesPlot.Result) -> Bool {
+        plot.options.categoricalLinePlot != true && plot.options.area == nil
+            && plot.options.title != AssistantGraphicalAnalysis.Kind.timeSeries.reportTitle
+            && plot.grouping.isEmpty && plot.facets.count == 1 && plot.facets[0].title.isEmpty
+            && plot.facets[0].rows.count != plot.rowCount
     }
 
     static func strataTable(_ plot: TimeSeriesPlot.Result) -> MinitabProjectTable {
@@ -25,7 +33,13 @@ enum MinitabTimeSeriesWriting {
 
     static func validate(_ plot: TimeSeriesPlot.Result) throws {
         try plot.validate()
-        if usesSnapshot(plot) { return }
+        if usesSnapshot(plot) && !usesSubsetSnapshot(plot) { return }
+        guard supportsNative(plot) else {
+            throw SigmaError.invalid("Экспорт MPX пока поддерживает отдельные временные ряды без пропусков с индексом или метками из одного, двух или трёх столбцов. Сохраните проект в формате .sigmatab, чтобы сохранить все параметры.")
+        }
+    }
+
+    static func supportsNative(_ plot: TimeSeriesPlot.Result) -> Bool {
         var supported = TimeSeriesPlot.Options()
         supported.xTitle = plot.options.xTitle
         supported.yTitle = plot.options.yTitle
@@ -36,6 +50,7 @@ enum MinitabTimeSeriesWriting {
         supported.connect = plot.options.connect
         supported.symbols = plot.options.symbols
         supported.timeAxis = plot.options.timeAxis
+        supported.preserveGaps = plot.options.preserveGaps
         let hasStamp: Bool
         switch supported.timeAxis.scale {
         case nil: hasStamp = true
@@ -53,29 +68,43 @@ enum MinitabTimeSeriesWriting {
         }
         case .calendar: hasStamp = false
         }
-        guard plot.options == supported, hasStamp, plot.grouping.isEmpty, plot.smoothers?.isEmpty != false,
-              plot.facets.count == 1, plot.facets[0].title.isEmpty, plot.facets[0].rows.count == plot.rowCount,
-              plot.series.allSatisfy({ $0.kind == .numeric && $0.values.count == plot.rowCount
-                  && $0.values.allSatisfy { $0.number != nil } }) else {
-            throw SigmaError.invalid("Экспорт MPX пока поддерживает отдельные временные ряды без пропусков с индексом или метками из одного, двух или трёх столбцов. Сохраните проект в формате .sigmatab, чтобы сохранить все параметры.")
-        }
+        return plot.options == supported && hasStamp && plot.grouping.isEmpty && plot.smoothers?.isEmpty != false
+            && plot.facets.count == 1 && plot.facets[0].title.isEmpty
+            && plot.series.allSatisfy { $0.kind == .numeric && $0.values.count == plot.rowCount
+                && $0.values.allSatisfy { $0.number != nil } }
     }
 
     static func document(_ plot: TimeSeriesPlot.Result, series: Column, title: String, base: String,
                          index: Int, sheet: String, name: String, sourceColumnPath: String? = nil) throws -> MinitabGraphWriting.Documents {
         let export = MinitabGraphWriting(base: base, index: index)
         let graphsheet = export.figureLink + "/GraphModels/0/YCol/Graphsheet"
-        let positions = try (1...plot.rowCount).map { row in
-            guard let position = Double(exactly: plot.options.timeAxis.index(for: row)) else { throw Statistics.rangeError }
+        let selected = plot.facets[0].rows
+        let filtered = selected.count != plot.rowCount
+        let compact = filtered && !plot.options.preserveGaps
+        var ordinal = 0
+        var selectedIndex = 0
+        let positions = try (0..<plot.rowCount).map { row -> Double in
+            if selectedIndex < selected.count, selected[selectedIndex] == row {
+                ordinal += 1
+                selectedIndex += 1
+            }
+            let period = compact ? max(1, ordinal) : row + 1
+            let index = compact && plot.options.timeAxis.scale != nil ? period : plot.options.timeAxis.index(for: period)
+            guard let position = Double(exactly: index) else { throw Statistics.rangeError }
             return position
         }
         let xName: String
         var columns: [Column] = []
+        let syntheticIndex = compact && plot.options.timeAxis.scale == nil
         if case .stamps(let stamps) = plot.options.timeAxis.scale {
             columns = stamps
             xName = stamps.map(\.name).joined(separator: " · ")
         } else {
             xName = "Index"
+            if syntheticIndex {
+                columns = [Column(id: "C1", name: xName, kind: .text,
+                                  values: positions.map { .text(Cell.number($0).text) })]
+            }
         }
         let yIndex = columns.count
         columns.append(series)
@@ -112,16 +141,17 @@ enum MinitabTimeSeriesWriting {
         var x = MinitabGraphWriting.emptyAxis
         let xColumn = Column(id: "C1", name: "", kind: .numeric, values: positions.map(Cell.number))
         x["WorksheetVar"] = try MinitabWorksheetWriting.variable(xColumn, number: 0, type: 3)
-        let values = series.values.compactMap(\.number)
-        guard let low = values.min(), let high = values.max(), let first = positions.first, let last = positions.last else {
+        let values = selected.compactMap { series.values[$0].number }
+        let firstPosition = plot.options.preserveGaps ? positions.first : selected.first.map { positions[$0] }
+        let lastPosition = plot.options.preserveGaps ? positions.last : selected.last.map { positions[$0] }
+        guard let low = values.min(), let high = values.max(), let first = firstPosition, let last = lastPosition else {
             throw WorkbookReading.archiveError
         }
         let model = MinitabGraphWriting.element(381).merging([
             "XCol": x, "YCol": y, "ZCol": MinitabGraphWriting.emptyAxis,
             "ShowData": true, "GroupIndex": -1, "PanelColGroupNumber": -1,
             "XDataMin": first, "XDataMax": last, "YDataMin": low, "YDataMax": high,
-            "Rows": ["ClassId": 433, "UseAllRows": true, "RowCt": plot.rowCount, "Rows": [],
-                     "BlockSize": 0, "Blocks": [], "Class_Version": [2]], "Class_Version": [1, 2, 3, 1]
+            "Rows": MinitabCategoryPlotWriting.rowSelection(selected, all: !filtered), "Class_Version": [1, 2, 3, 1]
         ]) { _, value in value }
         let reps: [[String: Any]] = [(50, 63, "Connect Line", plot.options.connect), (33, 176, "Symbols", plot.options.symbols)].map { key, state, tag, show in
             ["Key": key, "Value": MinitabGraphWriting.element(0).merging([
@@ -139,7 +169,8 @@ enum MinitabTimeSeriesWriting {
         xState["StateType"] = 4
         xState["Class_Version"] = [1, 2, 3]
         var figureState: [String: Any] = ["ClassId": 0, "Class_Version": [1, 3, 1, 7],
-            "StartPerModel": [first], "Increment": MinitabGraphWriting.setting(Double(plot.options.timeAxis.increment))]
+            "StartPerModel": [first], "Increment": MinitabGraphWriting.setting(Double(compact && plot.options.timeAxis.scale != nil ? 1 : plot.options.timeAxis.increment)),
+            "Gaps": plot.options.preserveGaps]
         var clauses: [(verb: String, text: String, arguments: [[String: Any]])] = []
         if plot.options.connect != plot.options.symbols {
             let visible = plot.options.connect ? "CONNECT" : "SYMBOL"
@@ -149,13 +180,13 @@ enum MinitabTimeSeriesWriting {
             for (verb, value) in [("START", plot.options.timeAxis.start), ("INCREMENT", plot.options.timeAxis.increment)] where value != 1 {
                 guard let number = Double(exactly: value) else { throw Statistics.rangeError }
                 clauses.append((verb, verb + " " + String(value), [try literalArgument(.number(number))]))
-                if verb == "START" {
+                if verb == "START" && !compact {
                     var start = MinitabGraphWriting.emptyAxis
                     start["VarEntered"] = 2
                     let column = Column(id: "C1", name: "", kind: .numeric, values: [.number(number)])
                     start["WorksheetVar"] = try MinitabWorksheetWriting.variable(column, number: 0, type: 3, identifier: "")
                     figureState["Start"] = start
-                } else {
+                } else if verb == "INCREMENT" && !compact {
                     var increment = MinitabGraphWriting.setting(number)
                     increment["VarEntered"] = 2
                     figureState["Increment"] = increment
@@ -163,12 +194,15 @@ enum MinitabTimeSeriesWriting {
             }
         }
         var xLabel = try MinitabGraphWriting.axisLabel(plot.options.xTitle ?? xName, axis: 1)
-        if case .stamps(let stamps) = plot.options.timeAxis.scale {
+        if !columns.dropLast().isEmpty {
+            let stamps = Array(columns.dropLast())
             let references = stamps.indices.map { index in
                 MinitabGraphWriting.reference(to: graphsheet + "/Columns/" + String(index), index: index + 1)
             }
-            clauses.append(("STAMP", "STAMP " + stamps.map(\.id).joined(separator: " "),
-                            references.map(MinitabGraphWriting.columnArgument)))
+            if case .stamps(let sourceStamps) = plot.options.timeAxis.scale {
+                clauses.append(("STAMP", "STAMP " + sourceStamps.map(\.id).joined(separator: " "),
+                                references.map(MinitabGraphWriting.columnArgument)))
+            }
             let links = references.map { reference in
                 var stamp = MinitabGraphWriting.emptyAxis
                 stamp["VarEntered"] = 1
@@ -178,7 +212,10 @@ enum MinitabTimeSeriesWriting {
             }
             figureState["StampVars"] = ["ClassId": 135, "UserEntered": true, "GraphVarGroup": links]
             figureState["TimeUnitsBitMask"] = 128
-            xLabel["AxisLabels"] = try stamps.map { column -> [String: Any] in
+            let labelColumns: [Column]
+            if case .stamps(let sourceStamps) = plot.options.timeAxis.scale { labelColumns = sourceStamps }
+            else { labelColumns = stamps }
+            xLabel["AxisLabels"] = try labelColumns.map { column -> [String: Any] in
                 let state = try MinitabGraphWriting.axisLabel(column.name, axis: 1)
                 guard let label = state["AxisLabel"] as? [String: Any] else { throw WorkbookReading.archiveError }
                 return label
@@ -196,6 +233,27 @@ enum MinitabTimeSeriesWriting {
                                                                       "DataReps": reps, "Class_Version": [1, 1, 1]]) { _, value in value }],
             "FigureStateType": 7, "FigureState": figureState, "Class_Version": [1, 1, 8, 1]
         ]) { _, value in value }
+        if filtered {
+            let exclude = plot.rowCount - selected.count < selected.count
+            let numbers: [Int]
+            if exclude {
+                var omitted: [Int] = []
+                omitted.reserveCapacity(plot.rowCount - selected.count)
+                var cursor = 0
+                for row in 0..<plot.rowCount {
+                    if cursor < selected.count, selected[cursor] == row { cursor += 1 }
+                    else { omitted.append(row + 1) }
+                }
+                numbers = omitted
+            } else {
+                numbers = selected.map { $0 + 1 }
+            }
+            let mode = exclude ? "EXCLUDE" : "INCLUDE"
+            clauses.append((mode, mode, []))
+            clauses.append(("ROWS", "ROWS " + numbers.map(String.init).joined(separator: " "),
+                            try numbers.map { try literalArgument(.number(Double($0))) }))
+            if plot.options.preserveGaps { clauses.append(("GAPS", "GAPS", [])) }
+        }
         for (side, label) in [(1, plot.options.xTitle), (2, plot.options.yTitle)] {
             guard let label else { continue }
             let quoted = SessionSyntax.Token(value: label, quoted: true, quotedTextValue: true).text
@@ -210,10 +268,18 @@ enum MinitabTimeSeriesWriting {
                 clauses.append((verb, verb + " " + quoted, [try literalArgument(.text(caption))]))
             }
         }
-        let subcommands: [[String: Any]] = clauses.enumerated().map { index, clause in
+        var subcommands: [[String: Any]] = clauses.enumerated().map { index, clause in
             ["ClassId": 10, "CmndName": clause.verb, "ArgPatternName": "NONAME",
              "CompleteCmnd": clause.text + (index == clauses.count - 1 ? ".\n" : ";\n"),
              "InputArgs": clause.arguments, "OutputArgs": [], "SubCmnds": [], "Class_Version": [1, 1, 1]]
+        }
+        if filtered {
+            guard let mode = subcommands.firstIndex(where: { ["INCLUDE", "EXCLUDE"].contains($0["CmndName"] as? String ?? "") }),
+                  mode + 1 < subcommands.count, subcommands[mode + 1]["CmndName"] as? String == "ROWS" else {
+                throw WorkbookReading.archiveError
+            }
+            let rows = subcommands.remove(at: mode + 1)
+            subcommands[mode]["SubCmnds"] = [rows]
         }
         var annotations = [[String: Any]]()
         for (key, label, caption) in [(44, "Subtitle", plot.options.subtitle), (45, "Footnote", plot.options.footnote)] {
@@ -236,11 +302,16 @@ enum MinitabTimeSeriesWriting {
         let literal = Column(id: "K1", name: "", kind: cell.number == nil ? .text : .numeric, values: [cell])
         let variable = try MinitabWorksheetWriting.variable(literal, number: -1, type: 1, identifier: "")
         guard let body = variable["WorksheetVarBody"] as? [String: Any] else { throw WorkbookReading.archiveError }
-        let argument: [String: Any] = [
+        var argument: [String: Any] = [
             "ClassId": 435, "DefaultBody": false,
             "VarId": ["ClassId": 440, "Variable": 1, "Copy": true, "Attached": false, "VarId": -1],
             "WorksheetVarBody": body, "WorksheetVar": NSNull(), "Id": "", "Class_Version": [1, 2]
         ]
+        if cell.number != nil {
+            argument["ReadOnly"] = variable["ReadOnly"]
+            argument["OriginalVarId"] = variable["OriginalVarId"]
+            argument["Imported"] = false
+        }
         return ["ClassId": 0, "ArgType": 2, "RangeArg": NSNull(), "WorksheetVar": argument]
     }
 

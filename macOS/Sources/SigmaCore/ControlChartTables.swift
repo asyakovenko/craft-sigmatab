@@ -30,6 +30,85 @@ public enum ControlChartTables {
                      headers: pointHeaders(chart.kind, staged: staged), rows: rows)
     }
 
+    private static let displayHeaders = ["Линия", "Первая точка", "Последняя точка", "Значение", "Процентиль"]
+
+    private static func displayTitle(_ kind: ControlChartKind) -> String {
+        "\(kind.rawValue.uppercased()) · линии отображения"
+    }
+
+    static func displayTable(_ chart: ControlChartSeries) -> MinitabProjectTable? {
+        guard let lines = chart.rareEventDisplayLines, !lines.isEmpty else { return nil }
+        return .init(section: nil, title: displayTitle(chart.kind), headers: displayHeaders, rows: lines.map { line in
+            [.text(line.kind.rawValue), .number(Double(line.start)), .number(Double(line.end)),
+             .number(line.value), line.percentile.map(Cell.number) ?? .missing]
+        })
+    }
+
+    static func isRareEventDisplayTable(_ table: MinitabProjectTable) -> Bool {
+        table.headers == displayHeaders && rareEventKinds.contains { table.title == displayTitle($0) }
+    }
+
+    private static let insideStageLabels = MinitabProjectTable(section: nil, title: "T · подписи стадий",
+        headers: ["Режим"], rows: [[.text("INLABELS")]])
+
+    static func stageLabelTable(_ chart: ControlChartSeries) -> MinitabProjectTable? {
+        chart.kind == .t && chart.rareEventLabelsInside == true ? insideStageLabels : nil
+    }
+
+    static func isStageLabelTable(_ table: MinitabProjectTable) -> Bool {
+        table.title == insideStageLabels.title && table.headers == insideStageLabels.headers
+    }
+
+    private static let observationLimitTitle = "T · последние наблюдения"
+    private static let observationLimitHeaders = ["Число наблюдений"]
+
+    static func observationLimitTable(_ chart: ControlChartSeries) -> MinitabProjectTable? {
+        guard chart.kind == .t, let count = chart.rareEventDisplayCount, count > 0 else { return nil }
+        return .init(section: nil, title: observationLimitTitle, headers: observationLimitHeaders,
+                     rows: [[.text(String(count))]])
+    }
+
+    static func isObservationLimitTable(_ table: MinitabProjectTable) -> Bool {
+        table.title == observationLimitTitle && table.headers == observationLimitHeaders
+    }
+
+    private static let splitTitle = "T · сегменты"
+    private static let splitHeaders = ["Режим"]
+
+    static func splitTable(_ chart: ControlChartSeries) -> MinitabProjectTable? {
+        guard chart.kind == .t, let split = chart.rareEventSplit else { return nil }
+        let value: String
+        switch split {
+        case .stages: value = "Stages"
+        case .size(let size): value = String(size)
+        }
+        return .init(section: nil, title: splitTitle, headers: splitHeaders, rows: [[.text(value)]])
+    }
+
+    static func isSplitTable(_ table: MinitabProjectTable) -> Bool {
+        table.title == splitTitle && table.headers == splitHeaders
+    }
+
+    private static func restoreDisplayLines(in tables: [MinitabProjectTable], kind: ControlChartKind,
+                                            count: Int) -> [RareEventDisplayLine]? {
+        guard let table = tables.first(where: { $0.title == displayTitle(kind) && $0.headers == displayHeaders }),
+              !table.rows.isEmpty else { return nil }
+        var lines: [RareEventDisplayLine] = []
+        for row in table.rows {
+            guard row.count == displayHeaders.count, let role = RareEventDisplayLine.Kind(rawValue: row[0].text),
+                  let first = row[1].number.flatMap(Int.init(exactly:)), let last = row[2].number.flatMap(Int.init(exactly:)),
+                  first > 0, last >= first, last <= count, let value = row[3].number, value.isFinite, value >= 0 else { return nil }
+            let percentile = row[4].number
+            if role == .percentile {
+                guard let percentile, 0 < percentile, percentile < 100 else { return nil }
+            } else {
+                guard row[4] == .missing, value > 0 else { return nil }
+            }
+            lines.append(.init(kind: role, start: first, end: last, value: value, percentile: percentile))
+        }
+        return lines
+    }
+
     private static let individualKinds: Set<ControlChartKind> = [.individuals, .movingRange]
     private static let subgroupKinds: Set<ControlChartKind> = [.mean, .range, .standardDeviation]
     private static let rareEventKinds: [ControlChartKind] = [.g, .t]
@@ -89,7 +168,8 @@ public enum ControlChartTables {
     }
 
     public static func isMeasurementPointTable(_ table: MinitabProjectTable) -> Bool {
-        laneySigma(in: table) != nil || isRareEventPointTable(table) || individualKinds.union(subgroupKinds).union(ControlChartKind.attributeKinds)
+        laneySigma(in: table) != nil || isRareEventPointTable(table) || isRareEventDisplayTable(table) || isStageLabelTable(table)
+            || isObservationLimitTable(table) || isSplitTable(table) || individualKinds.union(subgroupKinds).union(ControlChartKind.attributeKinds)
             .contains { matches(table, kind: $0) }
     }
 
@@ -216,7 +296,24 @@ public enum ControlChartTables {
                                     exposure: exposure, value: value, limits: limits, tests: rules, benneyan: benneyan,
                                     zoneScore: score, stage: stage, startsStage: startsStage))
             }
-            charts.append(.init(kind: kind, points: points, unit: unit, axisLabel: axisLabel))
+            var chart = ControlChartSeries(kind: kind, points: points, unit: unit, axisLabel: axisLabel)
+            if rare { chart.rareEventDisplayLines = restoreDisplayLines(in: tables, kind: kind, count: points.count) }
+            if kind == .t {
+                if tables.contains(where: { isStageLabelTable($0) && $0.rows == insideStageLabels.rows }) {
+                    chart.rareEventLabelsInside = true
+                }
+                if let rows = tables.first(where: isObservationLimitTable)?.rows,
+                   rows.count == 1, let row = rows.first, row.count == 1,
+                   case .text(let text) = row[0], let count = Int(text), count > 0 {
+                    chart.rareEventDisplayCount = count
+                }
+                if let rows = tables.first(where: isSplitTable)?.rows,
+                   rows.count == 1, let row = rows.first, row.count == 1, case .text(let value) = row[0] {
+                    if value == "Stages" { chart.rareEventSplit = .stages }
+                    else if let size = Int(value), size > 0 { chart.rareEventSplit = .size(size) }
+                }
+            }
+            charts.append(chart)
         }
         return charts
     }

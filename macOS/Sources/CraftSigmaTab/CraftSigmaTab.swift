@@ -13,6 +13,7 @@ struct CraftSigmaTabApp: App {
     @State private var databaseImport: WorksheetDestination?
     @State private var externalDataImport: WorksheetDestination?
     @State private var worksheetLinks: WorksheetDestination?
+    @State private var describedWorksheet: WorksheetDestination?
     @State private var preferencesDialog: PreferencesDialog?
     @State private var checkingForUpdates = false
     private var openWindow: WorkspaceDialogLauncher { .init(action: presentWindow, workspace: workspace) }
@@ -81,6 +82,15 @@ struct CraftSigmaTabApp: App {
                         workspace.changeWorkbook("Описание проекта") { book in
                             book.projectDescription = description == .init() ? nil : description
                             return workspace.activeSheetID
+                        }
+                    }
+                }
+                .sheet(item: $describedWorksheet) { destination in
+                    if workspace.projectID == destination.id,
+                       let sheet = workspace.project?.workbook.sheets.first(where: { $0.id == destination.sheetID }) {
+                        DescriptionForm(title: "Описание · " + sheet.name, description: sheet.sheetDescription) { description in
+                            guard workspace.projectID == destination.id else { return }
+                            workspace.editSheet(sheet.id, action: "Описание листа") { $0.sheetDescription = description }
                         }
                     }
                 }
@@ -160,11 +170,16 @@ struct CraftSigmaTabApp: App {
         .defaultSize(width: 1_200, height: 750)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Новый проект", action: workspace.newProject)
-                    .keyboardShortcut("n")
-                    .disabled(workspace.loading)
-                Button("Новый отчёт") { workspace.addReport() }
-                    .disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu("Создать") {
+                    Button("Проект", action: workspace.newProject)
+                        .keyboardShortcut("n", modifiers: [.command, .shift])
+                        .disabled(workspace.loading)
+                    Button("Лист", action: workspace.newWorksheet)
+                        .keyboardShortcut("n")
+                        .disabled(workspace.loading || workspace.sessionTask != nil)
+                    Button("Отчёт") { workspace.addReport() }
+                        .disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
+                }
                 Button("Открыть…", action: workspace.chooseFile)
                     .keyboardShortcut("o")
                     .disabled(workspace.loading)
@@ -203,9 +218,20 @@ struct CraftSigmaTabApp: App {
                 Button("Сохранить как…") { _ = workspace.save(asCopy: true) }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(workspace.project == nil || workspace.loading)
-                Button("Описание проекта…") {
-                    if workspace.commitEditing() { workspace.showsProjectDescription = true }
-                }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
+                Menu("Сохранить текущий результат") {
+                    Button("RTF…") { workspace.exportCurrentOutput(.rtf) }
+                    Button("HTML…") { workspace.exportCurrentOutput(.html) }
+                }.disabled(workspace.outputForExport == nil)
+                Menu("Описание") {
+                    Button("Проект…") {
+                        if workspace.commitEditing() { workspace.showsProjectDescription = true }
+                    }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
+                    Button("Лист…") {
+                        if workspace.commitEditing(), let sheet = workspace.activeSheet {
+                            describedWorksheet = .init(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
+                        }
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
                 Button("Связанные документы…") {
                     if workspace.commitEditing() { workspace.showsRelatedDocuments = true }
                 }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
@@ -269,6 +295,12 @@ struct CraftSigmaTabApp: App {
                     .disabled(!workspace.canReopenDialog)
             }
             CommandGroup(after: .sidebar) {
+                Toggle("Навигатор", isOn: Binding(
+                    get: { workspace.navigatorVisible },
+                    set: { visible in
+                        if workspace.commitEditing() { workspace.navigatorVisible = visible }
+                    }))
+                    .disabled(workspace.project == nil || workspace.loading)
                 Button("Команды сессии") { workspace.sessionVisible.toggle() }
                     .keyboardShortcut("k", modifiers: .control)
                     .disabled(workspace.activeSheet == nil || workspace.loading)
@@ -595,6 +627,53 @@ struct CraftSigmaTabApp: App {
                     if workspace.commitEditing() { openWindow(id: "graph-builder") }
                 }
                 .disabled(workspace.activeSheet == nil || workspace.loading)
+                Divider()
+                ForEach([GraphBuilder.Kind.scatter, .binned, .matrix, .correlogram, .bubble], id: \.self) { kind in
+                    Button(kind.rawValue + "…") {
+                        if workspace.commitEditing() { openWindow(id: "graph-by-kind", value: kind) }
+                    }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
+                Button(WorkspaceAnalysisMethod.marginalPlot.rawValue + "…") {
+                    WorkspaceToolbarRouter(workspace: workspace, openWindow: presentWindow).run(.analysis(.marginalPlot))
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Divider()
+                Button(GraphBuilder.Kind.histogram.rawValue + "…") {
+                    if workspace.commitEditing() { openWindow(id: "graph-by-kind", value: GraphBuilder.Kind.histogram) }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                ForEach([WorkspaceAnalysisMethod.dotPlot, .stem], id: \.self) { method in
+                    Button(method.rawValue + "…") {
+                        WorkspaceToolbarRouter(workspace: workspace, openWindow: presentWindow).run(.analysis(method))
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
+                Button(GraphBuilder.Kind.probability.rawValue + "…") {
+                    if workspace.commitEditing() { openWindow(id: "graph-by-kind", value: GraphBuilder.Kind.probability) }
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                ForEach([WorkspaceAnalysisMethod.empiricalCDF, .distributionPlot], id: \.self) { method in
+                    Button(method.rawValue + "…") {
+                        WorkspaceToolbarRouter(workspace: workspace, openWindow: presentWindow).run(.analysis(method))
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
+                Divider()
+                ForEach([GraphBuilder.Kind.box, .interval, .individual, .line, .parallel], id: \.self) { kind in
+                    Button(kind.rawValue + "…") {
+                        if workspace.commitEditing() { openWindow(id: "graph-by-kind", value: kind) }
+                    }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
+                Divider()
+                ForEach([GraphBuilder.Kind.bar, .heatmap, .pie, .timeSeries, .area], id: \.self) { kind in
+                    Button(kind.rawValue + "…") {
+                        if workspace.commitEditing() { openWindow(id: "graph-by-kind", value: kind) }
+                    }
+                    .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
+                Divider()
+                ForEach([WorkspaceAnalysisMethod.contourPlot, .scatter3D, .surfacePlot3D], id: \.self) { method in
+                    Button(method.rawValue + "…") {
+                        WorkspaceToolbarRouter(workspace: workspace, openWindow: presentWindow).run(.analysis(method))
+                    }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                }
             }
             CommandMenu("Данные") {
                 Menu("Условное форматирование") {
@@ -1493,6 +1572,15 @@ struct CraftSigmaTabApp: App {
             }
         }
         .defaultSize(width: 1_030, height: 710)
+        WindowGroup("График", id: "graph-by-kind", for: GraphBuilder.Kind.self) { $kind in
+            if let kind, let sheet = workspace.activeSheet {
+                GraphBuilderDialog(workspace: workspace, sheet: sheet, projectID: workspace.projectID, initialKind: kind)
+                    .id("\(workspace.projectID)-\(sheet.id)-\(kind.rawValue)")
+            } else {
+                ContentUnavailableView("Выберите исходный лист", systemImage: "tablecells")
+            }
+        }
+        .defaultSize(width: 1_030, height: 710)
         Window("Стандартизация столбцов", id: "standardize") {
             StandardizeDialog(workspace: workspace)
         }
@@ -1625,7 +1713,10 @@ final class Workspace {
     static let shared = Workspace()
     private static let projectType = UTType(exportedAs: "app.craft.sigmatab.project", conformingTo: .json)
     var project: SigmaProject?
-    var projectID = UUID()
+    var projectID = UUID() {
+        didSet { if projectID != oldValue { timeSeriesCursors.removeAll() } }
+    }
+    private var timeSeriesCursors: [UUID: [String: Int]] = [:]
     private var brushedSelections: [Int: SessionCommands.BrushedSelection] = [:]
 
     func brushedRows(for sheet: Worksheet) -> IndexSet {
@@ -1662,6 +1753,7 @@ final class Workspace {
         }
     }
     var paneMode = WorkspacePaneMode.dataAndOutput
+    var navigatorVisible = true
     var showsPrint = false
     var zoomTarget: Destination?
     private var zoomLevels: [Destination: Int] = [:]
@@ -1681,6 +1773,7 @@ final class Workspace {
     private(set) var sessionTask: Task<Void, Never>?
     private(set) var sessionSummary: String?
     private(set) var sessionIssue: String?
+    private var sessionWorkingDirectory: URL?
     var loading = false
     var excelImport: ExcelWorkbook?
     private var excelImportSource: (url: URL, fromRepository: Bool, destinationID: UUID)?
@@ -1730,6 +1823,11 @@ final class Workspace {
     var activeOutput: AnalysisRun? {
         if let activeOutputID, let run = project?.runs.first(where: { $0.id == activeOutputID }) { return run }
         return project?.runs.last
+    }
+
+    var outputForExport: AnalysisRun? {
+        guard !loading, case .result(let id) = activeDisplay else { return nil }
+        return project?.runs.first { $0.id == id }
     }
 
     var activeReport: SigmaProject.Report? {
@@ -1869,12 +1967,13 @@ final class Workspace {
             return
         }
         let name = url.lastPathComponent
-        guard !name.contains(where: \.isNewline) else {
+        let path = sessionWorkingDirectory == nil ? name : url.path
+        guard !path.contains(where: \.isNewline) else {
             error = "Имя сценария Exec должно занимать одну строку."
             return
         }
         sessionVisible = true
-        let quoted = name.replacingOccurrences(of: "\"", with: "\"\"")
+        let quoted = path.replacingOccurrences(of: "\"", with: "\"\"")
         runSession("EXECUTE \"\(quoted)\" \(count).", action: "Сценарий Exec · \(name)",
                    execDirectory: url.deletingLastPathComponent())
     }
@@ -1886,6 +1985,18 @@ final class Workspace {
             _ = try workbook.addSheet(name: "Лист 1")
             load(SigmaProject(workbook: workbook), url: nil)
         } catch { self.error = error.localizedDescription }
+    }
+
+    func newWorksheet() {
+        guard !loading, sessionTask == nil else { return }
+        if project == nil { newProject(); return }
+        guard commitEditing() else { return }
+        changeWorkbook("Создать лист") { workbook in
+            let names = Set(workbook.sheets.map { $0.name.lowercased() })
+            var number = 1
+            while names.contains("лист \(number)") { number += 1 }
+            return try workbook.addSheet(name: "Лист \(number)")
+        }
     }
 
     func open(_ url: URL, from repository: RepositoryFile? = nil) {
@@ -2121,7 +2232,8 @@ final class Workspace {
         guard !loading, commitEditing(), let project else { return }
         do { try MinitabProjectWriting.validateExport(project) }
         catch { self.error = error.localizedDescription; return }
-        var details = ["MPX сохраняет листы, историю команд, таблицы результатов и поддерживаемые графики."]
+        var details = ["Проверенные файлы MPX пока не открываются в Minitab 22.6. Сохраните также проект в формате .sigmatab.",
+                       "MPX сохраняет листы, историю команд, таблицы результатов и поддерживаемые графики."]
         if project.workbook.sheets.contains(where: { $0.formulas?.isEmpty == false }) {
             details.append("В файл войдут назначенные формулы, их значения и режим пересчёта.")
         }
@@ -2153,6 +2265,126 @@ final class Workspace {
         }
     }
 
+    func fittedHistogramBars(run: AnalysisRun, index: Int, fallback: Bool) -> Bool {
+        let key = FittedHistogram.barsSettingKey(runID: run.id, index: index)
+        guard let data = project?.dialogSettings?[key], let value = try? JSONDecoder().decode(Bool.self, from: data) else { return fallback }
+        return value
+    }
+
+    func setFittedHistogramBars(_ value: Bool, run: AnalysisRun, index: Int, projectID: UUID) {
+        guard self.projectID == projectID, var project, project.runs.contains(run),
+              let tables = run.minitabTables, tables.indices.contains(index),
+              let plot = FittedHistogram(table: tables[index]),
+              fittedHistogramBars(run: run, index: index, fallback: plot.showsBars) != value,
+              let data = try? JSONEncoder().encode(value) else { return }
+        let key = FittedHistogram.barsSettingKey(runID: run.id, index: index)
+        var settings = project.dialogSettings ?? [:]
+        settings[key] = data
+        project.dialogSettings = settings
+        self.project = project
+        dirty = true
+    }
+
+    private func validTimeSeriesCursor(_ value: Int?, run: AnalysisRun, facet: Int, indices: [Int]) -> Bool {
+        guard project?.runs.contains(run) == true, let plot = run.timeSeriesPlot,
+              let panel = plot.facets.first(where: { $0.id == facet }), !indices.isEmpty,
+              Set(indices).count == indices.count, indices.allSatisfy({ plot.series.indices.contains($0) }) else { return false }
+        let length = plot.usesOriginalIndex ? plot.rowCount : panel.rows.count
+        return value == nil || value.map { (0..<length).contains($0) } == true
+    }
+
+    func timeSeriesCursor(run: AnalysisRun, facet: Int, indices: [Int]) -> Int? {
+        let value = timeSeriesCursors[run.id]?[TimeSeriesPlotView.cursorKey(facet: facet, indices: indices)]
+        return validTimeSeriesCursor(value, run: run, facet: facet, indices: indices) ? value : nil
+    }
+
+    func setTimeSeriesCursor(_ value: Int?, run: AnalysisRun, facet: Int, indices: [Int], projectID: UUID) {
+        guard self.projectID == projectID, validTimeSeriesCursor(value, run: run, facet: facet, indices: indices) else { return }
+        let key = TimeSeriesPlotView.cursorKey(facet: facet, indices: indices)
+        var saved = timeSeriesCursors[run.id] ?? [:]
+        saved[key] = value
+        timeSeriesCursors[run.id] = saved.isEmpty ? nil : saved
+    }
+
+    private func parallelHighlightKey(run: AnalysisRun, index: Int) -> String {
+        "parallel-highlight-\(run.id.uuidString)-\(index)"
+    }
+
+    func parallelHighlight(run: AnalysisRun, index: Int) -> Int? {
+        let key = parallelHighlightKey(run: run, index: index)
+        guard let data = project?.dialogSettings?[key], let value = try? JSONDecoder().decode(Int.self, from: data),
+              project?.runs.contains(run) == true,
+              let tables = run.minitabTables, tables.indices.contains(index),
+              let plot = ParallelCoordinates(table: tables[index]),
+              plot.profiles.contains(where: { $0.style == value }) else { return nil }
+        return value
+    }
+
+    func setParallelHighlight(_ value: Int?, run: AnalysisRun, index: Int, projectID: UUID) {
+        guard self.projectID == projectID, var project, project.runs.contains(run),
+              let tables = run.minitabTables, tables.indices.contains(index),
+              let plot = ParallelCoordinates(table: tables[index]),
+              value == nil || plot.profiles.contains(where: { $0.style == value }),
+              parallelHighlight(run: run, index: index) != value else { return }
+        let key = parallelHighlightKey(run: run, index: index)
+        var settings = project.dialogSettings ?? [:]
+        if let value {
+            guard let data = try? JSONEncoder().encode(value) else { return }
+            settings[key] = data
+        } else {
+            settings.removeValue(forKey: key)
+        }
+        project.dialogSettings = settings.isEmpty ? nil : settings
+        self.project = project
+        dirty = true
+    }
+
+    func exportCurrentOutput(_ format: ResultDocumentFormat) {
+        guard commitEditing(), let run = outputForExport, let project else { return }
+        let source: ResultOutputExport.Source
+        if let id = run.worksheetID, !project.workbook.sheets.contains(where: { $0.id == id }) {
+            source = .removed
+        } else {
+            source = project.isOutdated(run) ? .changed : .current
+        }
+        do {
+            let index = run.minitabTables?.firstIndex { FittedHistogram(table: $0) != nil }
+            let bars = index.flatMap { index in
+                run.minitabTables.flatMap { FittedHistogram(table: $0[index]) }.map {
+                    fittedHistogramBars(run: run, index: index, fallback: $0.showsBars)
+                }
+            }
+            var highlights: [Int: Int] = [:]
+            for index in run.minitabTables?.indices ?? 0..<0 {
+                highlights[index] = parallelHighlight(run: run, index: index)
+            }
+            var rows = IndexSet()
+            if case .current = source, let sheet = project.workbook.sheets.first(where: { $0.id == run.worksheetID }) {
+                rows = brushedRows(for: sheet)
+            }
+            var cursors: [String: Int] = [:]
+            if let plot = run.timeSeriesPlot {
+                let charts = plot.options.layout == .overlay ? [Array(plot.series.indices)] : plot.series.indices.map { [$0] }
+                for facet in plot.facets {
+                    for indices in charts {
+                        cursors[TimeSeriesPlotView.cursorKey(facet: facet.id, indices: indices)] = timeSeriesCursor(run: run, facet: facet.id, indices: indices)
+                    }
+                }
+            }
+            let blocks = try ResultDocumentExport.blocks(for: run, source: source, fittedHistogramBars: bars,
+                                                         parallelHighlights: highlights, brushedRows: rows, timeSeriesCursors: cursors)
+            exportFile(name: run.title, suffix: format.rawValue, title: "Сохранить текущий результат",
+                       details: []) { try format.encode(blocks) }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    static func exportTarget(_ url: URL, suffix: String) -> URL {
+        let ext = url.pathExtension.lowercased()
+        return ext == suffix || (suffix == "html" && ext == "htm") ? url : url.appendingPathExtension(suffix)
+    }
+
     private func exportFile(name: String, suffix: String, title: String, details: [String],
                                encode: @escaping @Sendable () throws -> Data) {
         let panel = NSSavePanel()
@@ -2164,7 +2396,7 @@ final class Workspace {
         if fileProtection != nil { notices.append("Экспортированный файл открывается без пароля.") }
         panel.message = notices.joined(separator: " ")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let target = url.pathExtension.lowercased() == suffix ? url : url.appendingPathExtension(suffix)
+        let target = Self.exportTarget(url, suffix: suffix)
         loading = true
         Task {
             defer { loading = false }
@@ -2393,6 +2625,7 @@ final class Workspace {
                                                                            precedingHistory: snapshot.sessionHistory,
                                                                            initialRandomState: randomState,
                                                                            execDirectory: execDirectory,
+                                                                           workingDirectory: sessionWorkingDirectory,
                                                                            brushedSelections: brushed)
                 try Task.checkCancellation()
                 guard projectID == version, !loading, let current = project?.workbook else { return }
@@ -2412,6 +2645,7 @@ final class Workspace {
                     if let column = result.lastColumnID { columnToReveal = (result.worksheet.id, column) }
                 }
                 randomState = result.randomState
+                if execDirectory != nil { sessionWorkingDirectory = result.workingDirectory }
                 if !result.history.isEmpty {
                     var usedARIMAIDs = Set(project?.runs.compactMap { $0.automaticARIMA?.objectID } ?? [])
                     var highestARIMAID = max(usedARIMAIDs.max() ?? 0,
@@ -2488,6 +2722,19 @@ final class Workspace {
                 }
                 if exported > 0 {
                     sessionSummary = [sessionSummary, "Графиков сохранено: \(exported)"].compactMap { $0 }.joined(separator: " · ")
+                }
+                var savedWorksheets = 0
+                for export in result.worksheetExports {
+                    try Task.checkCancellation()
+                    do {
+                        try export.write()
+                        savedWorksheets += 1
+                    } catch {
+                        exportIssues.append("Не удалось сохранить «\(export.destination.lastPathComponent)». \(error.localizedDescription)")
+                    }
+                }
+                if savedWorksheets > 0 {
+                    sessionSummary = [sessionSummary, "Листов сохранено: \(savedWorksheets)"].compactMap { $0 }.joined(separator: " · ")
                 }
                 if !exportIssues.isEmpty {
                     sessionIssue = ([sessionIssue].compactMap { $0 } + exportIssues).joined(separator: "\n")
@@ -2570,6 +2817,7 @@ final class Workspace {
         sessionInput = ""
         sessionSummary = nil
         sessionIssue = nil
+        sessionWorkingDirectory = nil
         projectID = UUID()
         brushedSelections.removeAll()
         analysisRequest = nil

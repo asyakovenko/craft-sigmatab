@@ -2,6 +2,26 @@ import XCTest
 @testable import SigmaCore
 
 final class ODBCImportTests: XCTestCase {
+    func testReplacingBlankWorksheetWithQueryUpdatesRevision() throws {
+        var book = Workbook(name: "ODBC", sheets: [])
+        _ = try book.addSheet(name: "Empty")
+        var sheet = try XCTUnwrap(book.sheets.first)
+        let original = sheet
+        try ODBCImport.append([], to: &sheet)
+        XCTAssertEqual(sheet, original)
+        let incoming = Column(id: "C1", name: "Imported", kind: .numeric, values: [.number(42)])
+        try ODBCImport.append([incoming], to: &sheet)
+        XCTAssertNotEqual(sheet.dataRevision, original.dataRevision)
+        XCTAssertEqual(sheet.columns.first?.values, [.number(42)])
+        try book.replaceSheet(sheet, preservingRevisionWhenAppending: true, preservingRevisionWhenPadding: true)
+        XCTAssertEqual(book.sheets.first?.dataRevision, sheet.dataRevision)
+        let importedRevision = sheet.dataRevision
+        try ODBCImport.append([incoming], to: &sheet)
+        XCTAssertEqual(sheet.dataRevision, importedRevision)
+        let unchanged = sheet
+        XCTAssertThrowsError(try ODBCImport.append(Array(repeating: incoming, count: 2_049), to: &sheet))
+        XCTAssertEqual(sheet, unchanged)
+    }
     func testODBCSessionCommandAndExecRefreshColumns() throws {
         guard ProcessInfo.processInfo.environment["CRAFT_ODBC_FIXTURE"] == "1" else {
             throw XCTSkip("CRAFT_ODBC_FIXTURE is not set")

@@ -4,10 +4,12 @@ import SwiftUI
 
 struct TwoVarianceSummaryView: View {
     let summary: TwoVarianceSummary
+    @Environment(\.workspacePrintLayout) private var isPrinting
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Сводный график сравнения").font(.headline)
+            Text("Сводный график сравнения")
+                .font(isPrinting ? .custom("Helvetica", size: 13).weight(.semibold) : .headline)
             Text("Доверительный уровень \(summary.confidence.formatted(.percent))")
                 .font(.caption).foregroundStyle(.secondary)
             intervalChart(summary.ratios, axis: "Отношение \(summary.statistic)", reference: summary.reference)
@@ -16,7 +18,7 @@ struct TwoVarianceSummaryView: View {
                     let row = summary.ratios[index]
                     if let p = row.p {
                         Text("\(row.label) · p = \(p.formatted(.number.precision(.significantDigits(4))))")
-                            .font(.caption).monospacedDigit()
+                            .font(isPrinting ? .custom("Helvetica", size: 11) : .caption).monospacedDigit()
                     }
                 }
             }
@@ -62,7 +64,7 @@ struct TwoVarianceSummaryView: View {
         .chartYAxis {
             AxisMarks(position: .leading, values: Array(rows.indices)) { value in
                 if let index = value.as(Int.self), rows.indices.contains(index) {
-                    AxisValueLabel { Text(rows[index].label) }
+                    AxisValueLabel { Text(rows[index].label).font(isPrinting ? .custom("Helvetica", size: 10) : nil) }
                 }
             }
         }

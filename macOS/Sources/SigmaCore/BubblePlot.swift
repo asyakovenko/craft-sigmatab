@@ -101,6 +101,42 @@ public struct BubblePlot {
         }
     }
 
+    public static func safeForExport(_ tables: [MinitabProjectTable]) -> Bool {
+        let panels = panels(in: tables)
+        guard let first = panels.first, let last = panels.last, first.range.lowerBound == 0,
+              last.range.upperBound == tables.count,
+              zip(panels, panels.dropFirst()).allSatisfy({ $0.range.upperBound == $1.range.lowerBound }) else { return false }
+        let scatterSections: Set<String> = ["MARGPLOT · Наблюдения", "PLOT · Строки листа", "PLOT · Группы",
+                                            "MARGPLOT · Опорные линии X", "MARGPLOT · Опорные линии Y"]
+        func optionalText(_ value: Cell) -> Bool {
+            if value == .missing { return true }
+            if case .text = value { return true }
+            return false
+        }
+        return panels.allSatisfy { panel in
+            let parts = Array(tables[panel.range])
+            guard parts.count >= 4, parts[0].section == pointsSection, parts[1].section == settingsSection,
+                  parts[1].title == nil, parts.filter({ $0.section == colorsSection }).count == 1,
+                  parts.allSatisfy({ (try? $0.validate()) != nil }),
+                  parts.allSatisfy({ table in
+                      guard let section = table.section else { return false }
+                      return section == pointsSection || section == settingsSection || section == colorsSection || scatterSections.contains(section)
+                  }),
+                  parts.dropFirst(2).filter({ $0.section == pointsSection || $0.section == settingsSection }).isEmpty,
+                  parts.filter({ $0.section == colorsSection }).allSatisfy({ $0.title == nil }),
+                  parts.filter({ scatterSections.contains($0.section ?? "") }).allSatisfy({ table in
+                      ["MARGPLOT · Наблюдения", "PLOT · Группы"].contains(table.section ?? "") ? table.title != nil : table.title == nil
+                  }),
+                  (!parts.contains { $0.section == "PLOT · Строки листа" } || panel.plot.scatter.observationRows != nil),
+                  parts[0].rows.allSatisfy({ optionalText($0[2]) }),
+                  let settings = parts[1].rows.first, settings.count == settingsHeaders.count,
+                  settings[4...5].allSatisfy({ $0 == .missing || $0.number.flatMap(Int.init(exactly:)) != nil }),
+                  settings[6] == .missing || settings[6].number?.isFinite == true,
+                  settings[13...14].allSatisfy(optionalText) else { return false }
+            return true
+        }
+    }
+
     private init?(tables: ArraySlice<MinitabProjectTable>) {
         guard let bubbles = tables.first, bubbles.headers.count == 3, bubbles.headers.first == "Строка",
               bubbles.headers.last == "Подпись",
@@ -210,7 +246,7 @@ public struct BubblePlot {
             } else { label = nil }
             guard points.count < WorkbookReading.maxCells / 7 else { throw Statistics.rangeError }
             byPanel[panel, default: []].append(index)
-            points.append(.init(row: index + 1, value: amount, label: label.map { String($0.prefix(80)) }))
+            points.append(.init(row: index + 1, value: amount, label: label))
             xs.append(vx)
             ys.append(vy)
         }

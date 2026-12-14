@@ -1,4 +1,6 @@
 import Foundation
+import CryptoKit
+import os
 import ZIPFoundation
 
 public enum SigmaError: LocalizedError {
@@ -95,6 +97,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
             if kind != oldValue {
                 importedDateFormat = nil
                 importedTextWidth = nil
+                importedAutoNumericFormat = nil
             }
         }
     }
@@ -158,7 +161,7 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, values, dateDisplay, storedRowCount, fixedDecimalPlaces, numericNotation, currencyFormat, worksheetLevelOrder, columnDescription, minitabConditionalFormat, importedDateFormat
-        case importedTextWidth, importedColumnLayout
+        case importedTextWidth, importedColumnLayout, importedAutoNumericFormat
         case customLevelOrder = "levelOrder"
     }
     struct DateFormatWords: Codable, Equatable, Sendable {
@@ -167,6 +170,39 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
         let legacy17: [UInt32]?
     }
     var importedDateFormat: DateFormatWords?
+    struct AutoNumericFormat: Codable, Equatable, Sendable {
+        let numeric: Int
+        let decimalPlaces: Int
+        let placesToLeft: Int
+        let showFullPrecision: Bool
+        var subtype: Int? = nil
+        var valuesDigest: Data? = nil
+    }
+    var importedAutoNumericFormat: AutoNumericFormat?
+    func autoNumericValuesDigest() -> Data? {
+        guard kind == .numeric else { return nil }
+        var hash = SHA256()
+        var buffer = Data()
+        buffer.reserveCapacity(36_864)
+        let end = values.lastIndex { $0 != .missing }.map { $0 + 1 } ?? 0
+        for cell in values.prefix(end) {
+            switch cell {
+            case .missing: buffer.append(0)
+            case .number(let value):
+                guard value.isFinite else { return nil }
+                buffer.append(1)
+                var bits = value.bitPattern.littleEndian
+                withUnsafeBytes(of: &bits) { buffer.append(contentsOf: $0) }
+            default: return nil
+            }
+            if buffer.count >= 32_768 {
+                hash.update(data: buffer)
+                buffer.removeAll(keepingCapacity: true)
+            }
+        }
+        hash.update(data: buffer)
+        return Data(hash.finalize())
+    }
     struct MinitabColumnLayout: Codable, Equatable, Sendable {
         var ClassId = 0
         var Hidden = false
@@ -496,15 +532,39 @@ public enum WorkbookReading {
         case "sigmatab":
             return try ProjectFileProtection.open(fileData(url), password: password).project
         case "mwx", "mpx":
-            return try parseMinitab(fileData(url), isProject: ext == "mpx",
-                                    name: url.deletingPathExtension().lastPathComponent, restoreModels: true)
+            return try parseMinitabSafely(fileData(url), isProject: ext == "mpx",
+                                          name: url.deletingPathExtension().lastPathComponent, restoreModels: true)
         default:
             return try SigmaProject(workbook: read(url))
         }
     }
 
     public static func readMinitab(_ data: Data, isProject: Bool, name: String = "Minitab") throws -> Workbook {
-        try parseMinitab(data, isProject: isProject, name: name, restoreModels: false).workbook
+        try parseMinitabSafely(data, isProject: isProject, name: name, restoreModels: false).workbook
+    }
+
+    private static func parseMinitabSafely(_ data: Data, isProject: Bool, name: String, restoreModels: Bool) throws -> SigmaProject {
+        let thread = pthread_self()
+        let top = UInt(bitPattern: pthread_get_stackaddr_np(thread))
+        let size = UInt(pthread_get_stacksize_np(thread))
+        var marker: UInt8 = 0
+        let current = withUnsafePointer(to: &marker) { UInt(bitPattern: $0) }
+        if top >= size, current >= top - size, current <= top, current - (top - size) >= 2 * 1024 * 1024 {
+            return try parseMinitab(data, isProject: isProject, name: name, restoreModels: restoreModels)
+        }
+        let result = OSAllocatedUnfairLock<Result<SigmaProject, Error>?>(initialState: nil)
+        let finished = DispatchSemaphore(value: 0)
+        let worker = Thread {
+            defer { finished.signal() }
+            let value = Result { try parseMinitab(data, isProject: isProject, name: name, restoreModels: restoreModels) }
+            result.withLock { $0 = value }
+        }
+        // MPX decoding keeps several large result structures on the stack in debug builds.
+        worker.stackSize = 8 * 1024 * 1024
+        worker.start()
+        finished.wait()
+        guard let value = result.withLock({ $0 }) else { throw SigmaError.invalid("Не удалось прочитать файл Minitab.") }
+        return try value.get()
     }
 
     private static func parseMinitab(_ data: Data, isProject: Bool, name: String, restoreModels: Bool) throws -> SigmaProject {
@@ -881,6 +941,15 @@ public enum WorkbookReading {
                             TTestReport.restore(title: $0, tables: selection.tables, lines: lines,
                                                 source: source, sourceColumns: sourceColumns, plots: plotResult)
                         }
+                        let singleTitle: String? = [OneProportion.title, OneVariance.title, TwoVariances.title].first {
+                            group.Title == $0 || group.Title == $0 + " · прежняя версия листа"
+                        }
+                        let single = singleTitle == OneProportion.title ? OneProportion.savedDetails(in: selection.tables)
+                            : singleTitle == OneVariance.title ? OneVariance.savedDetails(in: selection.tables)
+                            : singleTitle == TwoVariances.title ? TwoVariances.savedDetails(in: selection.tables) : nil
+                        let singleWasHistorical = single != nil && group.Title == singleTitle.map { $0 + " · прежняя версия листа" }
+                        let proportions = TwoProportions.savedDetails(in: selection.tables)
+                        let proportionsWereHistorical = proportions != nil && group.Title == TwoProportions.title + " · прежняя версия листа"
                         let historical = content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
                             || content.gageLinearity?.historical == true || content.gageRunChart?.historical == true
                             || series?.historical == true
@@ -900,16 +969,16 @@ public enum WorkbookReading {
                             || content.randomForestRegression?.historical == true
                             || content.randomForestClassification?.historical == true
                             || content.treeNetGraphs?.historical == true
-                            || tTest?.historical == true
+                            || tTest?.historical == true || singleWasHistorical || proportionsWereHistorical
                         let gageTitle: String? = gage != nil ? GageLinearity.title : gageRun.map { _ in GageRunChart.title }
                         let archivedTitle: String? = line.map { $0.options.windowTitle ?? FittedLine.title }
                             ?? agreement.map { _ in AttributeAgreement.title } ?? gageTitle
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
                             ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
                         let marsTitle = content.marsRegression?.result.title
-                        let title = marsTitle ?? series?.title ?? archivedTitle ?? factorial?.title ?? binaryDesign?.title
+                        let sourceTitle = marsTitle ?? series?.title ?? archivedTitle ?? factorial?.title ?? binaryDesign?.title
                             ?? tTest?.kind.rawValue ?? group.Title ?? "Результаты Minitab"
-                        let proportions = TwoProportions.savedDetails(in: selection.tables)
+                        let title = single == nil ? (proportionsWereHistorical ? TwoProportions.title : sourceTitle) : (singleTitle ?? sourceTitle)
                         let probabilityLabels = GroupedProbabilityPlot.savedLabels(in: selection.tables, lines: lines,
                             source: source, sourceColumns: sourceColumns.count == dependencies.count ? sourceColumns : [])
                         let probabilityInputs = probabilityLabels?.inputs ?? NormalityTest.savedInput(in: selection.tables).map { [$0] }
@@ -923,7 +992,8 @@ public enum WorkbookReading {
                         let gageInputs = gage?.inputs ?? gageRun?.inputs
                         let snapshotInputs: [String]? = line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gageInputs
                             ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? factorial?.inputs
-                        let parameters = line?.reportParameters ?? anova?.reportParameters ?? proportions?.parameters
+                        let tableParameters = proportions?.parameters ?? single?.parameters
+                        let parameters = line?.reportParameters ?? anova?.reportParameters ?? tableParameters
                             ?? tTest?.parameters ?? probabilityLabels?.parameters ?? series?.parameters
                         let controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
                         var reportParameters = parameters ?? (mood == nil ? [] : MoodMedianTest.hypotheses)
@@ -939,7 +1009,8 @@ public enum WorkbookReading {
                         }
                         let optimizerInputs = optimization?.targets.map(\.response)
                         let mixedInputs = mixedModel.map { [$0.response] + $0.variables.map(\.name) }
-                        var inputs = (snapshotInputs ?? optimizerInputs) ?? proportions?.inputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
+                        let statisticalInputs = proportions?.inputs ?? single?.inputs
+                        var inputs = (snapshotInputs ?? optimizerInputs) ?? statisticalInputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
                         if let series { inputs = [series.variable] }
                         if let mars = content.marsRegression?.result { inputs = [mars.response] + mars.inputs }
                         if let native = content.nativeMARSAlternative?.result.model {
@@ -950,6 +1021,11 @@ public enum WorkbookReading {
                         }
                         if let mixedInputs { inputs = mixedInputs }
                         if let reliability { inputs = reliability.inputs }
+                        if inputs.isEmpty, let source, sourceColumns.count == dependencies.count,
+                           (EmpiricalCDF(tables: selection.tables) != nil || !EmpiricalCDF.panels(in: selection.tables).isEmpty),
+                           let restored = SessionCommands.archivedECDFInputs(lines, sheet: source, sourceColumns: sourceColumns) {
+                            inputs = restored
+                        }
                         if inputs.isEmpty, let charts = controlCharts, !charts.isEmpty,
                            charts.allSatisfy({ [.individuals, .movingRange, .g, .t].contains($0.kind) }),
                            sourceColumns.count == dependencies.count, let response = sourceColumns.first,
@@ -1013,7 +1089,7 @@ public enum WorkbookReading {
                         }
                         let arimaTables = content.arima?.result.exportTables ?? []
                         let views = selection.tables.filter {
-                            $0 != proportions?.settings && $0 != tTest?.settings && $0 != tTest?.metricTable && $0 != seriesMetricTable
+                            $0 != proportions?.settings && $0 != single?.settings && $0 != tTest?.settings && $0 != tTest?.metricTable && $0 != seriesMetricTable
                                 && !arimaTables.contains($0)
                         }
                         if !selection.tables.isEmpty, !views.isEmpty || (tTest == nil && series == nil) { run.minitabTables = views }
@@ -1121,7 +1197,17 @@ public enum WorkbookReading {
         readModelRegistry()
         // Build the report index after restoring command output, in a separate stack frame.
         func readReports() -> [SigmaProject.Report] {
-            guard isProject, let links = meta.Reports?.Items, !links.isEmpty else { return [] }
+            guard isProject else { return [] }
+            let links = meta.Reports?.Items ?? []
+            let selections = meta.ExtraInformation?.reportSingleSelections ?? [:]
+            if links.isEmpty {
+                if !selections.isEmpty { unhandled.append(Workbook.unsupportedReports) }
+                return []
+            }
+            guard Set(selections.keys).isSubset(of: Set(links.compactMap(\.Id))) else {
+                unhandled.append(Workbook.unsupportedReports)
+                return []
+            }
             var outputs: [UUID: MinitabReportArchive.Outputs] = [:]
             for run in runs {
                 guard let ids = reportOutputIDs[run.id], outputs[run.id] == nil else { continue }
@@ -1130,7 +1216,8 @@ public enum WorkbookReading {
             var seen = Set<UUID>()
             var reports: [SigmaProject.Report] = []
             for link in links {
-                guard let report = try? MinitabReportArchive.read(link, outputs: outputs, read: { path in
+                guard let report = try? MinitabReportArchive.read(link, outputs: outputs,
+                    singleSelections: link.Id.flatMap({ selections[$0] }) ?? [], read: { path in
                     guard !used.contains(path) else { throw archiveError }
                     return try contents(at: path)
                 }),
@@ -1314,7 +1401,8 @@ public enum WorkbookReading {
         }
         var column = Column(id: id, name: name, kind: kind,
                             values: values, storedRowCount: storage.CellCt, dateDisplay: display)
-        if let display, let words = raw.Format.dateFormat, words != MinitabWorksheetWriting.dateFormat(display) {
+        if let display, let words = raw.Format.dateFormat,
+           display != .date || words != MinitabWorksheetWriting.dateFormat(display) {
             column.importedDateFormat = words
         }
         if kind == .text, let width = storage.CharCt, (0..<80).contains(width) {
@@ -1324,6 +1412,10 @@ public enum WorkbookReading {
         column.numericNotation = kind == .numeric ? raw.Format.notation : nil
         column.fixedDecimalPlaces = kind == .numeric ? raw.Format.fixedDecimals : nil
         column.currencyFormat = kind == .numeric ? raw.Format.currency : nil
+        if kind == .numeric, var automatic = raw.Format.autoNumeric {
+            automatic.valuesDigest = column.autoNumericValuesDigest()
+            column.importedAutoNumericFormat = automatic
+        }
         if kind == .text, raw.Ordering?.DefinedSortOrder == 1 {
             column.worksheetLevelOrder = true
         } else if kind == .text, let order = raw.Ordering?.TextOrder, !order.isEmpty {
@@ -1339,6 +1431,7 @@ public enum WorkbookReading {
 private struct Metadata: Decodable {
     struct ProjectProperties: Decodable {
         let relatedDocuments: [Workbook.RelatedDocument]?
+        let reportSingleSelections: [UUID: Set<UUID>]?
         let lastMARSModelID: Int?
         let lastAutomaticRegressionModelID: Int?
         let lastMultipleRegressionModelID: Int?
@@ -1348,6 +1441,16 @@ private struct Metadata: Decodable {
         init(from decoder: any Decoder) throws {
             let fields = try? decoder.container(keyedBy: CodingKeys.self)
             relatedDocuments = try? fields?.decode([Workbook.RelatedDocument].self, forKey: .relatedDocuments)
+            if let markers = try fields?.decodeIfPresent([String: [String]].self, forKey: .reportSingleSelections) {
+                var selections: [UUID: Set<UUID>] = [:]
+                for (key, values) in markers {
+                    guard let report = UUID(uuidString: key), selections[report] == nil else { throw WorkbookReading.archiveError }
+                    let ids = values.compactMap(UUID.init(uuidString:))
+                    guard !ids.isEmpty, ids.count == values.count, Set(ids).count == ids.count else { throw WorkbookReading.archiveError }
+                    selections[report] = Set(ids)
+                }
+                reportSingleSelections = selections
+            } else { reportSingleSelections = nil }
             let identifier = try? fields?.decode(Int.self, forKey: .lastMARSModelID)
             lastMARSModelID = identifier.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
             let automaticID = try? fields?.decode(Int.self, forKey: .lastAutomaticRegressionModelID)
@@ -1362,6 +1465,7 @@ private struct Metadata: Decodable {
 
         private enum CodingKeys: String, CodingKey {
             case relatedDocuments = "related_documents"
+            case reportSingleSelections = "CraftSigmaTab.ReportSingleSelections"
             case lastMARSModelID = "CraftSigmaTab.LastMARSModelID"
             case lastAutomaticRegressionModelID = "CraftSigmaTab.LastAutomaticRegressionModelID"
             case lastMultipleRegressionModelID = "CraftSigmaTab.LastMultipleRegressionModelID"
@@ -1799,6 +1903,8 @@ private struct RawColumn: Decodable {
             let TimeFmt: [UInt32]?
             let Subtype: Int?
             let NumDecPlaces: Int?
+            let Numeric: Int?
+            let PlacesToLeft: Int?
             let ShowFullPrecision: Bool?
             let AutoFormat: Bool?
             struct SubtypeSettings: Decodable {
@@ -1816,6 +1922,7 @@ private struct RawColumn: Decodable {
         let notation: Column.NumericNotation?
         let fixedDecimals: Int?
         let currency: Column.CurrencyFormat?
+        let autoNumeric: Column.AutoNumericFormat?
         let Key: Int
         let dateFormat: Column.DateFormatWords?
 
@@ -1825,6 +1932,17 @@ private struct RawColumn: Decodable {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             Key = try fields.decode(Int.self, forKey: .Key)
             let detail = try? fields.decode(Detail.self, forKey: .Value)
+            if Key == 1, detail?.AutoFormat == true,
+               let numeric = detail?.Numeric, (0...2).contains(numeric),
+               let subtype = detail?.Subtype, subtype == 0 || (subtype == 2 && numeric == 1),
+               let decimals = detail?.NumDecPlaces, (0...16).contains(decimals),
+               let left = detail?.PlacesToLeft, (0...308).contains(left),
+               numeric != 0 || decimals != 0 || left != 0 || detail?.ShowFullPrecision == true {
+                autoNumeric = .init(numeric: numeric, decimalPlaces: decimals, placesToLeft: left,
+                                    showFullPrecision: detail?.ShowFullPrecision == true, subtype: subtype == 0 ? nil : subtype)
+            } else {
+                autoNumeric = nil
+            }
             if Key == 2, let detail, let modern = detail.TimeFmt {
                 dateFormat = .init(modern: modern, legacy14: detail.TimeFmt14_DEP, legacy17: detail.TimeFmt17_DEP)
             } else {

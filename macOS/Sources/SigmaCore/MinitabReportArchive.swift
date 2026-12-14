@@ -16,11 +16,44 @@ enum MinitabReportArchive {
                         selected[.table(index)] = object.id
                     }
                 case .graph(let graph):
-                    if let index = graphs.indices.first(where: { graphs[$0] == graph && selected[.graph($0)] == nil }) {
+                    if let index = graphs.indices.first(where: {
+                        selected[.graph($0)] == nil && (graphs[$0] == graph || Self.sameBoxplot(graphs[$0], graph))
+                    }) {
                         selected[.graph(index)] = object.id
                     }
                 }
             }
+        }
+
+        private static func sameBoxplot(_ lhs: MinitabProjectGraph, _ rhs: MinitabProjectGraph) -> Bool {
+            func normalized(_ graph: MinitabProjectGraph) -> MinitabProjectGraph? {
+                guard let plots = graph.boxplots, !plots.isEmpty else { return nil }
+                var copy = graph
+                var normalizedPlots: [MinitabProjectGraph.Boxplot] = []
+                for plot in plots {
+                    var panels: [MinitabProjectGraph.Boxplot.Panel] = []
+                    for panel in plot.panels {
+                        var groups: [MinitabProjectGraph.Boxplot.Group] = []
+                        for group in panel.groups {
+                            guard group.count == 0 || group.observations != nil else { return nil }
+                            let summary = group.summary.map { box in
+                                BoxPlotSummary(low: box.low, lowerQuartile: box.lowerQuartile, median: box.median,
+                                               upperQuartile: box.upperQuartile, high: box.high, outliers: box.outliers.sorted())
+                            }
+                            groups.append(.init(label: group.label, count: group.count, summary: summary, mean: group.mean,
+                                                confidenceInterval: group.confidenceInterval, observations: group.observations))
+                        }
+                        panels.append(.init(label: panel.label, groups: groups))
+                    }
+                    normalizedPlots.append(.init(categoryAxis: plot.categoryAxis, valueAxis: plot.valueAxis, panels: panels,
+                        showsMeanSymbols: plot.showsMeanSymbols, connectsMeans: plot.connectsMeans, valueRange: plot.valueRange,
+                        valueDateDisplay: plot.valueDateDisplay, panelLayout: plot.panelLayout))
+                }
+                copy.boxplots = normalizedPlots
+                return copy
+            }
+            guard let left = normalized(lhs), let right = normalized(rhs) else { return false }
+            return left == right
         }
     }
 
@@ -60,7 +93,8 @@ enum MinitabReportArchive {
 
     private static let entities = [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("\"", "&quot;"), ("'", "&#39;")]
 
-    static func read(_ link: Link, outputs: [UUID: Outputs], read: (String) throws -> Data) throws -> SigmaProject.Report {
+    static func read(_ link: Link, outputs: [UUID: Outputs], singleSelections: Set<UUID> = [],
+                     read: (String) throws -> Data) throws -> SigmaProject.Report {
         guard let id = link.Id, let title = link.Title, let uri = link.Uri, link.Note?.isEmpty != false else {
             throw WorkbookReading.archiveError
         }
@@ -69,6 +103,7 @@ enum MinitabReportArchive {
         let root = try JSONDecoder().decode(Container.self, from: read(path))
         let prefix = String(path.dropLast("/report.json".count))
         var seen = Set<String>()
+        var matchedSelections = Set<UUID>()
         var items: [SigmaProject.Report.Item] = []
         for row in root.Items {
             guard row.ItemType == .collection, row.Layout == 0, row.PropertyBag?.isEmpty != false, let uri = row.Uri else {
@@ -80,6 +115,7 @@ enum MinitabReportArchive {
             let decoded = try JSONDecoder().decode(Container.self, from: read(rowPath))
             guard let first = decoded.Items.first else { throw WorkbookReading.archiveError }
             if decoded.Items.count == 1, first.ItemType == .annotation {
+                guard !singleSelections.contains(first.Id) else { throw WorkbookReading.archiveError }
                 items.append(.init(.text(try plainText(first)), id: first.Id))
                 continue
             }
@@ -91,7 +127,14 @@ enum MinitabReportArchive {
                   references.allSatisfy({ $0.PropertyBag?.count == 2 && $0.commandID == command }),
                   ids.count == references.count else { throw WorkbookReading.archiveError }
             let caption = try rest.first.map(plainText) ?? ""
-            if ids == expected.all {
+            if singleSelections.contains(first.Id) {
+                guard ids.count == 1, ids == expected.all,
+                      let selection = expected.selected.first(where: { $0.value == ids[0] })?.key else {
+                    throw WorkbookReading.archiveError
+                }
+                matchedSelections.insert(first.Id)
+                items.append(.init(.output(runID: command, selection: selection, caption: caption), id: first.Id))
+            } else if ids == expected.all {
                 items.append(.init(.analysis(runID: command, caption: caption), id: first.Id))
             } else if ids.count == 1, let selection = expected.selected.first(where: { $0.value == ids[0] })?.key {
                 items.append(.init(.output(runID: command, selection: selection, caption: caption), id: first.Id))
@@ -99,15 +142,16 @@ enum MinitabReportArchive {
                 throw WorkbookReading.archiveError
             }
         }
-        guard Set(items.map(\.id)).count == items.count else { throw WorkbookReading.archiveError }
+        guard Set(items.map(\.id)).count == items.count, matchedSelections == singleSelections else { throw WorkbookReading.archiveError }
         return .init(title: title, items: items, id: id)
     }
 
     static func write(_ reports: [SigmaProject.Report], outputs: [UUID: Outputs])
-        throws -> (links: [[String: Any]], documents: [(String, [String: Any])]) {
+        throws -> (links: [[String: Any]], documents: [(String, [String: Any])], singleSelections: [String: [String]]) {
         guard Set(reports.map(\.id)).count == reports.count else { throw WorkbookReading.archiveError }
         var links: [[String: Any]] = []
         var documents: [(String, [String: Any])] = []
+        var singleSelections: [String: [String]] = [:]
         for (reportIndex, report) in reports.enumerated() {
             guard Set(report.items.map(\.id)).count == report.items.count else { throw WorkbookReading.archiveError }
             let prefix = "/reports/\(reportIndex + 1)"
@@ -125,14 +169,20 @@ enum MinitabReportArchive {
                 case .analysis(let runID, let caption):
                     items = try references(outputs[runID]?.all, runID: runID, item: item.id, caption: caption, title: report.title)
                 case .output(let runID, let selection, let caption):
+                    guard selection != .figure else {
+                        throw SigmaError.invalid("Отдельный график в отчёте «\(report.title)» пока нельзя сохранить в MPX. Сохраните проект в формате Craft SigmaTab.")
+                    }
                     let id = outputs[runID]?.selected[selection]
                     items = try references(id.map { [$0] }, runID: runID, item: item.id, caption: caption, title: report.title)
+                    if let id, outputs[runID]?.all == [id] {
+                        singleSelections[key(report.id), default: []].append(key(item.id))
+                    }
                 }
                 documents.append((uri + ".json", ["Items": items]))
             }
             documents.append((uri + ".json", ["Items": rows]))
         }
-        return (links, documents)
+        return (links, documents, singleSelections)
     }
 
     private static func references(_ ids: [String]?, runID: UUID, item: UUID, caption: String, title: String) throws -> [[String: Any]] {

@@ -284,7 +284,8 @@ public enum Statistics {
             throw SigmaError.invalid("Укажите от 2 до 1001 конечной границы интервалов в возрастающем порядке.")
         }
         guard !values.isEmpty, values.allSatisfy({
-            ($0 >= low || matchesBoundary($0, low)) && ($0 <= high || matchesBoundary($0, high))
+            ($0 >= low || boundedHistogramBoundary($0, low, width: cutpoints[1] - low, matching: matchesBoundary)) &&
+                ($0 <= high || boundedHistogramBoundary($0, high, width: high - cutpoints[cutpoints.count - 2], matching: matchesBoundary))
         }) else {
             throw SigmaError.invalid("Границы интервалов должны охватывать все числовые наблюдения.")
         }
@@ -309,7 +310,16 @@ public enum Statistics {
             if value < edges[middle] { right = middle } else { left = middle }
         }
         let next = left + 1
-        return next < edges.count - 1 && matchingBoundary?(value, edges[next]) == true ? next : left
+        if next < edges.count - 1, let matchingBoundary {
+            let width = min(edges[next] - edges[left], edges[next + 1] - edges[next])
+            if boundedHistogramBoundary(value, edges[next], width: width, matching: matchingBoundary) { return next }
+        }
+        return left
+    }
+
+    private static func boundedHistogramBoundary(_ value: Double, _ boundary: Double, width: Double,
+                                                 matching: (Double, Double) -> Bool) -> Bool {
+        abs(value - boundary) <= width * 1e-6 && matching(value, boundary)
     }
 
     private static let variationError = SigmaError.invalid("Для расчёта требуется ненулевая выборочная вариация.")

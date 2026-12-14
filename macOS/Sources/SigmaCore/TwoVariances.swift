@@ -2,6 +2,33 @@ import Foundation
 
 enum TwoVariances {
     static let title = "Сравнение двух дисперсий"
+    private static let settingsSection = "Craft SigmaTab · TWOVARIANCES"
+
+    static func exportSettings(_ report: AnalysisRun) -> MinitabProjectTable? {
+        guard report.title == title, report.inputs.count == 2 else { return nil }
+        return .init(section: settingsSection, title: "Выборки анализа", headers: ["Выборка"],
+                     rows: report.inputs.map { [.text($0)] })
+    }
+
+    static func savedDetails(in tables: [MinitabProjectTable]) -> (inputs: [String], parameters: [String], settings: MinitabProjectTable?)? {
+        let candidates = tables.filter { $0.section == settingsSection && $0.title == "Выборки анализа" && $0.headers == ["Выборка"] }
+        guard candidates.count <= 1 else { return nil }
+        if let settings = candidates.first {
+            guard (try? settings.validate()) != nil, settings.rows.count == 2 else { return nil }
+            let names = settings.rows.compactMap { row -> String? in
+                if case .text(let name) = row[0], !name.isEmpty { return name }; return nil
+            }
+            guard names.count == 2 else { return nil }
+            return (names, [], settings)
+        }
+        let samples = tables.filter { $0.section == title && $0.title == "Выборки" && $0.headers.first == "Выборка" }
+        if samples.count == 1, let table = samples.first, (try? table.validate()) != nil, table.rows.count == 2 {
+            let names = table.rows.compactMap { row -> String? in if case .text(let name) = row[0] { return name }; return nil }
+            if names.count == 2 { return (names, [], nil) }
+        }
+        if let summary = TwoVarianceSummary(tables: tables) { return (summary.samples.map(\.label), [], nil) }
+        return nil
+    }
 
     enum Table: String, CaseIterable {
         case method = "TMETHOD", statistics = "TSTATISTICS", confidence = "TCONFIDENCE", test = "TTEST"

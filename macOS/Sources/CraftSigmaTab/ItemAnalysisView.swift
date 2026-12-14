@@ -119,13 +119,16 @@ struct ScatterPlotMatrix: View {
         correlation = nil
     }
 
-    init(correlation: CorrelationMatrixPlot) {
+    init(correlation: CorrelationMatrixPlot, xPage: Int = 0, yPage: Int = 0) {
+        _xPage = State(initialValue: xPage)
+        _yPage = State(initialValue: yPage)
         names = correlation.names
         columns = correlation.columns
         self.correlation = correlation
     }
     @State private var xPage = 0
     @State private var yPage = 0
+    @Environment(\.workspacePrintLayout) private var printLayout
     private let perPage = 3
 
     private var xIndices: Range<Int> {
@@ -160,34 +163,39 @@ struct ScatterPlotMatrix: View {
             if correlation?.isStandalone != true {
                 Text(correlation == nil ? "Матрица диаграмм с LOWESS" : "Матрица диаграмм рассеяния").font(.headline)
             }
-            HStack {
-                if pageCount(xIndices) > 1 {
-                    pagePicker("Столбцы", selection: $xPage, indices: xIndices)
+            if printLayout {
+                if pageCount(xIndices) > 1 || pageCount(yIndices) > 1 {
+                    Text("Столбцы: \(page(xPage, in: xIndices).map { names[$0] }.joined(separator: ", ")) · Строки: \(page(yPage, in: yIndices).map { names[$0] }.joined(separator: ", "))")
+                        .font(.caption)
                 }
-                if pageCount(yIndices) > 1 {
-                    pagePicker("Строки", selection: $yPage, indices: yIndices)
-                }
-            }.fixedSize()
-            ScrollView(.horizontal) {
-                Grid(horizontalSpacing: 8, verticalSpacing: 8) {
-                    if usesBoundary {
-                        GridRow {
-                            Text("Y / X").foregroundStyle(.secondary)
-                            ForEach(page(xPage, in: xIndices), id: \.self) { Text(names[$0]).fontWeight(.semibold) }
-                        }
-                    }
-                    ForEach(page(yPage, in: yIndices), id: \.self) { row in
-                        GridRow {
-                            if usesBoundary { Text(names[row]).fontWeight(.semibold).gridColumnAlignment(.trailing) }
-                            ForEach(page(xPage, in: xIndices), id: \.self) { column in
-                                cell(row: row, column: column)
-                            }
-                        }
-                    }
-                }
-                .font(.caption)
+                matrixGrid
+            } else {
+                HStack {
+                    if pageCount(xIndices) > 1 { pagePicker("Столбцы", selection: $xPage, indices: xIndices) }
+                    if pageCount(yIndices) > 1 { pagePicker("Строки", selection: $yPage, indices: yIndices) }
+                }.fixedSize()
+                ScrollView(.horizontal) { matrixGrid }
             }
         }
+    }
+
+    private var matrixGrid: some View {
+        Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+            if usesBoundary {
+                GridRow {
+                    Text("Y / X").foregroundStyle(.secondary)
+                    ForEach(page(xPage, in: xIndices), id: \.self) { Text(names[$0]).fontWeight(.semibold) }
+                }
+            }
+            ForEach(page(yPage, in: yIndices), id: \.self) { row in
+                GridRow {
+                    if usesBoundary { Text(names[row]).fontWeight(.semibold).gridColumnAlignment(.trailing) }
+                    ForEach(page(xPage, in: xIndices), id: \.self) { column in
+                        cell(row: row, column: column)
+                    }
+                }
+            }
+        }.font(.caption)
     }
 
     private func pagePicker(_ title: String, selection: Binding<Int>, indices: Range<Int>) -> some View {

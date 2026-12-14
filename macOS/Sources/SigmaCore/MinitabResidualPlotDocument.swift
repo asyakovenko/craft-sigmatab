@@ -81,6 +81,7 @@ enum MinitabResidualPlotDocument {
             let XCol: ModelColumn
             let YCol: ModelColumn
             let Rows: RowsState
+            let FilterRows: RowsState?
             let ShowData: Bool
             let YIsSecondary: Bool
             let XIsSecondary: Bool
@@ -114,21 +115,48 @@ enum MinitabResidualPlotDocument {
             let Frame: FrameState?
         }
 
+        private struct Scale: Decodable {
+            struct Attribute: Decodable {
+                struct Value: Decodable {
+                    struct Number: Decodable { let Value: Double }
+                    let CalcScaleType: Int
+                    let MinScaleValue: Number
+                    let MaxScaleValue: Number
+                }
+                let Key: Int
+                let Value: Value
+            }
+            let CalcScaleType: Int?
+            let AttrByModel: [Attribute]?
+
+            var bounds: MinitabProjectGraph.XY.AxisBounds? {
+                guard CalcScaleType == 2, let attributes = AttrByModel, attributes.count == 1,
+                      let attribute = attributes.first, attribute.Key == 1, attribute.Value.CalcScaleType == 0 else { return nil }
+                let bounds = MinitabProjectGraph.XY.AxisBounds(lower: attribute.Value.MinScaleValue.Value,
+                                                               upper: attribute.Value.MaxScaleValue.Value)
+                return bounds.isValid ? bounds : nil
+            }
+        }
+
         private struct Legend: Decodable {
             struct Section: Decodable { let ColumnVars: [Column] }
             let LegendSection: [Section]?
         }
 
+        private let ClassId: Int?
+        private let ScaleStates: [Scale]?
         private let GraphModels: [Model]
         private let AxisLabelStates: [MinitabHistogramDocument.FigureData.AxisLabelState]
         private let DataRepList: [Layer]
         private let Panels: [Panel]?
         private let Legends: [Legend]?
 
-        private enum CodingKeys: CodingKey { case GraphModels, AxisLabelStates, DataRepList, Panels, Legends }
+        private enum CodingKeys: CodingKey { case ClassId, ScaleStates, GraphModels, AxisLabelStates, DataRepList, Panels, Legends }
 
         init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
+            ClassId = try? fields.decode(Int.self, forKey: .ClassId)
+            ScaleStates = try? fields.decode([Scale].self, forKey: .ScaleStates)
             GraphModels = try fields.decode([Model].self, forKey: .GraphModels)
             AxisLabelStates = try fields.decode([MinitabHistogramDocument.FigureData.AxisLabelState].self, forKey: .AxisLabelStates)
             DataRepList = try fields.decode([Layer].self, forKey: .DataRepList)
@@ -137,6 +165,23 @@ enum MinitabResidualPlotDocument {
         }
 
         var residuals: [Double]? { GraphModels.first?.YCol.values }
+
+        func marginalXY(source: Worksheet?, readBlob: (String, Int) -> [Double]?) -> MinitabProjectGraph.XY? {
+            guard ClassId == 279, GraphModels.count == 1, let model = GraphModels.first,
+                  model.FilterRows?.UseAllRows == true, DataRepList.count == 1, let layer = DataRepList.first, layer.GraphType == 1,
+                  Set(layer.DataReps.filter(\.Value.Show).map(\.Key)) == [32],
+                  AxisLabelStates.count >= 2,
+                  let data = points(model, source: source, readBlob: readBlob) else { return nil }
+            let xAxis = AxisLabelStates[0].text, yAxis = AxisLabelStates[1].text
+            var result = MinitabProjectGraph.XY(xAxis: xAxis, yAxis: yAxis,
+                series: [.init(label: yAxis, points: data.compactMap { $0 })], connected: false)
+            if let scales = ScaleStates, scales.count >= 2,
+               let x = scales[0].bounds, let y = scales[1].bounds {
+                result.xBounds = x
+                result.yBounds = y
+            }
+            return result.isValid ? result : nil
+        }
 
         func predictiveXY(source: Worksheet?, readBlob: (String, Int) -> [Double]?) -> MinitabProjectGraph.XY? {
             guard (1...2).contains(GraphModels.count), DataRepList.count == 1,

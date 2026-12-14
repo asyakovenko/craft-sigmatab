@@ -3,10 +3,13 @@ import SwiftUI
 
 struct ParallelCoordinatesView: View {
     let plot: ParallelCoordinates
-    @State private var group: Int?
+    var highlightedGroup: Binding<Int?>? = nil
+    var axisRange: Range<Int>? = nil
+    var legendRange: Range<Int>? = nil
+    @State private var localGroup: Int?
     @State private var hovered: Int?
 
-    private var keys: [(style: Int, label: String)] {
+    static func legendEntries(_ plot: ParallelCoordinates) -> [(style: Int, label: String)] {
         let entries = plot.profiles.compactMap { profile -> (Int, String)? in
             guard let style = profile.style, let key = profile.key else { return nil }
             return (style, key)
@@ -15,45 +18,37 @@ struct ParallelCoordinatesView: View {
         return labels.keys.sorted().map { ($0, labels[$0]!) }
     }
 
-    private var chartWidth: CGFloat { max(560, CGFloat(plot.axes.count) * 111) }
+    private var keys: [(style: Int, label: String)] { Self.legendEntries(plot) }
+    private var group: Int? { highlightedGroup == nil ? localGroup : highlightedGroup?.wrappedValue }
+    private var axesRange: Range<Int> { axisRange ?? plot.axes.indices }
+
+    private var chartWidth: CGFloat { max(560, CGFloat(axesRange.count) * 111) }
     private let chartHeight: CGFloat = 218
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             if let panel = plot.panel { Text(panel).font(.subheadline) }
-            ScrollView(.horizontal) {
-                Canvas { context, size in render(context, size: size) }
-                    .frame(width: chartWidth, height: chartHeight)
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        if case .active(let point) = phase { hovered = hit(point) }
-                        else { hovered = nil }
-                    }
-                    .accessibilityLabel(ParallelCoordinates.title)
-                    .accessibilityValue(plot.axes.map(\.label).joined(separator: ", "))
+            if axisRange != nil {
+                if axesRange.count < plot.axes.count {
+                    Text("Оси \(axesRange.lowerBound + 1)–\(axesRange.upperBound)").font(.caption).foregroundStyle(.secondary)
+                }
+                chart
+            } else {
+                ScrollView(.horizontal) { chart }
             }
             if !keys.isEmpty {
                 if let legend = plot.legend { Text(legend).font(.caption).foregroundStyle(.secondary) }
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 11) {
-                        ForEach(keys, id: \.style) { key in
-                            Button {
-                                group = group == key.style ? nil : key.style
-                                hovered = nil
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Path { path in
-                                        path.move(to: CGPoint(x: 0, y: 4))
-                                        path.addLine(to: CGPoint(x: 15, y: 4))
-                                    }
-                                    .stroke(color(key.style), style: StrokeStyle(lineWidth: 1.6, dash: dash(key.style)))
-                                    .frame(width: 15, height: 8)
-                                    Text(key.label).font(.caption)
-                                }
-                                .opacity(group == nil || group == key.style ? 1 : 0.4)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(group == key.style ? .isSelected : [])
+                if let legendRange {
+                    if let group, let label = keys.first(where: { $0.style == group })?.label {
+                        Text("Выделена группа: \(label)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(Array(keys[legendRange]), id: \.style) { key in legendItem(key) }
+                    }
+                } else {
+                    ScrollView(.horizontal) {
+                        LazyHStack(spacing: 11) {
+                            ForEach(keys, id: \.style) { key in legendItem(key) }
                         }
                     }
                 }
@@ -63,6 +58,39 @@ struct ParallelCoordinatesView: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
         }
+    }
+
+    private var chart: some View {
+        Canvas { context, size in render(context, size: size) }
+            .frame(width: chartWidth, height: chartHeight)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                if case .active(let point) = phase { hovered = hit(point) }
+                else { hovered = nil }
+            }
+            .accessibilityLabel(ParallelCoordinates.title)
+            .accessibilityValue(plot.axes.map(\.label).joined(separator: ", "))
+    }
+
+    private func legendItem(_ key: (style: Int, label: String)) -> some View {
+        Button {
+            let next = group == key.style ? nil : key.style
+            if let highlightedGroup { highlightedGroup.wrappedValue = next } else { localGroup = next }
+            hovered = nil
+        } label: {
+            HStack(spacing: 4) {
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: 4))
+                    path.addLine(to: CGPoint(x: 15, y: 4))
+                }
+                .stroke(color(key.style), style: StrokeStyle(lineWidth: 1.6, dash: dash(key.style)))
+                .frame(width: 15, height: 8)
+                Text(key.label).font(.caption)
+            }
+            .opacity(group == nil || group == key.style ? 1 : 0.4)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(group == key.style ? .isSelected : [])
     }
 
     private func tooltip(_ profile: ParallelCoordinates.Profile) -> String {
@@ -89,12 +117,13 @@ struct ParallelCoordinatesView: View {
 
     private func render(_ context: GraphicsContext, size: CGSize) {
         let plotFrame = frame(size)
-        let step = plotFrame.width / CGFloat(plot.axes.count - 1)
+        let step = plotFrame.width / CGFloat(axesRange.count - 1)
         let font = Font.caption2.monospacedDigit()
         context.fill(Path(roundedRect: plotFrame.insetBy(dx: -17, dy: -9), cornerRadius: 7),
                      with: .color(Color.primary.opacity(0.035)))
-        for (index, axis) in plot.axes.enumerated() {
-            let x = plotFrame.minX + CGFloat(index) * step
+        for (offset, index) in axesRange.enumerated() {
+            let axis = plot.axes[index]
+            let x = plotFrame.minX + CGFloat(offset) * step
             let line = Path {
                 $0.move(to: CGPoint(x: x, y: plotFrame.minY))
                 $0.addLine(to: CGPoint(x: x, y: plotFrame.maxY))
@@ -138,14 +167,15 @@ struct ParallelCoordinatesView: View {
     private func add(_ profile: ParallelCoordinates.Profile, in frame: CGRect, step: CGFloat,
                      to line: inout Path, dots: inout Path) {
         var connected = false
-        for index in profile.values.indices {
+        for index in axesRange {
             guard let value = profile.values[index] else { connected = false; continue }
-            let point = CGPoint(x: frame.minX + CGFloat(index) * step,
+            let point = CGPoint(x: frame.minX + CGFloat(index - axesRange.lowerBound) * step,
                                 y: frame.maxY - plot.axes[index].position(value) * frame.height)
             if connected { line.addLine(to: point) }
             else {
                 line.move(to: point)
-                if index + 1 == profile.values.count || profile.values[index + 1] == nil {
+                if (index == 0 || profile.values[index - 1] == nil)
+                    && (index + 1 == profile.values.count || profile.values[index + 1] == nil) {
                     dots.addEllipse(in: CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4))
                 }
             }

@@ -35,13 +35,43 @@ public struct ControlChartPoint: Codable, Equatable, Identifiable, Sendable {
     public var isSignal: Bool { !tests.isEmpty || benneyan == true }
 }
 
+public enum RareEventSplit: Codable, Equatable, Sendable {
+    case stages
+    case size(Int)
+}
+
 public struct ControlChartSeries: Codable, Equatable, Identifiable, Sendable {
     public let kind: ControlChartKind
     public let points: [ControlChartPoint]
     public let unit: RareEventUnit?
     public internal(set) var axisLabel: String? = nil
+    public internal(set) var rareEventDisplayLines: [RareEventDisplayLine]? = nil
+    public internal(set) var rareEventLabelsInside: Bool? = nil
+    public internal(set) var rareEventDisplayCount: Int? = nil
+    public internal(set) var rareEventSplit: RareEventSplit? = nil
     public var id: ControlChartKind { kind }
     public var signals: [ControlChartPoint] { points.filter(\.isSignal) }
+    public var visiblePoints: ArraySlice<ControlChartPoint> {
+        guard kind == .t, let count = rareEventDisplayCount, count > 0 else { return points[...] }
+        return points.suffix(count)
+    }
+
+    public var visibleSegments: [Range<Int>] {
+        let visible = visiblePoints
+        guard !visible.isEmpty else { return [] }
+        guard kind == .t, let split = rareEventSplit else { return [visible.indices] }
+        switch split {
+        case .stages:
+            let boundaries = visible.indices.dropFirst().filter { visible[$0].startsStage == true }
+            let starts = [visible.startIndex] + boundaries
+            return zip(starts, boundaries + [visible.endIndex]).map { $0..<$1 }
+        case .size(let size):
+            guard size > 0, size < visible.count else { return [visible.indices] }
+            return stride(from: visible.startIndex, to: visible.endIndex, by: size).map {
+                $0..<($0 + min(size, visible.endIndex - $0))
+            }
+        }
+    }
 }
 
 public struct ControlChartResult: Sendable {
@@ -376,7 +406,13 @@ extension ControlCharts {
                                       value: point.value, limits: point.limits, tests: point.tests, benneyan: point.benneyan,
                                       zoneScore: point.zoneScore, stage: stage, startsStage: position == 0)
                 }
-                let joined = ControlChartSeries(kind: chart.kind, points: previous + points, unit: chart.unit, axisLabel: chart.axisLabel)
+                var joined = ControlChartSeries(kind: chart.kind, points: previous + points, unit: chart.unit, axisLabel: chart.axisLabel)
+                let previousLines = index.flatMap { result[$0].rareEventDisplayLines } ?? []
+                let lines = previousLines + (chart.rareEventDisplayLines ?? []).map { line in
+                    RareEventDisplayLine(kind: line.kind, start: offset + line.start, end: offset + line.end,
+                                         value: line.value, percentile: line.percentile)
+                }
+                joined.rareEventDisplayLines = lines.isEmpty ? nil : lines
                 if let index { result[index] = joined }
                 else { result.append(joined) }
             }
