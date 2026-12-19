@@ -107,7 +107,10 @@ public struct BubblePlot {
               last.range.upperBound == tables.count,
               zip(panels, panels.dropFirst()).allSatisfy({ $0.range.upperBound == $1.range.lowerBound }) else { return false }
         let scatterSections: Set<String> = ["MARGPLOT · Наблюдения", "PLOT · Строки листа", "PLOT · Группы",
-                                            "MARGPLOT · Опорные линии X", "MARGPLOT · Опорные линии Y"]
+                                            "MARGPLOT · Опорные линии X", "MARGPLOT · Опорные линии Y",
+                                            "MARGPLOT · Деления X", "MARGPLOT · Деления Y",
+                                            "MARGPLOT · Число основных делений", "MARGPLOT · Дополнительные деления",
+                                            "MARGPLOT · Нижняя и левая шкалы", "MARGPLOT · Верхняя и правая шкалы"]
         func optionalText(_ value: Cell) -> Bool {
             if value == .missing { return true }
             if case .text = value { return true }
@@ -268,7 +271,8 @@ public struct BubblePlot {
             var settings = scatter
             settings.groupColumns = scatter.groupColumns.map { subset($0, rows: rows) }
             return try MarginalPlot.tables(x: subset(x, rows: rows), y: subset(y, rows: rows), frequency: nil,
-                                           selectedRows: nil, exclude: false, options: settings, cancellation: cancellation)
+                                           selectedRows: nil, exclude: false, options: settings,
+                                           sourceRowIndices: rows, cancellation: cancellation)
         }
         let fullRows = points.map { $0.row - 1 }
         let keyOrder = byPanel.keys.sorted { $0.lexicographicallyPrecedes($1, by: Cell.levelPrecedes) }

@@ -37,7 +37,8 @@ struct OverlaidContourDialog: View {
         case .binary: .binary
         case .poisson: .poisson
         case .definitiveScreening: .definitiveScreening
-        case .factorial, .responseSurface: nil
+        case .responseSurface: .responseSurface
+        case .factorial: nil
         }
     }
 
@@ -56,7 +57,7 @@ struct OverlaidContourDialog: View {
                   family.hasDesignUnits || OverlaidContour.family(of: model, from: run) == family else { return nil }
             if family == .factorial, OverlaidContour.factorialAxes(for: model, in: sheet).count < 2 { return nil }
             if family == .definitiveScreening, OverlaidContour.screeningAxes(for: model, in: sheet).count < 2 { return nil }
-            if family == .responseSurface || (modelPlot && family == .generalLinear),
+            if family == .responseSurface || (modelPlot && (family == .generalLinear || family == .linear)),
                model.predictors.filter({ !$0.isCategorical }).count < 2 { return nil }
             guard seen.insert(id).inserted else { return nil }
             return (id, model, run.id)
@@ -189,7 +190,7 @@ struct OverlaidContourDialog: View {
             }
         }.padding(18).frame(width:560)
         .onAppear {
-            if (family == .factorial || (family == .definitiveScreening && modelPlot)), let sheet = workspace.activeSheet {
+            if (family == .factorial || (family.isResponseDesign && modelPlot)), let sheet = workspace.activeSheet {
                 codedUnits = family.isCodedWorksheet(sheet)
             }
             if modelPlot { response = models.first?.id ?? "" }
@@ -266,16 +267,13 @@ struct OverlaidContourDialog: View {
                     lines = [verb + response, codedUnits ? "INUNIT 0" : "INUNIT 1"]
                 } else {
                     guard let sheet = workspace.activeSheet, let regressionFamily,
-                          let selected = selectedFits.first?.responseIdentity else { return }
-                    let candidates = (workspace.project?.runs ?? []).compactMap { run in
-                        regressionFamily.model(in: run).map { (run, $0.responseIdentity) }
-                    }
-                    guard let index = candidates.lastIndex(where: { run, identity in
-                        run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision &&
-                            (identity.id.map { $0 == response } ?? (identity.name == selected.name))
+                          let selected = selectedModels.first else { return }
+                    let candidates = (workspace.project?.runs ?? []).filter { regressionFamily.model(in: $0) != nil }
+                    guard let index = candidates.firstIndex(where: { run in
+                        run.id == selected.run && run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision
                     }) else { return }
                     lines = [verb + (try quoted("\(regressionFamily.rawValue)|\(index + 1)"))]
-                    if family == .definitiveScreening { lines.append(codedUnits ? "INUNIT 0" : "INUNIT 1") }
+                    if family.isResponseDesign { lines.append(codedUnits ? "INUNIT 0" : "INUNIT 1") }
                 }
                 if allPairs {
                     lines += ["ALLPAIRS", panel ? "PANEL" : "SEPARATE"]

@@ -3,6 +3,29 @@ import CryptoKit
 @testable import SigmaCore
 
 final class GraphBuilderTests: XCTestCase {
+    func testCountHeatmapUsesNativeSyntaxAndPreservesSavedCommands() throws {
+        let book = try DelimitedWorkbook.read(Data("Row,Column\nA,X\nA,X\nB,Y".utf8), name: "Counts")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        var input = GraphBuilder.Input()
+        input.columns = [.secondCategory: ["C1"], .category: ["C2"]]
+        let command = "HMAP;\nRVARIABLE C1;\nCVARIABLE C2"
+        XCTAssertEqual(input.command(for: .heatmap, in: sheet), command + ".")
+
+        let native = try SessionCommands.execute(command + ".", workbook: book, sheetID: sheet.id)
+        let previous = try SessionCommands.execute(command + ";\nN.", workbook: book, sheetID: sheet.id)
+        XCTAssertNil(native.issue)
+        XCTAssertNil(previous.issue)
+        let report = try XCTUnwrap(native.reports.first)
+        let heatmap = try XCTUnwrap(report.minitabGraphs?.first?.heatmap)
+        XCTAssertEqual(heatmap.tiles.map(\.value).sorted(), [1, 2])
+        XCTAssertEqual(heatmap, previous.reports.first?.minitabGraphs?.first?.heatmap)
+        let saved = try XCTUnwrap(report.minitabCommandLines)
+        XCTAssertFalse(saved.contains("N;\n"))
+        let repeated = try SessionCommands.execute(saved.joined(), workbook: book, sheetID: sheet.id)
+        XCTAssertNil(repeated.issue)
+        XCTAssertEqual(heatmap, repeated.reports.first?.minitabGraphs?.first?.heatmap)
+    }
+
     func testGraphHelpExamplesProduceResults() throws {
         let book = try DelimitedWorkbook.read(Data("X,Y,Z,Group\n1,1,5,A\n2,1,6,B\n3,2,7,A\n4,2,8,B\n".utf8), name: "Graph help")
         let examples = [
@@ -185,7 +208,7 @@ final class GraphBuilderTests: XCTestCase {
         XCTAssertEqual(result.reports.count, 2)
         let panels = result.reports.flatMap { BinnedScatterPlot.plots(in: $0.minitabTables ?? []).map(\.plot) }
         XCTAssertEqual(panels.count, 10)
-        XCTAssertTrue(panels.allSatisfy { $0.y.lower == 1 && $0.y.upper == 30 })
+        XCTAssertTrue(panels.allSatisfy { $0.y.lower == 0 && $0.y.step == 10 && $0.y.count == 3 })
         XCTAssertTrue(panels.allSatisfy { $0.colorRange == 1...2 })
     }
 

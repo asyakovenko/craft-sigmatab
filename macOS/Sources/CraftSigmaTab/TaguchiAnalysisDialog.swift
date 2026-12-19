@@ -8,10 +8,14 @@ struct TaguchiAnalysisDialog: View {
     @Bindable var workspace: Workspace
     @Environment(\.dismiss) private var dismiss
     @State private var factors = Set<String>()
+    @State private var keepDesign = true
+    @State private var savedDesign: [String]?
     @State private var responses = Set<String>()
     @State private var signal = ""
     @State private var goal = TaguchiAnalysis.Goal.nominal
     @State private var reference = 0
+    @State private var conflictingReference = false
+    @State private var conflictingReferenceDetails = ""
     @State private var signalValue = "0"
     @State private var responseValue = "0"
     @State private var adjusted = false
@@ -39,6 +43,21 @@ struct TaguchiAnalysisDialog: View {
 
     private var sheet: Worksheet? { workspace.activeSheet }
 
+    // ROBUST groups runs by DESIGN even when only some main effects enter the model.
+    nonisolated static func designClause(plan: [String], factors: Set<String>, responses: Set<String>,
+                                         signal: String) -> String? {
+        guard factors.count >= 2, factors.isStrictSubset(of: plan),
+              responses.isDisjoint(with: plan), !plan.contains(signal) else { return nil }
+        return "DESIGN " + plan.joined(separator: " ")
+    }
+
+    private func designClause(in sheet: Worksheet) -> String? {
+        if let savedDesign, let clause = Self.designClause(plan: savedDesign, factors: factors, responses: responses, signal: signal) {
+            return clause
+        }
+        return Self.designClause(plan: sheet.taguchiPlan?.factors ?? [], factors: factors, responses: responses, signal: signal)
+    }
+
     private var saved: [TaguchiAnalysis.SavedModel] {
         guard let sheet else { return [] }
         return workspace.project?.runs.last {
@@ -63,6 +82,11 @@ struct TaguchiAnalysisDialog: View {
                     Section("Управляемые факторы") {
                         columns(sheet.columns.filter { $0.kind != .dateSerial && $0.id != signal && !responses.contains($0.id) },
                                 selected: $factors)
+                        if mode == .analyze, let clause = designClause(in: sheet) {
+                            Toggle("Различать опыты по факторам \(clause.dropFirst("DESIGN ".count))", isOn: $keepDesign)
+                            Text("В модель войдут только отмеченные факторы. Если снять флажок, опыты с одинаковыми значениями отмеченных факторов объединятся.")
+                                .font(.caption)
+                        }
                     }
                     Picker("Сигнальный фактор", selection: $signal) {
                         Text("Без сигнала").tag("")
@@ -84,6 +108,13 @@ struct TaguchiAnalysisDialog: View {
                                 Text("Фиксированная").tag(0)
                                 Text("Средний отклик на уровне сигнала").tag(1)
                                 Text("Свободный интерсепт").tag(2)
+                            }
+                            if conflictingReference {
+                                Text("В проекте одновременно сохранены два режима опорной точки. Проверьте выбранный режим и значения перед расчётом.")
+                                    .font(.caption)
+                                if !conflictingReferenceDetails.isEmpty {
+                                    Text(conflictingReferenceDetails).font(.caption)
+                                }
                             }
                             if reference < 2 { TextField("Опорный уровень сигнала", text: $signalValue) }
                             if reference == 0 { TextField("Опорный отклик", text: $responseValue) }
@@ -187,9 +218,12 @@ struct TaguchiAnalysisDialog: View {
             }
             if mode == .analyze, let sheet, let inputs = TaguchiAnalysis.importedInputs(in: sheet) {
                 factors = Set(inputs.factorIDs)
+                keepDesign = inputs.groupingIDs.map { Set($0) != Set(inputs.factorIDs) } ?? true
+                savedDesign = keepDesign ? inputs.groupingIDs : nil
                 responses = Set(inputs.responseIDs)
                 signal = inputs.signalID ?? ""
                 interactions = inputs.interactionTerms.joined(separator: " ")
+                residualOrder = inputs.residualOrderID ?? ""
                 restoreOptions(inputs.settings)
             }
         }
@@ -230,13 +264,14 @@ struct TaguchiAnalysisDialog: View {
                 let modelTerms = try interactionTerms(selected)
                 let inputs = ids.filter(responses.contains)
                 var lines = ["ROBUST " + inputs.joined(separator: " ") + " = " + (selected + modelTerms).joined(separator: " ")]
+                if keepDesign, let clause = designClause(in: sheet) { lines.append(clause) }
                 if signal.isEmpty {
                     lines.append(goal.rawValue)
                 } else {
                     lines.append("DYNAMIC " + signal)
                     switch reference {
                     case 0: lines += ["SREF \(try number(signalValue))", "YREF \(try number(responseValue))"]
-                    case 1: lines.append("EACHREF \(try number(signalValue))")
+                    case 1: lines.append("SREF \(try number(signalValue))")
                     default: lines.append("NOREF")
                     }
                 }
@@ -291,6 +326,10 @@ struct TaguchiAnalysisDialog: View {
     }
 
     private func restoreOptions(_ settings: TaguchiAnalysis.ImportedSettings) {
+        conflictingReference = settings.hasConflictingReference
+        if case .fixed(let input, let output) = settings.conflictingFixedReference {
+            conflictingReferenceDetails = "Сохранённая фиксированная точка: сигнал \(input), отклик \(output)."
+        }
         if let value = settings.goal { goal = value }
         switch settings.reference {
         case .fixed(let input, let output):

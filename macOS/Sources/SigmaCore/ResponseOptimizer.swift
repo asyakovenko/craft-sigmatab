@@ -478,8 +478,38 @@ public enum ResponseOptimizer {
         })
     }
 
+    private static func responseSurfaceDesign(in sheet: Worksheet) -> FactorialAnalysis.Layout? {
+        guard sheet.factorialLayout == nil else { return nil }
+        return ResponseSurfaceAnalysis.designColumns(for: sheet, screening: false)
+    }
+
+    public static func responseSurfaceModels(in runs: [AnalysisRun], sheet: Worksheet) -> [PredictionFit] {
+        guard responseSurfaceDesign(in: sheet) != nil else { return [] }
+        var seen = Set<String>()
+        return runs.reversed().compactMap { run in
+            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
+                  let fit = OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: .responseSurface),
+                  fit.predictors.allSatisfy({ $0.nested == nil }),
+                  seen.insert(fit.responseIdentity.id ?? fit.responseIdentity.name).inserted else { return nil }
+            return fit
+        }
+    }
+
     public static func factorialSettings(models: [PredictionFit], in sheet: Worksheet, screening: Bool = false) throws
         -> (factors: [Factor], covariates: Set<String>) {
+        try factorialSettings(models: models, in: sheet, family: screening ? .definitiveScreening : .factorial)
+    }
+
+    public static func factorialSettings(models: [PredictionFit], in sheet: Worksheet,
+                                         family: OverlaidContour.Family) throws
+        -> (factors: [Factor], covariates: Set<String>) {
+        guard family.hasDesignUnits else {
+            throw SigmaError.invalid("Выберите факторный план, план отсеивающего эксперимента или план поверхности отклика.")
+        }
+        let surface = family == .responseSurface ? responseSurfaceDesign(in: sheet) : nil
+        if family == .responseSurface, surface == nil {
+            throw SigmaError.invalid("Для оптимизации выберите план поверхности отклика, а не отсеивающий или факторный план.")
+        }
         guard Set(models.map { model in
             if case .generalized(.binary) = model { return true }
             return false
@@ -505,12 +535,16 @@ public enum ResponseOptimizer {
                 let designs = peers.compactMap { OverlaidContour.factorialCoding(for: $0)[predictor.id] }
                 guard designs.allSatisfy({ $0 == designs.first }) else { throw conflict }
                 let roles = peers.map { model in
-                    let axes = screening ? OverlaidContour.screeningAxes(for: model, in: sheet)
+                    if let surface { return surface.factors.contains(predictor.id) }
+                    let axes = family == .definitiveScreening ? OverlaidContour.screeningAxes(for: model, in: sheet)
                         : OverlaidContour.factorialAxes(for: model, in: sheet)
                     return axes.contains { $0.id == predictor.id }
                 }
                 guard roles.allSatisfy({ $0 == roles.first }) else { throw conflict }
                 if roles.first == true {
+                    if surface?.coded == true, designs.count != peers.count {
+                        throw SigmaError.invalid("Для фактора «\(predictor.name)» не заданы границы в натуральных единицах.")
+                    }
                     if let coding = designs.first {
                         let span = abs(coding.halfSpan)
                         domain = .range(coding.midpoint - span, coding.midpoint + span)
@@ -523,7 +557,6 @@ public enum ResponseOptimizer {
                         domain = .range(low, high)
                     }
                 } else {
-                    let family: OverlaidContour.Family = screening ? .definitiveScreening : .factorial
                     guard let model = peers.first,
                           let mean = OverlaidContour.defaultHoldingValues(for: model, in: sheet, family: family)[predictor.id]?.number else {
                         throw conflict

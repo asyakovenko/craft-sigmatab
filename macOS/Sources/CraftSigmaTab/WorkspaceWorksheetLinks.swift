@@ -99,7 +99,7 @@ extension Workspace {
 
     func storeWorksheetLink(_ link: WorksheetDataLink, sheetID: Int, initial: WorksheetLinkRead? = nil) throws {
         guard link.hasValidDestination,
-              projectURL?.standardizedFileURL != link.source.standardizedFileURL else {
+              projectURL?.standardizedFileURL.resolvingSymlinksInPath() != link.source.standardizedFileURL.resolvingSymlinksInPath() else {
             throw SigmaError.invalid("Укажите внешний файл, столбец C1–C2048 и приоритет 1–32.")
         }
         guard !loading, sessionTask == nil, var book = project?.workbook,
@@ -195,31 +195,33 @@ extension Workspace {
         for (address, link) in links.sorted(by: { $0.1.priority < $1.1.priority }) {
             guard !Task.isCancelled, projectID == owner, canRefreshWorksheetLinks else { return }
             guard let state = worksheetLinkStates[address] else { continue }
-            guard projectURL?.standardizedFileURL != link.source.standardizedFileURL else {
-                worksheetLinkStates[address]?.message = "Источник совпадает с рабочим проектом."
-                continue
-            }
-
+            let currentProject = projectURL
             let read: (WorksheetLinkStamp, Result<WorksheetLinkRead, Error>)?
             do {
                 read = try await Self.readProjectInBackground {
+                    if let currentProject,
+                       currentProject.standardizedFileURL.resolvingSymlinksInPath() == link.source.standardizedFileURL.resolvingSymlinksInPath() {
+                        throw SigmaError.invalid("Источник совпадает с рабочим проектом.")
+                    }
                     let stamp = try WorksheetLinkStamp(link.source)
                     if stamp == state.observed { return nil }
                     return (stamp, Result { try WorksheetLinkRead(link, options: options) })
                 }
             } catch {
-                if projectID == owner, worksheetLinkStates[address]?.activation == state.activation {
+                if projectID == owner, projectURL == currentProject, worksheetLinkStates[address]?.activation == state.activation {
                     worksheetLinkStates[address]?.message = error.localizedDescription
                 }
                 continue
             }
-            guard !Task.isCancelled, projectID == owner, canRefreshWorksheetLinks,
+            guard !Task.isCancelled, projectID == owner, projectURL == currentProject, canRefreshWorksheetLinks,
                   worksheetLinkStates[address]?.activation == state.activation,
-                  let (stamp, result) = read,
                   var book = self.project?.workbook,
                   var sheet = book.sheets.first(where: { $0.id == address.sheetID }),
                   let index = sheet.externalLinks.firstIndex(of: link) else { continue }
-            worksheetLinkStates[address]?.observed = stamp
+            guard let (stamp, result) = read else {
+                worksheetLinkStates[address]?.message = "Актуальна"
+                continue
+            }
             do {
                 let loaded = try result.get()
                 if loaded.digest != link.lastDigest {
@@ -230,6 +232,7 @@ extension Workspace {
                     applyWorkbook(book, focus: activeSheetID, action: "Обновление связи листа", keepSourceResult: true)
                     selection = displayed
                 }
+                worksheetLinkStates[address]?.observed = stamp
                 worksheetLinkStates[address]?.message = "Актуальна"
             } catch {
                 worksheetLinkStates[address]?.message = error.localizedDescription

@@ -80,59 +80,106 @@ enum WorkspaceToolbar: Int, CaseIterable, Identifiable {
         }
     }
 
+    private static let designActions: [Action] = [
+        .dialog("modify-design", ModifyDesign.title),
+        .dialog("display-design", ModifyDesign.displayTitle)
+    ]
+
+    private static func modelDialogs(_ family: String) -> [Action] {
+        [.dialog("predict-\(family)", "Прогноз"),
+         .dialog("regression-factorial-plots-\(family)", "Факторные графики"),
+         .dialog("RMCONTOUR-\(family)", "Контурный график"),
+         .dialog("MSURFACE-\(family)", "Поверхность"),
+         .dialog("MOVERCONT-\(family)", "Наложенные контуры"),
+         .dialog("MMOPT-\(family)", "Оптимизатор отклика")]
+    }
+
     var actions: [Action] {
         switch self {
         case .standard:
-            [.command(.open), .command(.save), .command(.reopen), .command(.analysis), .command(.session)]
+            [.command(.open), .command(.save), .command(.printProject), .command(.cut), .command(.copy),
+             .command(.paste), .command(.undo), .command(.redo), .command(.reopen), .command(.find),
+             .command(.findNext), .command(.stopSession),
+             .command(.help), .command(.analysis), .command(.session)]
         case .worksheet:
-            [.command(.goToCell), .command(.appendRow), .command(.insertRows), .command(.deleteRows),
-             .command(.addColumn), .dialog("calculator", "Калькулятор…")]
+            [.dialog("assign-column-formula", "Назначить формулу столбцу…"),
+             .command(.goToCell), .command(.appendRow), .command(.insertCells), .command(.insertRows), .command(.deleteRows),
+             .command(.insertColumn), .command(.moveColumns), .command(.addColumn), .command(.previousBrushed), .command(.nextBrushed),
+             .command(.clearCells), .dialog("calculator", "Калькулятор…")]
         case .assistant:
-            [.dialog("assistant-msa", AssistantMSA.title), .analysis(.gageRR),
-             .dialog("assistant-capability", AssistantCapability.title), .analysis(.capability),
-             .dialog("graph-builder", "Конструктор графиков"),
-             .analysis(.one), .analysis(.regression), .analysis(.individuals),
-             .dialog("quick-designs", "План эксперимента")]
+            [.dialog("assistant-msa", AssistantMSA.title),
+             .dialog("assistant-capability", AssistantCapability.title),
+             .dialog("assistant-graphical-analysis", AssistantGraphicalAnalysis.title),
+             .dialog("assistant-hypothesis-tests", AssistantHypothesis.title),
+             .dialog("assistant-regression", AssistantRegression.title),
+             .dialog("assistant-doe-plan", AssistantDOEPlan.title),
+             .dialog("assistant-doe-analysis", AssistantDOEAnalysis.title),
+             .dialog("assistant-capability-comparison", AssistantCapabilityComparison.title),
+             .dialog("assistant-control-comparison", AssistantControlComparison.title),
+             .dialog("assistant-monitoring-charts", AssistantMonitoringCharts.title)]
         case .regression:
             [.analysis(.regression), .analysis(.bestSubsets), .analysis(.continuousLine),
+             .dialog("predict-linear", "Прогноз"),
              .dialog("regression-factorial-plots", "Факторные графики"),
-             .dialog("MOVERCONT", "Наложенные контуры")]
+             .dialog("RMCONTOUR-linear", "Контурный график"), .dialog("MSURFACE-linear", "Поверхность"),
+             .dialog("MOVERCONT", "Наложенные контуры"), .dialog("MMOPT-linear", "Оптимизатор отклика")]
         case .binaryRegression:
-            [.analysis(.logistic), .analysis(.binaryLine), .dialog("RMCONTOUR-binary", "Контурный график"),
-             .dialog("MSURFACE-binary", "Поверхность"), .dialog("MMOPT-binary", "Оптимизатор отклика")]
+            [.analysis(.logistic), .analysis(.binaryLine)] + Self.modelDialogs("binary")
         case .poissonRegression:
-            [.analysis(.poisson), .dialog("RMCONTOUR-poisson", "Контурный график"),
-             .dialog("MSURFACE-poisson", "Поверхность"), .dialog("MMOPT-poisson", "Оптимизатор отклика")]
+            [.analysis(.poisson)] + Self.modelDialogs("poisson")
         case .generalLinearModel:
-            [.analysis(.glm), .dialog("regression-factorial-plots-glm", "Факторные графики"),
-             .dialog("RMCONTOUR-glm", "Контурный график"), .dialog("MMOPT-glm", "Оптимизатор отклика")]
+            [.analysis(.glm), .dialog("compare-glm", "Сравнение средних")] + Self.modelDialogs("glm")
         case .mixedEffects:
-            [.analysis(.mixedEffects), .dialog("factorial-plots-mixed", "Факторные графики")]
+            [.analysis(.mixedEffects), .dialog("compare-mixed", "Сравнение средних"),
+             .dialog("predict-mixed", "Прогноз"),
+             .dialog("factorial-plots-mixed", "Факторные графики")]
         case .screening:
             [.analysis(.definitiveScreeningDesign), .dialog("CDSD", "Определить отсеивающий план"),
              .analysis(.definitiveScreening), .analysis(.binaryDefinitiveScreening),
+             .dialog("predict-screening", "Прогноз"),
              .dialog("factorial-plots-screening", "Факторные графики"),
-             .dialog("MMOPT-screening", "Оптимизатор отклика")]
+             .dialog("screening-contour", "Контурный график"), .dialog("screening-surface", "Поверхность"),
+             .dialog("screening-overlaid-contour", "Наложенные контуры"),
+             .dialog("MMOPT-screening", "Оптимизатор отклика")] + Self.designActions
         case .factorial:
             [.analysis(.twoLevelFactorial), .analysis(.generalFactorialDesign),
-             .analysis(.factorialAnalysis), .analysis(.binaryFactorialAnalysis), .analysis(.factorialPlots),
-             .dialog("factorial-cube", "Кубический график"), .dialog("MMOPT-factorial", "Оптимизатор отклика")]
+             .dialog("custom-factorial-design", "Определить план"), .dialog("OPTDES-factorial", "Выбрать оптимальный план"),
+             .analysis(.variabilityPreprocessing), .analysis(.factorialAnalysis), .analysis(.binaryFactorialAnalysis),
+             .analysis(.variabilityFactorialAnalysis), .dialog("predict-factorial", "Прогноз"), .analysis(.factorialPlots),
+             .dialog("factorial-cube", "Кубический график"), .dialog("factorial-contour", "Контурный график"),
+             .dialog("factorial-surface", "Поверхность"), .dialog("factorial-overlaid-contour", "Наложенные контуры"),
+             .dialog("MMOPT-factorial", "Оптимизатор отклика")] + Self.designActions
         case .responseSurface:
             [.analysis(.responseSurfaceDesign), .dialog("CRSD", "Определить план"),
-             .analysis(.responseSurface), .dialog("factorial-plots-response-surface", "Факторные графики"),
-             .dialog("response-surface-overlaid-contour", "Наложенные контуры")]
+             .dialog("OPTDES-surface", "Выбрать оптимальный план"), .analysis(.responseSurface),
+             .dialog("BRSREG", "Анализ бинарного отклика"),
+             .dialog("predict-surface", "Прогноз"),
+             .dialog("factorial-plots-response-surface", "Факторные графики"),
+             .dialog("response-surface-contour", "Контурный график"),
+             .dialog("response-surface-3d", "Поверхность"),
+             .dialog("response-surface-overlaid-contour", "Наложенные контуры"),
+             .dialog("MMOPT-surface", "Оптимизатор отклика")] + Self.designActions
         case .mixture:
             [.dialog("mixture-design", "Создать план смесей"), .dialog("existing-mixture-design", "Определить план"),
+             .dialog("OPTDES", "Выбрать оптимальный план"), .dialog("SIMPLEX", "Симплексный график"),
+             .dialog("mixture-factorial-plots", "Факторные графики"),
              .dialog("MIXREG", "Анализ плана смесей"), .dialog("TRACE", "График следов отклика"),
-             .dialog("MROPT", "Оптимизатор отклика")]
+             .dialog("mixture-grid", "Контуры и поверхности смесей"), .dialog("MIXOVER", "Наложенные контуры"),
+             .dialog("MROPT", "Оптимизатор отклика")] + Self.designActions
         case .taguchi:
             [.dialog("OADESIGN", "Создать план Тагути"), .dialog("taguchi-custom", "Определить план"),
-             .dialog("ROBUST", "Анализ плана Тагути"), .dialog("OAPREDICT", "Прогноз")]
+             .dialog("ROBUST", "Анализ плана Тагути"), .dialog("OAPREDICT", "Прогноз")] + Self.designActions
         }
     }
 
+    // Saved layouts and shortcuts may still reference these former Assistant defaults.
+    private static let additionalDialogs: [Action] = [
+        .dialog("graph-builder", "Конструктор графиков"),
+        .dialog("quick-designs", "План эксперимента")
+    ]
+
     static let actionsByID = Dictionary(
-        (allCases.flatMap(\.actions) + WorkspaceAnalysisMethod.allCases.map(Action.analysis)).map { ($0.id, $0) },
+        (allCases.flatMap(\.actions) + additionalDialogs + WorkspaceAnalysisMethod.allCases.map(Action.analysis)).map { ($0.id, $0) },
         uniquingKeysWith: { first, _ in first }
     )
 }

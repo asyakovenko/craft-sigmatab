@@ -2,6 +2,87 @@ import XCTest
 @testable import SigmaCore
 
 final class RandomForestRegressionTests: XCTestCase {
+    func testIllnessArchivedAlternativesPreserveForestAndWinnerPredictions() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let directory = env["SIGMATAB_ILLNESS_ARCHIVES"], let samples = env["MINITAB_REGRESSION_SAMPLES"] else {
+            throw XCTSkip("Set SIGMATAB_ILLNESS_ARCHIVES and MINITAB_REGRESSION_SAMPLES for C6–C8")
+        }
+        let source = try WorkbookReading.read(URL(fileURLWithPath: samples).appendingPathComponent("Illness.MWX"))
+        let original = try XCTUnwrap(source.sheets.first)
+        XCTAssertEqual(original.rowCount, 1616)
+        XCTAssertEqual(original.columns.count, 9)
+        // REA Illness reconstruction, seed 12345, 300 trees, minimum parent sizes 5 and 8.
+        let cases = [
+            ("Illness-RF2.MPX", 2, 89.48185532989206, 3.4041307871587696, [16.512932433647684, 43.51453777777778]),
+            ("Illness-RF3.MPX", 3, 89.7260432596911, 3.3606187342383107, [16.498926487922105, 44.31773380952381]),
+            ("Illness-RF3.sigmatab", 3, 89.7260432596911, 3.3606187342383107, [16.498926487922105, 44.31773380952381])
+        ]
+        for (name, id, rSquared, mad, fits) in cases {
+            let project = try WorkbookReading.openProject(URL(fileURLWithPath: directory).appendingPathComponent(name))
+            let sheet = try XCTUnwrap(project.workbook.sheets.first, name)
+            XCTAssertEqual(sheet.columns.map(\.name), original.columns.map(\.name), name)
+            XCTAssertTrue(sheet.columns.map(\.values) == original.columns.map(\.values), name)
+            XCTAssertEqual(project.runs.compactMap(\.randomForestRegressionObjectID), [id], name)
+            let forest = try XCTUnwrap(project.runs.first { $0.randomForestRegressionObjectID == id }, name)
+            XCTAssertEqual(forest.storedRandomForestRegression?.trees.count, 300, name)
+            let summary = try XCTUnwrap(forest.minitabTables?.first { $0.title == "Сводка модели" }, name)
+            for (label, expected) in [("R² (%)", rSquared), ("Среднее абсолютное отклонение (MAD)", mad)] {
+                let value = summary.rows.first { $0.first?.text == label }?.dropFirst().first?.number
+                XCTAssertEqual(try XCTUnwrap(value, label), expected, accuracy: 1e-9, name)
+            }
+            let winner = [16.79503242850484, 45.196344714511156]
+            for (command, expected) in [("RRPREDICT \(id)", fits), ("ARTPREDICT 1", winner)] {
+                let result = try SessionCommands.execute("""
+                    \(command);
+                      KPREDICTORS 6 0 0 0 0 0 0 0;
+                      KPREDICTORS 10 1 1 0 1 0 1 0.
+                    """, workbook: project.workbook, sheetID: sheet.id, availableModels: project.runs)
+                XCTAssertNil(result.issue, name)
+                XCTAssertTrue(result.worksheet.columns.map(\.values) == original.columns.map(\.values), name)
+                let table = try XCTUnwrap(result.reports.first?.minitabTables?.first, command)
+                let index = try XCTUnwrap(table.headers.firstIndex(of: "Прогноз"), command)
+                XCTAssertEqual(table.rows.count, expected.count, command)
+                for (row, fit) in zip(table.rows, expected) {
+                    let value = try XCTUnwrap(row.dropFirst(index).first?.number, command)
+                    XCTAssertEqual(value, fit, accuracy: 1e-9, "\(name) \(command)")
+                }
+            }
+        }
+    }
+
+    func testForestAlternativesLeaveWorkbookUnchangedWithoutRequestedColumns() throws {
+        let rows = (0..<54).map { "\(3 + 2 * $0 + $0 % 3),\($0)" }
+        let book = try DelimitedWorkbook.read(Data((["Y,X"] + rows).joined(separator: "\n").utf8), name: "Alternatives")
+        let sheetID = try XCTUnwrap(book.sheets.first?.id)
+        let saved = try SessionCommands.execute("""
+            ATREGRESS;
+              RESPONSE C1;
+              CONTINUOUS C2;
+              TERMS C2;
+              NONE;
+              CVTEST 3;
+              BRANDOMIZE 12345;
+              NTREE 3 12;
+              SUBSAMPLE 0.7;
+              LRATE 0.1;
+              NOSPLIT 2 5 8;
+              BFUNCTIONS 3;
+              SMODEL.
+            """, workbook: book, sheetID: sheetID)
+        XCTAssertNil(saved.issue)
+        let project = try SigmaProject.decode(SigmaProject(workbook: saved.workbook, runs: saved.reports).encode())
+        var models = project.runs
+        for candidate in [3, 1, 2] {
+            let result = try SessionCommands.execute("ARTMODEL 1;\nRF \(candidate).", workbook: project.workbook,
+                                                     sheetID: sheetID, availableModels: models)
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.workbook, project.workbook)
+            XCTAssertNil(result.lastColumnID)
+            models += result.reports
+        }
+        XCTAssertEqual(models.compactMap(\.randomForestRegressionObjectID), [1, 2, 3])
+    }
+
     func testForestCommandsUseTheSessionBaseOnlyWhenBootstrapSeedIsOmitted() throws {
         let rows = (0..<36).map { "\($0 + $0 % 4),\($0)" }
         let book = try DelimitedWorkbook.read(Data((["Y,X"] + rows).joined(separator: "\n").utf8), name: "Forest base")

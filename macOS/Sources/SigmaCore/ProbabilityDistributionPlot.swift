@@ -16,19 +16,23 @@ public struct ProbabilityDistributionPlot {
         }
     }
 
-    public struct Point {
+    public struct Point: Codable, Equatable, Sendable {
         public let x: Double
         public let height: Double
         public let shadedRegion: Int
     }
 
-    public struct Series {
+    public struct Series: Codable, Equatable, Sendable {
         public let name: String
         public let discrete: Bool
         public let points: [Point]
     }
 
     public let series: [Series]
+
+    public init(imported: MinitabDistributionPlot) {
+        series = imported.massSeries ?? [.init(name: imported.subtitles.first ?? Self.title, discrete: false, points: imported.points)]
+    }
 
     private static let densitySection = "DPLOT · Плотность"
     private static let massSection = "DPLOT · Масса"
@@ -100,6 +104,10 @@ public struct ProbabilityDistributionPlot {
                 return try calculate("CDF", center + (center - x))
             }
             if kind == .exponential { return x <= second ? 1 : exp(-ContinuousDistribution.standardize(x, location: second, scale: first)) }
+            if kind == .geometric {
+                let failures = ceil(x - offset)
+                return failures <= 0 ? 1 : exp(failures * log1p(-first))
+            }
             if let table {
                 return try table.predecessor(of: x).map { 1 - (try calculate("CDF", $0)) } ?? 1
             }
@@ -134,7 +142,7 @@ public struct ProbabilityDistributionPlot {
             case .middle:
                 let end = shade.values[1]
                 return [.init(lower: shade.byX ? value : try calculate("INVCDF", value),
-                              upper: shade.byX ? end : try calculate("INVCDF", end))]
+                              upper: shade.byX ? end : try upperQuantile(end))]
             case .both:
                 if !shade.byX {
                     let tail = value / 2
@@ -155,6 +163,9 @@ public struct ProbabilityDistributionPlot {
             if let lower = interval.lower {
                 let tail = try upperTail(lower)
                 guard let upper = interval.upper else { return tail }
+                if kind == .geometric, tail < 0.5 {
+                    return tail - (try upperTail(floor(upper) + 1))
+                }
                 let cumulative = try calculate("CDF", upper)
                 if kind.isDiscrete {
                     if let table {
@@ -168,14 +179,57 @@ public struct ProbabilityDistributionPlot {
             return try interval.upper.map { try calculate("CDF", $0) } ?? 1
         }
 
+        private func densityBounds(around center: Double) throws -> (lower: Double, upper: Double)? {
+            switch kind {
+            case .normal, .student, .logistic: break
+            default: return nil
+            }
+            // The reference scale starts at the outer quantiles and trims at 0.9% of peak density.
+            let outerTail = 0.000_000_5
+            let divisions = 1_000
+            let outerLower = try calculate("INVCDF", outerTail)
+            let outerUpper = try upperQuantile(outerTail)
+            let cutoff = try calculate("PDF", center) * 0.009
+            guard outerLower < center, center < outerUpper, cutoff.isFinite, cutoff > 0 else { return nil }
+
+            func firstAboveCutoff(from endpoint: Double, step: Double) throws -> Double? {
+                guard step.isFinite, step != 0 else { return nil }
+                let stepsToCenter = (center - endpoint) / step
+                guard stepsToCenter.isFinite, stepsToCenter >= 0 else { return nil }
+                var first = 0
+                var last = Int(min(Double(divisions), stepsToCenter))
+                guard try calculate("PDF", endpoint.addingProduct(Double(last), step)) > cutoff else { return nil }
+                while first < last {
+                    let middle = (first + last) / 2
+                    let x = endpoint.addingProduct(Double(middle), step)
+                    if try calculate("PDF", x) > cutoff { last = middle }
+                    else { first = middle + 1 }
+                }
+                return endpoint.addingProduct(Double(first), step)
+            }
+
+            let leftStep = (outerUpper - outerLower) / Double(divisions)
+            guard let lower = try firstAboveCutoff(from: outerLower, step: leftStep) else { return nil }
+            // The right-hand scan uses the width that remains after trimming the left tail.
+            let rightStep = (lower - outerUpper) / Double(divisions)
+            guard let upper = try firstAboveCutoff(from: outerUpper, step: rightStep), lower < upper else { return nil }
+            return (lower, upper)
+        }
+
         private func grid(including bounds: [Double]) throws -> [Double] {
             if let table { return table.support.compactMap(\.number) }
             if kind.isDiscrete {
                 var low = try calculate("INVCDF", 0)
                 var high = try calculate("INVCDF", 1)
                 if !high.isFinite || high - low >= Double(ProbabilityDistributionPlot.maxPoints) {
+                    let supportLow = low, supportHigh = high
                     low = try calculate("INVCDF", 0.0005)
                     high = try calculate("INVCDF", 0.9995)
+                    // Include the first possible bar on each side of a fractional cutoff.
+                    for x in bounds where x >= supportLow && (!supportHigh.isFinite || x <= supportHigh) {
+                        low = min(low, floor(x))
+                        high = max(high, ceil(x))
+                    }
                 }
                 guard high >= low, high - low < Double(ProbabilityDistributionPlot.maxPoints),
                       let start = Int(exactly: low), let end = Int(exactly: high),
@@ -184,16 +238,22 @@ public struct ProbabilityDistributionPlot {
                 }
                 return (start...end).map(Double.init)
             }
-            let quantileLow = try calculate("INVCDF", 0.001)
-            let quantileHigh = try calculate("INVCDF", 0.999)
             let supportLow = try calculate("INVCDF", 0)
             let supportHigh = try calculate("INVCDF", 1)
-            let low = supportLow.isFinite ? supportLow : quantileLow
-            let high = supportHigh.isFinite ? supportHigh : quantileHigh
             let extra = bounds.filter { $0 >= (supportLow.isFinite ? supportLow : -.infinity)
                 && $0 <= (supportHigh.isFinite ? supportHigh : .infinity) }
             let median = try calculate("INVCDF", 0.5)
-            let knots = Set([low, quantileLow, median, quantileHigh, high] + extra).sorted()
+            let anchors: [Double]
+            if let bounds = try densityBounds(around: median) {
+                anchors = [bounds.lower, median, bounds.upper]
+            } else {
+                let quantileLow = try calculate("INVCDF", 0.001)
+                let quantileHigh = try calculate("INVCDF", 0.999)
+                let low = supportLow.isFinite ? supportLow : quantileLow
+                let high = supportHigh.isFinite ? supportHigh : quantileHigh
+                anchors = [low, quantileLow, median, quantileHigh, high]
+            }
+            let knots = Set(anchors + extra).sorted()
             guard knots.count > 1, knots.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
             let values = zip(knots, knots.dropFirst()).flatMap { left, right in
                 (0..<64).map { step in
@@ -215,13 +275,20 @@ public struct ProbabilityDistributionPlot {
             guard (1...ProbabilityDistributionPlot.maxPoints).contains(grid.count) else {
                 throw SigmaError.invalid("На графике DPLOT помещается до \(ProbabilityDistributionPlot.maxPoints) точек на распределение.")
             }
-            let rows = try grid.enumerated().compactMap { index, x -> [Cell]? in
+            var rows = try grid.enumerated().compactMap { index, x -> [Cell]? in
                 if index.isMultiple(of: 256) { try cancellation() }
                 let height = try calculate("PDF", x)
                 // Some continuous densities have infinite height at the boundary of their support.
                 guard height.isFinite, height >= 0 else { return nil }
                 let shading = intervals.firstIndex(where: { $0.contains(x) }).map { $0 + 1 } ?? (shade == nil ? -1 : 0)
                 return [.number(x), .number(height), .number(Double(shading))]
+            }
+            // Minitab 22.6 keeps unshaded bars at or above 0.5% of the peak.
+            // Keep full precision and the requested endpoints for shaded tails.
+            if shade == nil, table == nil, [.binomial, .poisson, .geometric].contains(kind),
+               let peak = rows.lazy.compactMap({ $0[1].number }).max() {
+                let cutoff = peak * 0.005
+                rows.removeAll { ($0[1].number ?? 0) < cutoff }
             }
             guard !rows.isEmpty else { throw Statistics.rangeError }
             let curve = MinitabProjectTable(section: kind.isDiscrete ? ProbabilityDistributionPlot.massSection : ProbabilityDistributionPlot.densitySection,

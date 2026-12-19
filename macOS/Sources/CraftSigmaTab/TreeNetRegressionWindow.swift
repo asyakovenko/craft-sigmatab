@@ -1,6 +1,25 @@
 import SigmaCore
 import SwiftUI
 
+// Keep the original report titles in SigmaCore for saved projects.
+extension TreeNetClassification {
+    static let menuTitle = "Классификация TreeNet"
+    static let predictorMenuTitle = menuTitle + " · Отбор предикторов"
+}
+
+extension TreeNetRegression {
+    static let menuTitle = "Регрессия TreeNet"
+    static let predictorMenuTitle = menuTitle + " · Отбор предикторов"
+}
+
+extension RandomForestClassification {
+    static let menuTitle = "Классификация методом случайного леса"
+}
+
+extension RandomForestRegression {
+    static let menuTitle = "Регрессия методом случайного леса"
+}
+
 struct TreeNetRegressionWindow: View {
     private enum Role: String, CaseIterable {
         case excluded = "Не использовать"
@@ -401,7 +420,7 @@ struct TreeNetRegressionWindow: View {
             workspace.paneMode = .dataAndOutput
             submitted = true
             workspace.runSession(lines.joined(separator: ";\n  ") + ".",
-                                 action: classification ? RandomForestClassification.title : RandomForestRegression.title)
+                                 action: classification ? RandomForestClassification.menuTitle : RandomForestRegression.menuTitle)
             return
         }
         if let weight { lines.append("WEIGHT \(weight)") }
@@ -458,8 +477,8 @@ struct TreeNetRegressionWindow: View {
         workspace.paneMode = .dataAndOutput
         submitted = true
         let action: String
-        if classification { action = discoversPredictors ? TreeNetClassification.discoveryTitle : TreeNetClassification.title }
-        else { action = discoversPredictors ? TreeNetRegression.discoveryTitle : TreeNetRegression.title }
+        if classification { action = discoversPredictors ? TreeNetClassification.predictorMenuTitle : TreeNetClassification.menuTitle }
+        else { action = discoversPredictors ? TreeNetRegression.predictorMenuTitle : TreeNetRegression.menuTitle }
         workspace.runSession(lines.joined(separator: ";\n  ") + ".", action: action)
     }
 }

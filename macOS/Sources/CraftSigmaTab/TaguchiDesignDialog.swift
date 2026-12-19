@@ -2,6 +2,8 @@ import SigmaCore
 import SwiftUI
 
 struct TaguchiDesignDialog: View {
+    private static let factorLimit = 31
+
     private struct FactorInput {
         var name: String
         var levels = "1 2"
@@ -16,7 +18,7 @@ struct TaguchiDesignDialog: View {
     @Environment(\.dismiss) private var dismiss
     @State private var count = 4
     @State private var inputs = (0..<4).map(FactorInput.init)
-    @State private var selection = 0
+    @State private var selection: String?
     @State private var interactions = ""
     @State private var dynamic = false
     @State private var signalName = "Signal"
@@ -29,14 +31,25 @@ struct TaguchiDesignDialog: View {
         return levels.count == inputs.count ? TaguchiDesign.profiles(for: levels) : []
     }
 
+    private var selectedProfile: TaguchiDesign.Profile? {
+        let available = profiles
+        return available.first { $0.label == selection } ?? available.first
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             Form {
-                Stepper("Управляемые факторы: \(count)", value: $count, in: 2...31)
+                Menu("Заполнить факторы по массиву") {
+                    ForEach(TaguchiDesign.catalogue.filter { $0.levels.count <= Self.factorLimit }, id: \.label) { profile in
+                        Button(profile.label) { fillFactors(from: profile) }
+                    }
+                }
+                .help("Подставляет числовые уровни и стандартные назначения столбцов.")
+                Stepper("Управляемые факторы: \(count)", value: $count, in: 2...Self.factorLimit)
                 if !profiles.isEmpty {
-                    Picker("Массив", selection: $selection) {
-                        ForEach(profiles.indices, id: \.self) { index in
-                            Text(profiles[index].label).tag(index)
+                    Picker("Массив", selection: Binding(get: { selectedProfile?.label }, set: { selection = $0 })) {
+                        ForEach(profiles, id: \.label) { profile in
+                            Text(profile.label).tag(Optional(profile.label))
                         }
                     }
                 } else {
@@ -65,7 +78,7 @@ struct TaguchiDesignDialog: View {
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Создать план", action: create).keyboardShortcut(.defaultAction)
-                    .disabled(!profiles.indices.contains(selection) || workspace.loading || workspace.sessionTask != nil
+                    .disabled(selectedProfile == nil || workspace.loading || workspace.sessionTask != nil
                               || workspace.activeSheet == nil)
             }
         }
@@ -78,15 +91,26 @@ struct TaguchiDesignDialog: View {
                 inputs += (inputs.count..<newCount).map(FactorInput.init)
             }
         }
-        .onChange(of: profiles) { _, _ in selection = 0 }
+    }
+
+    private func fillFactors(from profile: TaguchiDesign.Profile) {
+        inputs = profile.levels.enumerated().map { index, levels in
+            var input = inputs.indices.contains(index) ? inputs[index] : FactorInput(index)
+            input.levels = (1...levels).map(String.init).joined(separator: " ")
+            input.column = ""
+            return input
+        }
+        count = inputs.count
+        selection = profile.label
+        issue = nil
     }
 
     private func create() {
-        guard profiles.indices.contains(selection), workspace.commitEditing(),
+        guard let profile = selectedProfile, workspace.commitEditing(),
               let source = workspace.activeSheet, let workbook = workspace.project?.workbook else { return }
         do {
             let factors = try inputs.map { TaguchiDesign.Factor($0.name, levels: try TaguchiDesign.Factor.parseLevels($0.levels)) }
-            var options = TaguchiDesign.Options(profile: profiles[selection], factors: factors)
+            var options = TaguchiDesign.Options(profile: profile, factors: factors)
             if inputs.contains(where: { !$0.column.isEmpty }) {
                 let positions = inputs.compactMap { Int($0.column.trimmingCharacters(in: .whitespaces)) }
                 guard positions.count == inputs.count else {

@@ -1,8 +1,271 @@
+import CryptoKit
 import XCTest
 import ZIPFoundation
 @testable import SigmaCore
 
 final class NativeWorkflowTests: XCTestCase {
+    func testMinitabDescriptionsSurviveCraftProjectRoundTrip() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D11_D12_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D11_D12_NATIVE is not set")
+        }
+        let imported = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let projectDescription = Worksheet.Description("pq", "2026-12-17", "note")
+        let worksheetDescription = Worksheet.Description("aq", "2026-12-18", "test")
+        XCTAssertEqual(imported.workbook.sheets.count, 1)
+        XCTAssertEqual(imported.workbook.projectDescription, projectDescription)
+        XCTAssertEqual(imported.workbook.sheets.first?.sheetDescription, worksheetDescription)
+
+        let reopened = try SigmaProject.decode(imported.encode())
+        XCTAssertEqual(reopened.workbook.projectDescription, projectDescription)
+        XCTAssertEqual(reopened.workbook.sheets.first?.sheetDescription, worksheetDescription)
+    }
+
+    func testImportedDistributionPlotRestoresNativeDensityAndShade() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D65_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D65_NATIVE is not set")
+        }
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let runs = project.runs.filter { $0.title.hasPrefix("Distribution Plot") }
+        let plots = try runs.map { try XCTUnwrap($0.minitabGraphs?.first?.distributionPlot, $0.title) }
+        XCTAssertEqual(plots.count, 13)
+        guard plots.count == 13 else { return }
+        XCTAssertEqual(plots[0].points.count, 400)
+        XCTAssertEqual(plots[0].points.first?.x, -3.0621656852009425)
+        XCTAssertEqual(plots[0].points.last?.x, 3.0622635179866418)
+        XCTAssertTrue(plots[0].shadeLabels.isEmpty)
+        XCTAssertEqual(plots[2].points.filter { $0.shadedRegion > 0 }.first?.x, 11.5)
+        XCTAssertEqual(plots[2].points.filter { $0.shadedRegion > 0 }.last?.x, 12.5)
+        XCTAssertEqual(plots[3].points.first?.x, -6.146891715739953)
+        XCTAssertEqual(plots[3].points.last { $0.shadedRegion > 0 }?.x, -6)
+        XCTAssertEqual(plots[4].points.first { $0.shadedRegion > 0 }?.x, 6)
+        XCTAssertEqual(plots[4].points.last?.x, 6.146886824100668)
+        XCTAssertEqual(plots[5].points.first?.x, 11996.937834314836)
+        XCTAssertEqual(plots[8].points.filter { $0.x == 3 }.map(\.height), [0, 0.5])
+        XCTAssertEqual(plots[9].points.filter { $0.x == 7 }.map(\.height), [1.0 / 9, 0])
+        XCTAssertEqual(plots[10].points.first { $0.shadedRegion > 0 }?.x, -1.2815515655662102)
+        XCTAssertEqual(plots[10].points.last { $0.shadedRegion > 0 }?.x, 0.8416212335581408)
+        XCTAssertEqual(plots[10].shadeLabels.map(\.text), ["-1,282", "0,7", "0,8416"])
+        XCTAssertEqual(plots[12].points.last { $0.shadedRegion == 1 }?.x, -2.575829303517997)
+        XCTAssertEqual(plots[12].points.first { $0.shadedRegion == 2 }?.x, 2.5758293035179967)
+
+        let index = try XCTUnwrap(project.runs.firstIndex { $0.id == runs[10].id })
+        let parts = try ResultOutputExport.prepare(project.runs[index], source: .current)
+        XCTAssertTrue(parts.contains { if case .graph(let graph) = $0 { return graph.distributionPlot == plots[10] }; return false })
+        project.runs[index].minitabGraphs?[0].distributionPlot = nil
+        project.runs[index].minitabGraphCommand?.previewVersion = 42
+        let restored = try SigmaProject.decode(project.encode()).runs[index]
+        XCTAssertEqual(restored.minitabGraphs?.first?.distributionPlot, plots[10])
+    }
+
+    func testNativeDiscreteDistributionPlotsAndLegendSurviveReopening() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D65_DISCRETE"] else {
+            throw XCTSkip("SIGMATAB_D65_DISCRETE is not set")
+        }
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let plots = project.runs.compactMap { $0.minitabGraphs?.first?.distributionPlot }
+        XCTAssertEqual(plots.count, 4)
+        guard plots.count == 4 else { return }
+        for (index, count) in [14, 15, 21].enumerated() {
+            let series = try XCTUnwrap(ProbabilityDistributionPlot(imported: plots[index]).series.first)
+            XCTAssertTrue(series.discrete)
+            XCTAssertEqual(series.points.map(\.x), (1...count).map(Double.init))
+            XCTAssertEqual(series.points.filter { $0.shadedRegion == 1 }.map(\.x), index == 2 ? [] : [Double(count)])
+            for point in series.points { XCTAssertEqual(point.height, pow(0.5, point.x), accuracy: 1e-12) }
+        }
+        XCTAssertEqual(plots[0].shadeLabels.map(\.text), ["14", "0,0001221"])
+        XCTAssertEqual(plots[1].shadeLabels.map(\.text), ["15", "0,00006104"])
+        let overlay = ProbabilityDistributionPlot(imported: plots[3]).series
+        XCTAssertEqual(overlay.map(\.name), ["Binomial 10 0,5", "Poisson 2"])
+        XCTAssertEqual(overlay.map { $0.points.count }, [9, 8])
+        XCTAssertEqual(try XCTUnwrap(overlay.first?.points.first?.height), 10.0 / 1024, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(overlay.last?.points.first?.height), exp(-2.0), accuracy: 1e-12)
+        for i in project.runs.indices where project.runs[i].minitabGraphs?.first?.distributionPlot != nil {
+            project.runs[i].minitabGraphs?[0].distributionPlot = nil
+            project.runs[i].minitabGraphCommand?.previewVersion = 43
+        }
+        let restored = try SigmaProject.decode(project.encode())
+        XCTAssertEqual(restored.runs.compactMap { $0.minitabGraphs?.first?.distributionPlot }, plots)
+    }
+
+    private func distributionFigure() throws -> (String, NSMutableDictionary) {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D65_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D65_NATIVE is not set")
+        }
+        let archive = try Archive(data: Data(contentsOf: URL(fileURLWithPath: path)), accessMode: .read)
+        let figure = "commands/41/figures/42/figure"
+        var data = Data()
+        _ = try archive.extract(XCTUnwrap(archive["/" + figure + ".json"])) { data.append($0) }
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data, options: .mutableContainers) as? NSMutableDictionary)
+        return (figure, root)
+    }
+
+    func testHiddenDistributionLabelsDoNotChangeTheShadedCurve() throws {
+        let (figure, root) = try distributionFigure()
+        let fields = try XCTUnwrap(root["Figure"] as? NSMutableDictionary)
+        let panels = try XCTUnwrap(fields["Panels"] as? NSArray)
+        let panel = try XCTUnwrap(panels.firstObject as? NSDictionary)
+        let frame = try XCTUnwrap(panel["Frame"] as? NSDictionary)
+        let labels = try XCTUnwrap(frame["BorderLabels"] as? NSArray)
+        func plot() throws -> MinitabDistributionPlot {
+            let changed = try JSONSerialization.data(withJSONObject: root)
+            let decoded = try JSONDecoder().decode(MinitabDistributionPlotDocument.self, from: changed)
+            return try XCTUnwrap(decoded.plot(path: figure, subtitles: [], footnotes: []))
+        }
+        let original = try plot()
+        XCTAssertEqual(original.shadeLabels.map(\.text), ["-1,282", "0,7", "0,8416"])
+        guard original.shadeLabels.count == 3 else { return }
+        for mask in 1...7 {
+            var expected: [MinitabDistributionPlot.ShadeLabel] = []
+            for index in 0..<3 {
+                let label = try XCTUnwrap(labels[index] as? NSMutableDictionary)
+                let visible = mask & (1 << index) == 0
+                label["Show"] = visible
+                if visible { expected.append(original.shadeLabels[index]) }
+            }
+            let result = try plot()
+            XCTAssertEqual(result.shadeLabels, expected, "mask=\(mask)")
+            XCTAssertEqual(result.points, original.points, "mask=\(mask)")
+        }
+    }
+
+    func testDistributionPreviewDoesNotSilentlyDiscardASecondCurve() throws {
+        let (figure, root) = try distributionFigure()
+        let fields = try XCTUnwrap(root["Figure"] as? NSDictionary)
+        let layers = try XCTUnwrap(fields["DataRepList"] as? NSArray)
+        let layer = try XCTUnwrap(layers.firstObject as? NSDictionary)
+        let entries = try XCTUnwrap(layer["DataReps"] as? NSMutableArray)
+        entries.add(try XCTUnwrap(entries.firstObject))
+        let changed = try JSONSerialization.data(withJSONObject: root)
+        let decoded = try JSONDecoder().decode(MinitabDistributionPlotDocument.self, from: changed)
+        XCTAssertNil(decoded.plot(path: figure, subtitles: [], footnotes: []))
+    }
+
+    func testImportedDistributionPlotRejectsShadeLinksOutsideFigure() throws {
+        let (figure, root) = try distributionFigure()
+        let fields = try XCTUnwrap(root["Figure"] as? NSMutableDictionary)
+        let layers = try XCTUnwrap(fields["DataRepList"] as? NSArray)
+        let layer = try XCTUnwrap(layers[0] as? NSDictionary)
+        let entries = try XCTUnwrap(layer["DataReps"] as? NSArray)
+        let entry = try XCTUnwrap(entries[0] as? NSDictionary)
+        let curve = try XCTUnwrap(entry["Value"] as? NSMutableDictionary)
+        let links = try XCTUnwrap(curve["ShadeLabels"] as? NSMutableArray)
+        links[0] = "/commands/45/figures/46/figure/Figure/Panels/0/Frame/BorderLabels/0"
+        let changed = try JSONSerialization.data(withJSONObject: root)
+        let decoded = try JSONDecoder().decode(MinitabDistributionPlotDocument.self, from: changed)
+        XCTAssertNil(decoded.plot(path: figure, subtitles: [], footnotes: []))
+    }
+
+    func testImportedECDFPreservesSavedSubsetAfterWorksheetEdit() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D64_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D64_NATIVE is not set")
+        }
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let original = try XCTUnwrap(project.runs.first { $0.title.hasPrefix("Empirical CDF") })
+        func exportedPlot(_ run: AnalysisRun, source: ResultOutputExport.Source) throws -> EmpiricalCDF {
+            let parts = try ResultOutputExport.prepare(run, source: source)
+            return try XCTUnwrap(parts.compactMap { part -> EmpiricalCDF? in
+                if case .ecdf(let tables) = part { return EmpiricalCDF(tables: tables) }
+                return nil
+            }.first)
+        }
+        let plot = try exportedPlot(original, source: .current)
+        let series = try XCTUnwrap(plot.series.first)
+        XCTAssertEqual(plot.scale, .percent)
+        XCTAssertEqual(plot.xAxisLabel, "C1")
+        XCTAssertEqual(plot.yAxisLabel, "Percent")
+        XCTAssertEqual(plot.yTicks, [0, 20, 40, 60, 80, 100])
+        XCTAssertEqual(series.points.map(\.x), [12.1, 12.4])
+        XCTAssertEqual(series.points.map(\.probability), [0.5, 1])
+        XCTAssertEqual(series.points.map(\.sourceRows), [[1], [3]])
+        XCTAssertEqual(series.stepDomain, 11...12.743492907132218)
+        XCTAssertEqual(plot.xDomain, 10.8954...13.0349)
+        XCTAssertEqual(series.fit.count, 234)
+        XCTAssertEqual(series.summary?.count, 2)
+        XCTAssertEqual(series.summary?.mean, 12.25)
+        XCTAssertEqual(try XCTUnwrap(series.summary?.standardDeviation), 0.21213203435596, accuracy: 1e-12)
+
+        let runIndex = try XCTUnwrap(project.runs.firstIndex { $0.id == original.id })
+        let sheetIndex = try XCTUnwrap(project.workbook.sheets.firstIndex { $0.id == original.worksheetID })
+        try project.workbook.sheets[sheetIndex].editCell(row: 0, columnID: "C1", text: "99")
+        project.runs[runIndex].minitabGraphs = [MinitabProjectGraph(title: try XCTUnwrap(original.minitabGraphs?.first?.title))]
+        project.runs[runIndex].minitabGraphCommand?.previewVersion = 41
+        let reopened = try SigmaProject.decode(project.encode())
+        let restored = reopened.runs[runIndex]
+        XCTAssertTrue(reopened.isOutdated(restored))
+        XCTAssertEqual(restored.minitabGraphs, original.minitabGraphs)
+        XCTAssertEqual(try exportedPlot(restored, source: .changed).series.first?.points.map(\.x), [12.1, 12.4])
+    }
+
+    func testImportedECDFFullAndGroupedNativeProjects() throws {
+        guard let directory = ProcessInfo.processInfo.environment["SIGMATAB_D64_FULL"] else {
+            throw XCTSkip("SIGMATAB_D64_FULL is not set")
+        }
+        let root = URL(fileURLWithPath: directory)
+        for (file, expectedNames, counts) in [
+            ("minitab-single-and-group.mpx", ["T1H1"], [32]),
+            ("minitab-two-groups.mpx", ["Variety = 1", "Variety = 2"], [16, 16])
+        ] {
+            let project = try WorkbookReading.openProject(root.appendingPathComponent(file))
+            let plots = project.runs.flatMap { $0.minitabGraphs ?? [] }.compactMap { graph in
+                graph.ecdfTables.flatMap(EmpiricalCDF.init(tables:))
+            }
+            let plot = try XCTUnwrap(plots.first { $0.series.map(\.name) == expectedNames }, file)
+            XCTAssertEqual(plot.series.map { $0.points.count }, counts, file)
+            XCTAssertEqual(plot.series.map { $0.fit.count }, counts.map { _ in 228 }, file)
+            XCTAssertEqual(plot.series.compactMap { $0.summary?.count }, counts, file)
+            XCTAssertEqual(plot.series.flatMap(\.points).flatMap(\.sourceRows).sorted(), Array(1...32), file)
+        }
+    }
+
+    func testImportedECDFRejectsAnInconsistentNativeRowMask() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D64_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D64_NATIVE is not set")
+        }
+        let archive = try Archive(data: Data(contentsOf: URL(fileURLWithPath: path)), accessMode: .read)
+        var data = Data()
+        _ = try archive.extract(XCTUnwrap(archive["/commands/1/figures/2/figure.json"])) { data.append($0) }
+        let raw = try XCTUnwrap(String(data: data, encoding: .utf8))
+        let changed = raw.replacingOccurrences(of: "\"Blocks\":[1,0,0,0,0,0,0,0,5,0,0,0,0,0,0,0]",
+                                               with: "\"Blocks\":[1,0,0,0,0,0,0,0,3,0,0,0,0,0,0,0]")
+        XCTAssertNotEqual(changed, raw)
+        let decoded = try JSONDecoder().decode(MinitabEmpiricalCDFDocument.self, from: Data(changed.utf8))
+        XCTAssertNil(decoded.tables(title: "Empirical CDF of C1", subtitles: [], footnotes: []))
+    }
+
+    func testImportedHistogramRejectsAmbiguousColorWithoutLosingBins() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let archive = try Archive(data: Data(contentsOf: URL(fileURLWithPath: path)), accessMode: .read)
+        var data = Data()
+        _ = try archive.extract(XCTUnwrap(archive["/commands/1/figures/2/figure.json"])) { data.append($0) }
+        let source = try XCTUnwrap(String(data: data, encoding: .utf8))
+        let original = "\"Transparency\":0.0,\"FillRGBA_VarEnteredType\":0,\"FillRGBA\":[\"7da7d9ff\"]"
+        XCTAssertTrue(source.contains(original))
+        let baseline = try XCTUnwrap(JSONDecoder().decode(MinitabHistogramDocument.self, from: data).Figure.histogram)
+        let custom = Data(source.replacingOccurrences(of: "7da7d9ff", with: "ff0000ff").utf8)
+        XCTAssertEqual(try JSONDecoder().decode(MinitabHistogramDocument.self, from: custom).Figure.histogram?.fillRGBA, "ff0000ff")
+        let variableColor = source.replacingOccurrences(
+            of: "\"FillColor\":{\"ClassId\":133,\"ObjectType\":3,\"VarEntered\":0",
+            with: "\"FillColor\":{\"ClassId\":133,\"ObjectType\":3,\"VarEntered\":1")
+        XCTAssertNotEqual(variableColor, source)
+        let variableHistogram = try XCTUnwrap(JSONDecoder().decode(MinitabHistogramDocument.self, from: Data(variableColor.utf8)).Figure.histogram)
+        XCTAssertNil(variableHistogram.fillRGBA)
+        XCTAssertEqual(variableHistogram.panels, baseline.panels)
+        for variant in [
+            "\"Transparency\":0.5,\"FillRGBA_VarEnteredType\":0,\"FillRGBA\":[\"7da7d9ff\"]",
+            "\"Transparency\":0.0,\"FillRGBA_VarEnteredType\":1,\"FillRGBA\":[\"7da7d9ff\"]",
+            "\"Transparency\":0.0,\"FillRGBA_VarEnteredType\":0,\"FillRGBA\":[\"7da7d980\"]",
+            "\"Transparency\":0.0,\"FillRGBA_VarEnteredType\":0,\"FillRGBA\":[\"invalid!\"]",
+            "\"Transparency\":0.0,\"FillRGBA_VarEnteredType\":0,\"FillRGBA\":[\"7da7d9ff\",\"0054a6ff\"]"
+        ] {
+            let modified = Data(source.replacingOccurrences(of: original, with: variant).utf8)
+            let histogram = try XCTUnwrap(JSONDecoder().decode(MinitabHistogramDocument.self, from: modified).Figure.histogram)
+            XCTAssertNil(histogram.fillRGBA, variant)
+            XCTAssertEqual(histogram.panels, baseline.panels, variant)
+        }
+    }
+
     func testImportedMarginalPlotIncludesSavedScatterAndBothHistograms() throws {
         guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
             throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
@@ -10,7 +273,13 @@ final class NativeWorkflowTests: XCTestCase {
         let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
         let graph = try XCTUnwrap(project.runs.flatMap { $0.minitabGraphs ?? [] }.first)
         XCTAssertEqual(graph.histograms?.count, 2)
+        XCTAssertEqual(graph.histograms?.map(\.fillRGBA), ["7da7d9ff", "7da7d9ff"])
         let scatter = try XCTUnwrap(graph.xy)
+        XCTAssertEqual(scatter.markerRGBA, "0054a6ff")
+        XCTAssertEqual(scatter.markerType, 6)
+        XCTAssertEqual(scatter.markerSize, 1)
+        XCTAssertEqual(MarginalPlot(importedGraph: graph)?.symbolStyle?.type, 6)
+        XCTAssertEqual(MarginalPlot(importedGraph: graph)?.symbolStyle?.size, 1)
         XCTAssertEqual(scatter.xAxis, "C2")
         XCTAssertEqual(scatter.yAxis, "C1")
         let composite = try XCTUnwrap(MarginalPlot(importedGraph: graph))
@@ -22,6 +291,18 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(composite.x.domain.upperBound, 26.5, accuracy: 1e-12)
         XCTAssertEqual(composite.y.domain.lowerBound, 10.8333, accuracy: 1e-12)
         XCTAssertEqual(composite.y.domain.upperBound, 12.802, accuracy: 1e-12)
+        XCTAssertEqual(scatter.xTicks, [0, 5, 10, 15, 20, 25])
+        XCTAssertEqual(scatter.yTicks, [11, 11.5, 12, 12.5])
+        XCTAssertEqual(composite.x.ticks, scatter.xTicks)
+        XCTAssertEqual(composite.y.ticks, scatter.yTicks)
+        XCTAssertEqual(scatter.xGrid, true)
+        XCTAssertEqual(scatter.yGrid, true)
+        XCTAssertEqual(scatter.xGridRGBA, "e5e5e5ff")
+        XCTAssertEqual(scatter.yGridRGBA, "e5e5e5ff")
+        XCTAssertEqual(scatter.xAxisRGBA, "808080ff")
+        XCTAssertEqual(scatter.yAxisRGBA, "808080ff")
+        XCTAssertTrue(composite.x.grid)
+        XCTAssertTrue(composite.y.grid)
         var incompatible = graph
         let original = try XCTUnwrap(incompatible.histograms?.first)
         let wrongBin = HistogramBin(lower: 0, upper: 1, count: 1)
@@ -65,24 +346,802 @@ final class NativeWorkflowTests: XCTestCase {
         let restored = try XCTUnwrap(saved.runs.flatMap { $0.minitabGraphs ?? [] }.first)
         XCTAssertEqual(restored.xy, graph.xy)
         XCTAssertEqual(restored.histograms, graph.histograms)
-        for version in [25, 26] {
+        for version in [25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36] {
             var older = project
             older.runs[0].minitabGraphCommand?.previewVersion = version
             if version == 25 {
                 older.runs[0].minitabGraphs?[0].xy = nil
                 older.runs[0].minitabGraphs?[0].marginalHistogram = nil
-            } else {
+            } else if version == 26 {
                 older.runs[0].minitabGraphs?[0].xy?.xBounds = nil
                 older.runs[0].minitabGraphs?[0].xy?.yBounds = nil
+            } else if version == 27 {
+                older.runs[0].minitabGraphs?[0].xy?.xTicks = nil
+                older.runs[0].minitabGraphs?[0].xy?.yTicks = nil
+            } else if version == 28 {
+                older.runs[0].minitabGraphs?[0].histograms?[0].fillRGBA = nil
+            } else if version == 29 {
+                older.runs[0].minitabGraphs?[0].xy?.markerRGBA = nil
+            } else if version == 30 {
+                older.runs[0].minitabGraphs?[0].xy?.markerType = nil
+                older.runs[0].minitabGraphs?[0].xy?.markerSize = nil
+            } else if version == 31 {
+                older.runs[0].minitabGraphs?[0].xy?.xGrid = nil
+                older.runs[0].minitabGraphs?[0].xy?.yGrid = nil
+            } else if version == 32 {
+                older.runs[0].minitabGraphs?[0].xy?.xGridRGBA = nil
+                older.runs[0].minitabGraphs?[0].xy?.yGridRGBA = nil
+            } else if version == 33 {
+                older.runs[0].minitabGraphs?[0].xy?.xLowDisplay = nil
+                older.runs[0].minitabGraphs?[0].xy?.xHighDisplay = nil
+                older.runs[0].minitabGraphs?[0].xy?.yLowDisplay = nil
+                older.runs[0].minitabGraphs?[0].xy?.yHighDisplay = nil
+            } else if version == 34 {
+                older.runs[0].minitabGraphs?[0].xy?.xAxisRGBA = nil
+                older.runs[0].minitabGraphs?[0].xy?.yAxisRGBA = nil
+            } else if version == 35 {
+                older.runs[0].minitabGraphs?[0].xy?.subtitles = nil
+                older.runs[0].minitabGraphs?[0].xy?.footnotes = nil
+            } else {
+                older.runs[0].minitabGraphs?[0].xy?.xReferenceValues = nil
+                older.runs[0].minitabGraphs?[0].xy?.yReferenceValues = nil
+                older.runs[0].minitabGraphs?[0].xy?.xReferenceColors = nil
+                older.runs[0].minitabGraphs?[0].xy?.yReferenceColors = nil
             }
             let upgraded = try SigmaProject.decode(older.encode())
             XCTAssertEqual(upgraded.runs.first?.minitabGraphs?.first?.xy, graph.xy)
             XCTAssertEqual(upgraded.runs.first?.minitabGraphs?.first?.marginalHistogram, true)
+            XCTAssertEqual(upgraded.runs.first?.minitabGraphs?.first?.histograms, graph.histograms)
         }
         let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
         let withoutSource = command.rebuildPreview(source: nil, treeBudget: .init())
         XCTAssertNil(withoutSource.graphs.first?.xy)
         XCTAssertEqual(withoutSource.graphs.first?.histograms?.count, 2)
+    }
+
+    func testImportedMarginalGridRestoresEachValidAxisIndependently() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        let key = "commands/1/figures/4/figure.json"
+        func graph(_ value: Any, active: Any? = nil) throws -> MinitabProjectGraph {
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(command.members[key]), options: .mutableContainers) as? NSMutableDictionary)
+            let figure = try XCTUnwrap(root["Figure"] as? NSMutableDictionary)
+            let panel = try XCTUnwrap((figure["Panels"] as? [NSMutableDictionary])?.first)
+            let frame = try XCTUnwrap(panel["Frame"] as? NSMutableDictionary)
+            let xGrid = try XCTUnwrap(frame["XGridLine"] as? NSMutableDictionary)
+            xGrid["Show"] = value
+            if let active { xGrid["Active"] = active }
+            var members = command.members
+            members[key] = try JSONSerialization.data(withJSONObject: root)
+            let altered = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+                previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+                blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+            return try XCTUnwrap(altered.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+        }
+        let disabled = try graph(false)
+        XCTAssertEqual(disabled.xy?.xGrid, false)
+        XCTAssertEqual(disabled.xy?.yGrid, true)
+        XCTAssertFalse(try XCTUnwrap(MarginalPlot(importedGraph: disabled)).x.grid)
+        XCTAssertTrue(try XCTUnwrap(MarginalPlot(importedGraph: disabled)).y.grid)
+        let invalid = try graph("invalid")
+        XCTAssertNil(invalid.xy?.xGrid)
+        XCTAssertEqual(invalid.xy?.yGrid, true)
+        XCTAssertEqual(invalid.xy?.series.first?.points.count, 24)
+        let inactive = try graph(true, active: false)
+        XCTAssertNil(inactive.xy?.xGrid)
+        XCTAssertEqual(inactive.xy?.yGrid, true)
+    }
+
+    func testImportedMarginalGridColorRejectsAmbiguousSettings() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        let key = "commands/1/figures/4/figure.json"
+        func graph(_ edit: (NSMutableDictionary) throws -> Void) throws -> MinitabProjectGraph {
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(command.members[key]), options: .mutableContainers) as? NSMutableDictionary)
+            let figure = try XCTUnwrap(root["Figure"] as? NSMutableDictionary)
+            let panel = try XCTUnwrap((figure["Panels"] as? [NSMutableDictionary])?.first)
+            let frame = try XCTUnwrap(panel["Frame"] as? NSMutableDictionary)
+            let grid = try XCTUnwrap(frame["XGridLine"] as? NSMutableDictionary)
+            let state = try XCTUnwrap(grid["GridState"] as? NSMutableDictionary)
+            try edit(state)
+            var members = command.members
+            members[key] = try JSONSerialization.data(withJSONObject: root)
+            let altered = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+                previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+                blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+            return try XCTUnwrap(altered.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+        }
+        let custom = try graph { $0["RGBA"] = "ff0000ff" }
+        XCTAssertEqual(custom.xy?.xGridRGBA, "ff0000ff")
+        XCTAssertEqual(custom.xy?.yGridRGBA, "e5e5e5ff")
+        for variant in 0..<5 {
+            let invalid = try graph { state in
+                switch variant {
+                case 0: state["RGBA"] = "invalid"
+                case 1: state["RGBA"] = "ff000080"
+                case 2: state["RGBA_VarEnteredType"] = 1
+                case 3: try XCTUnwrap(state["Color"] as? NSMutableDictionary)["VarEntered"] = 1
+                default: try XCTUnwrap(state["Color"] as? NSMutableDictionary)["WorksheetVar"] = ["Value": 1]
+                }
+            }
+            XCTAssertNil(invalid.xy?.xGridRGBA, "variant \(variant)")
+            XCTAssertEqual(invalid.xy?.yGridRGBA, "e5e5e5ff")
+            XCTAssertEqual(invalid.xy?.xGrid, true)
+            XCTAssertEqual(invalid.xy?.series.first?.points.count, 24)
+        }
+    }
+
+    func testImportedMarginalRestoresIndependentAxisDisplayFlags() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        let key = "commands/1/figures/4/figure.json"
+        var latestCommand: MinitabGraphCommand?
+        func graph(_ edit: (NSMutableDictionary, NSMutableDictionary) throws -> Void) throws -> MinitabProjectGraph {
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(command.members[key]), options: .mutableContainers) as? NSMutableDictionary)
+            let figure = try XCTUnwrap(root["Figure"] as? NSMutableDictionary)
+            let panel = try XCTUnwrap((figure["Panels"] as? [NSMutableDictionary])?.first)
+            let frame = try XCTUnwrap(panel["Frame"] as? NSMutableDictionary)
+            let x = try XCTUnwrap(frame["XScale"] as? NSMutableDictionary)
+            let y = try XCTUnwrap(frame["YScale"] as? NSMutableDictionary)
+            try edit(x, y)
+            var members = command.members
+            members[key] = try JSONSerialization.data(withJSONObject: root)
+            let altered = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+                previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+                blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+            latestCommand = altered
+            return try XCTUnwrap(altered.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+        }
+        let changed = try graph { x, y in
+            x["LowTickLabelsVisible"] = false
+            x["HighMinorTicksVisible"] = true
+            y["LowAxisLineVisible"] = false
+            y["HighMajorTicksVisible"] = true
+            y["HighTickLabelsVisible"] = true
+        }
+        let plot = try XCTUnwrap(MarginalPlot(importedGraph: changed))
+        XCTAssertFalse(plot.x.lowDisplay.majorLabels)
+        XCTAssertTrue(plot.x.highDisplay.minorTicks)
+        XCTAssertFalse(plot.y.lowDisplay.line)
+        XCTAssertTrue(plot.y.highDisplay.majorTicks)
+        XCTAssertTrue(plot.y.highDisplay.majorLabels)
+        XCTAssertTrue(plot.x.grid)
+        XCTAssertEqual(plot.points.count, 24)
+        var customProject = project
+        customProject.runs[0].minitabGraphCommand = try XCTUnwrap(latestCommand)
+        customProject.runs[0].minitabGraphs = [changed]
+        let saved = try SigmaProject.decode(customProject.encode())
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try MinitabProjectWriting.encode(saved).write(to: output, options: .withoutOverwriting)
+        let reopened = try WorkbookReading.openProject(output)
+        for candidate in [saved, reopened] {
+            let restored = try XCTUnwrap(candidate.runs.first?.minitabGraphs?.first.flatMap(MarginalPlot.init(importedGraph:)))
+            XCTAssertEqual(restored.x.lowDisplay, plot.x.lowDisplay)
+            XCTAssertEqual(restored.x.highDisplay, plot.x.highDisplay)
+            XCTAssertEqual(restored.y.lowDisplay, plot.y.lowDisplay)
+            XCTAssertEqual(restored.y.highDisplay, plot.y.highDisplay)
+        }
+        let invalid = try graph { x, y in
+            x["LowTickLabelsVisible"] = "invalid"
+            y["HighTickLabelsVisible"] = true
+        }
+        let fallback = try XCTUnwrap(MarginalPlot(importedGraph: invalid))
+        XCTAssertTrue(fallback.x.lowDisplay.majorLabels)
+        XCTAssertTrue(fallback.y.highDisplay.majorLabels)
+        XCTAssertEqual(fallback.points.count, 24)
+        let inactive = try graph { x, y in
+            x["Active"] = false
+            x["HighTickLabelsVisible"] = true
+            y["HighTickLabelsVisible"] = true
+        }
+        let inactivePlot = try XCTUnwrap(MarginalPlot(importedGraph: inactive))
+        XCTAssertFalse(inactivePlot.x.highDisplay.majorLabels)
+        XCTAssertTrue(inactivePlot.y.highDisplay.majorLabels)
+        let hidden = try graph { x, _ in x["Show"] = false }
+        let hiddenPlot = try XCTUnwrap(MarginalPlot(importedGraph: hidden))
+        XCTAssertEqual(hiddenPlot.x.lowDisplay, .init(line: false, majorTicks: false, majorLabels: false, minorTicks: false))
+        XCTAssertEqual(hiddenPlot.x.highDisplay, .init(line: false, majorTicks: false, majorLabels: false, minorTicks: false))
+        XCTAssertTrue(hiddenPlot.y.lowDisplay.majorLabels)
+    }
+
+    func testImportedMarginalAxisColorsRejectAmbiguousSettings() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        let key = "commands/1/figures/4/figure.json"
+        func graph(_ edit: (NSMutableDictionary) throws -> Void) throws -> MinitabProjectGraph {
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(command.members[key]), options: .mutableContainers) as? NSMutableDictionary)
+            let figure = try XCTUnwrap(root["Figure"] as? NSMutableDictionary)
+            let scale = try XCTUnwrap((figure["ScaleStates"] as? [NSMutableDictionary])?.first)
+            try edit(scale)
+            var members = command.members
+            members[key] = try JSONSerialization.data(withJSONObject: root)
+            let altered = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+                previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+                blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+            return try XCTUnwrap(altered.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+        }
+        let custom = try graph { $0["RGBA"] = "ff0000ff" }
+        XCTAssertEqual(custom.xy?.xAxisRGBA, "ff0000ff")
+        XCTAssertEqual(custom.xy?.yAxisRGBA, "808080ff")
+        for variant in 0..<8 {
+            let invalid = try graph { scale in
+                switch variant {
+                case 0: scale["RGBA"] = "invalid"
+                case 1: scale["RGBA"] = "ff000080"
+                case 2: scale["RGBA_VarEnteredType"] = 1
+                case 3: try XCTUnwrap(scale["Color"] as? NSMutableDictionary)["VarEntered"] = 1
+                case 4: try XCTUnwrap(scale["Color"] as? NSMutableDictionary)["WorksheetVar"] = ["Value": 1]
+                case 5: try XCTUnwrap(scale["Axis"] as? NSMutableDictionary)["Value"] = 2
+                case 6: try XCTUnwrap(scale["Color"] as? NSMutableDictionary)["Value"] = "invalid"
+                default: try XCTUnwrap(scale["Color"] as? NSMutableDictionary)["Graphsheet"] = ["Id": "other"]
+                }
+            }
+            XCTAssertNil(invalid.xy?.xAxisRGBA, "variant \(variant)")
+            XCTAssertEqual(invalid.xy?.yAxisRGBA, "808080ff")
+            XCTAssertEqual(invalid.xy?.series.first?.points.count, 24)
+            XCTAssertEqual(invalid.xy?.xBounds?.lower, -2.5)
+        }
+    }
+
+    func testImportedMarginalRestoresVisibleSubtitlesAndFootnotes() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        let key = "commands/1/graphs/6/graph.json"
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(command.members[key]), options: .mutableContainers) as? NSMutableDictionary)
+        let graph = try XCTUnwrap(root["Graph"] as? NSMutableDictionary)
+        let annotations = try XCTUnwrap(graph["AnnotationSet"] as? NSMutableDictionary)
+        let elements = try XCTUnwrap(annotations["GraphElements"] as? [NSMutableDictionary])
+        for (key, text) in [(44, "Подзаголовок проверки"), (45, "Сноска результата")] {
+            let element = try XCTUnwrap(elements.first { ($0["Key"] as? Int) == key &&
+                (($0["Value"] as? NSDictionary)?["Tag"] as? String)?.hasPrefix(key == 44 ? "Subtitle:" : "Footnote:") == true })
+            let value = try XCTUnwrap(element["Value"] as? NSMutableDictionary)
+            value["Show"] = true
+            let state = try XCTUnwrap(value["StateObject"] as? NSMutableDictionary)
+            let field = try XCTUnwrap(state["Text"] as? NSMutableDictionary)
+            field["Value"] = text
+        }
+        var members = command.members
+        members[key] = try JSONSerialization.data(withJSONObject: root)
+        let altered = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+            previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+            blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+        let imported = try XCTUnwrap(altered.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+        let plot = try XCTUnwrap(MarginalPlot(importedGraph: imported))
+        XCTAssertEqual(plot.subtitles, ["Подзаголовок проверки"])
+        XCTAssertEqual(plot.footnotes, ["Сноска результата"])
+        XCTAssertEqual(plot.points.count, 24)
+        var customProject = project
+        customProject.runs[0].minitabGraphCommand = altered
+        customProject.runs[0].minitabGraphs = [imported]
+        let saved = try SigmaProject.decode(customProject.encode())
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try MinitabProjectWriting.encode(saved).write(to: output, options: .withoutOverwriting)
+        let reopened = try WorkbookReading.openProject(output)
+        for candidate in [saved, reopened] {
+            let restored = try XCTUnwrap(candidate.runs.first?.minitabGraphs?.first.flatMap(MarginalPlot.init(importedGraph:)))
+            XCTAssertEqual(restored.subtitles, plot.subtitles)
+            XCTAssertEqual(restored.footnotes, plot.footnotes)
+        }
+        let outputArchive = try Archive(data: Data(contentsOf: output), accessMode: .read)
+        var restoredBytes = Data()
+        _ = try outputArchive.extract(XCTUnwrap(outputArchive["/" + key])) { restoredBytes.append($0) }
+        XCTAssertEqual(restoredBytes, members[key])
+        var legacy = customProject
+        legacy.runs[0].minitabGraphCommand?.previewVersion = 35
+        legacy.runs[0].minitabGraphs?[0].xy?.subtitles = nil
+        legacy.runs[0].minitabGraphs?[0].xy?.footnotes = nil
+        let upgraded = try SigmaProject.decode(legacy.encode())
+        let restored = try XCTUnwrap(upgraded.runs.first?.minitabGraphs?.first.flatMap(MarginalPlot.init(importedGraph:)))
+        XCTAssertEqual(restored.subtitles, plot.subtitles)
+        XCTAssertEqual(restored.footnotes, plot.footnotes)
+        var historical = customProject
+        let sourceIndex = try XCTUnwrap(historical.workbook.sheets.firstIndex { $0.id == source.id })
+        try historical.workbook.sheets[sourceIndex].editCell(row: 0, columnID: "C1", text: "99")
+        historical.runs[0].minitabGraphCommand?.previewVersion = 35
+        let historicalSaved = try SigmaProject.decode(historical.encode())
+        let historicalRun = try XCTUnwrap(historicalSaved.runs.first)
+        XCTAssertTrue(historicalSaved.isOutdated(historicalRun))
+        let historicalPlot = try XCTUnwrap(historicalRun.minitabGraphs?.first.flatMap(MarginalPlot.init(importedGraph:)))
+        XCTAssertEqual(historicalPlot.subtitles, plot.subtitles)
+        XCTAssertEqual(historicalPlot.footnotes, plot.footnotes)
+        let first = try XCTUnwrap(elements.first { ($0["Key"] as? Int) == 44 && (($0["Value"] as? NSDictionary)?["Tag"] as? String)?.hasPrefix("Subtitle:") == true })
+        try XCTUnwrap(first["Value"] as? NSMutableDictionary)["Show"] = false
+        members[key] = try JSONSerialization.data(withJSONObject: root)
+        let hidden = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+            previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+            blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+        let hiddenGraph = try XCTUnwrap(hidden.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+        let hiddenPlot = try XCTUnwrap(MarginalPlot(importedGraph: hiddenGraph))
+        XCTAssertTrue(hiddenPlot.subtitles.isEmpty)
+        XCTAssertEqual(hiddenPlot.footnotes, plot.footnotes)
+        try XCTUnwrap(first["Value"] as? NSMutableDictionary)["Show"] = true
+        annotations["GraphElements"] = Array(repeating: first, count: 2049)
+        members[key] = try JSONSerialization.data(withJSONObject: root)
+        let excessive = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+            previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+            blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+        XCTAssertTrue(excessive.rebuildPreview(source: source, treeBudget: .init()).graphs.isEmpty)
+    }
+
+    func testImportedMarginalRestoresNativeReferencePositions() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"],
+              let samples = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE or MINITAB_SAMPLES is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        let referenceFile = URL(fileURLWithPath: samples).appendingPathComponent("releases/20261217_TAGUCHI_AVERAGE_REFERENCE/minitab-control.mpx")
+        let archive = try Archive(data: Data(contentsOf: referenceFile), accessMode: .read)
+        var referenceData = Data()
+        _ = try archive.extract(XCTUnwrap(archive["/commands/1/graphs/3/graph.json"])) { referenceData.append($0) }
+        let original = try XCTUnwrap(JSONSerialization.jsonObject(with: referenceData) as? [String: Any])
+        let rootGraph = try XCTUnwrap(original["Graph"] as? [String: Any])
+        let figures = try XCTUnwrap(rootGraph["FigureList"] as? [[String: Any]])
+        let firstFigure = try XCTUnwrap((figures.first?["Figures"] as? [[String: Any]])?.first)
+        let panel = try XCTUnwrap((firstFigure["Panels"] as? [[String: Any]])?.first)
+        let oldFrame = try XCTUnwrap(panel["Frame"] as? [String: Any])
+        let originalLine = try XCTUnwrap((oldFrame["YReference"] as? [[String: Any]])?.first)
+        func line(axis: Int, value: Double, show: Bool = true) throws -> NSMutableDictionary {
+            let result = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: originalLine), options: .mutableContainers) as? NSMutableDictionary)
+            result["Show"] = show
+            result["AxisType"] = axis
+            let state = try XCTUnwrap(result["ReferenceState"] as? NSMutableDictionary)
+            try XCTUnwrap(state["Axis"] as? NSMutableDictionary)["Value"] = axis
+            try XCTUnwrap(state["ReferencePos"] as? NSMutableDictionary)["Value"] = value
+            return result
+        }
+        let key = "commands/1/figures/4/figure.json"
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(command.members[key]), options: .mutableContainers) as? NSMutableDictionary)
+        let figure = try XCTUnwrap(root["Figure"] as? NSMutableDictionary)
+        let currentPanel = try XCTUnwrap((figure["Panels"] as? [NSMutableDictionary])?.first)
+        let frame = try XCTUnwrap(currentPanel["Frame"] as? NSMutableDictionary)
+        frame["XReference"] = [try line(axis: 1, value: 7), try line(axis: 1, value: 17), try line(axis: 1, value: 9, show: false)]
+        frame["YReference"] = [try line(axis: 2, value: 11.5)]
+        var members = command.members
+        members[key] = try JSONSerialization.data(withJSONObject: root)
+        let altered = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+            previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+            blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+        let graph = try XCTUnwrap(altered.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+        let plot = try XCTUnwrap(MarginalPlot(importedGraph: graph))
+        XCTAssertEqual(plot.x.references, [7, 17])
+        XCTAssertEqual(plot.y.references, [11.5])
+        XCTAssertEqual(graph.xy?.xReferenceColors, ["999999ff", "999999ff"])
+        XCTAssertEqual(graph.xy?.yReferenceColors, ["999999ff"])
+        XCTAssertEqual(plot.points.count, 24)
+        var customProject = project
+        customProject.runs[0].minitabGraphCommand = altered
+        customProject.runs[0].minitabGraphs = [graph]
+        let saved = try SigmaProject.decode(customProject.encode())
+        let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try MinitabProjectWriting.encode(saved).write(to: output, options: .withoutOverwriting)
+        let reopened = try WorkbookReading.openProject(output)
+        for candidate in [saved, reopened] {
+            let restoredGraph = try XCTUnwrap(candidate.runs.first?.minitabGraphs?.first)
+            let restored = try XCTUnwrap(MarginalPlot(importedGraph: restoredGraph))
+            XCTAssertEqual(restored.x.references, [7, 17])
+            XCTAssertEqual(restored.y.references, [11.5])
+            XCTAssertEqual(restoredGraph.xy?.xReferenceColors, ["999999ff", "999999ff"])
+        }
+        let outputArchive = try Archive(data: Data(contentsOf: output), accessMode: .read)
+        var restoredBytes = Data()
+        _ = try outputArchive.extract(XCTUnwrap(outputArchive["/" + key])) { restoredBytes.append($0) }
+        XCTAssertEqual(restoredBytes, members[key])
+        var legacy = customProject
+        legacy.runs[0].minitabGraphCommand?.previewVersion = 36
+        legacy.runs[0].minitabGraphs?[0].xy?.xReferenceValues = nil
+        legacy.runs[0].minitabGraphs?[0].xy?.yReferenceValues = nil
+        legacy.runs[0].minitabGraphs?[0].xy?.xReferenceColors = nil
+        legacy.runs[0].minitabGraphs?[0].xy?.yReferenceColors = nil
+        let upgraded = try SigmaProject.decode(legacy.encode())
+        XCTAssertEqual(upgraded.runs.first?.minitabGraphs?.first?.xy?.xReferenceValues, [7, 17])
+        var historical = customProject
+        let sourceIndex = try XCTUnwrap(historical.workbook.sheets.firstIndex { $0.id == source.id })
+        try historical.workbook.sheets[sourceIndex].editCell(row: 0, columnID: "C1", text: "99")
+        historical.runs[0].minitabGraphCommand?.previewVersion = 36
+        let history = try SigmaProject.decode(historical.encode())
+        let historicalRun = try XCTUnwrap(history.runs.first)
+        XCTAssertTrue(history.isOutdated(historicalRun))
+        XCTAssertEqual(historicalRun.minitabGraphs?.first?.xy?.xReferenceValues, [7, 17])
+        XCTAssertEqual(historicalRun.minitabGraphs?.first?.xy?.xReferenceColors, ["999999ff", "999999ff"])
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(history))
+        for variant in 0..<5 {
+            let badLine = try line(axis: 1, value: 7)
+            let badState = try XCTUnwrap(badLine["ReferenceState"] as? NSMutableDictionary)
+            switch variant {
+            case 0: try XCTUnwrap(badState["ReferencePos"] as? NSMutableDictionary)["Numeric"] = false
+            case 1: badState["RGBA"] = "ff000080"
+            case 2: try XCTUnwrap(badState["Type"] as? NSMutableDictionary)["Value"] = 1
+            case 3: try XCTUnwrap(badState["Size"] as? NSMutableDictionary)["Value"] = 2
+            default: badState["RGBA"] = "invalid"
+            }
+            frame["XReference"] = [badLine]
+            members[key] = try JSONSerialization.data(withJSONObject: root)
+            let invalid = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+                previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+                blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+            let invalidGraph = try XCTUnwrap(invalid.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+            XCTAssertEqual(invalidGraph.xy?.marginalReferencesIncomplete, true, "variant \(variant)")
+            XCTAssertNil(MarginalPlot(importedGraph: invalidGraph))
+            var invalidRun = try XCTUnwrap(project.runs.first)
+            invalidRun.minitabGraphs = [invalidGraph]
+            XCTAssertThrowsError(try ResultOutputExport.prepare(invalidRun, source: .current))
+            if variant == 0 {
+                invalidRun.minitabGraphCommand = invalid
+                var preserved = project
+                preserved.runs[0] = invalidRun
+                let data = try MinitabProjectWriting.encode(preserved)
+                let zip = try Archive(data: data, accessMode: .read)
+                var originalBytes = Data()
+                _ = try zip.extract(XCTUnwrap(zip["/" + key])) { originalBytes.append($0) }
+                XCTAssertEqual(originalBytes, members[key])
+            }
+        }
+        let labelFile = URL(fileURLWithPath: samples).appendingPathComponent("20261206-predictive-optimizer/InjectionProcessMultipleResponses.MPX")
+        let labelArchive = try Archive(data: Data(contentsOf: labelFile), accessMode: .read)
+        var labelData = Data()
+        _ = try labelArchive.extract(XCTUnwrap(labelArchive["/commands/25/graphs/27/graph.json"])) { labelData.append($0) }
+        let labelRoot = try XCTUnwrap(JSONSerialization.jsonObject(with: labelData) as? [String: Any])
+        let labelGraph = try XCTUnwrap(labelRoot["Graph"] as? [String: Any])
+        let labelGroups = try XCTUnwrap(labelGraph["FigureList"] as? [[String: Any]])
+        let labelFigures = try XCTUnwrap(labelGroups.first?["Figures"] as? [[String: Any]])
+        let labelPanels = try XCTUnwrap(labelFigures.first?["Panels"] as? [[String: Any]])
+        let labelFrame = try XCTUnwrap(labelPanels.first?["Frame"] as? [String: Any])
+        let labeledReference = try XCTUnwrap((labelFrame["XReference"] as? [[String: Any]])?.first)
+        let nativeLabel = try XCTUnwrap(labeledReference["BorderLabel"] as? [String: Any])
+        let labeled = try line(axis: 1, value: 7)
+        labeled["BorderLabel"] = nativeLabel
+        frame["XReference"] = [labeled]
+        frame["YReference"] = []
+        func labelGraphForCurrentFrame() throws -> (MinitabProjectGraph, MinitabGraphCommand) {
+            members[key] = try JSONSerialization.data(withJSONObject: root)
+            let command = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+                previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+                blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+            return (try XCTUnwrap(command.rebuildPreview(source: source, treeBudget: .init()).graphs.first), command)
+        }
+        let (withLabel, labelCommand) = try labelGraphForCurrentFrame()
+        XCTAssertNil(withLabel.xy?.marginalReferencesIncomplete)
+        XCTAssertEqual(withLabel.xy?.xReferenceLabels?.first??.text, "Optimal = 89.92")
+        XCTAssertEqual(withLabel.xy?.xReferenceLabels?.first??.color, "515151ff")
+        XCTAssertNotNil(MarginalPlot(importedGraph: withLabel))
+        var labelRun = try XCTUnwrap(project.runs.first)
+        labelRun.minitabGraphs = [withLabel]
+        XCTAssertNoThrow(try ResultOutputExport.prepare(labelRun, source: .current))
+        var oldPreview = project
+        oldPreview.runs[0].minitabGraphCommand = labelCommand
+        oldPreview.runs[0].minitabGraphCommand?.previewVersion = 40
+        oldPreview.runs[0].minitabGraphs = [graph]
+        let sourceFreeGraphs = labelCommand.rebuildPreview(source: nil, treeBudget: .init()).graphs
+        XCTAssertEqual(sourceFreeGraphs.count, 1)
+        XCTAssertEqual(sourceFreeGraphs.first?.histograms?.map(\.xAxis), graph.histograms?.map(\.xAxis))
+        let migrated = try SigmaProject.decode(oldPreview.encode())
+        XCTAssertEqual(migrated.runs.first?.minitabGraphs?.first?.xy?.xReferenceLabels?.first??.text, "Optimal = 89.92")
+        var oldHistorical = oldPreview
+        let historicalSource = try XCTUnwrap(oldHistorical.workbook.sheets.firstIndex { $0.id == source.id })
+        try oldHistorical.workbook.sheets[historicalSource].editCell(row: 0, columnID: "C1", text: "99")
+        let migratedHistorical = try SigmaProject.decode(oldHistorical.encode())
+        let historicalGraph = try XCTUnwrap(migratedHistorical.runs.first?.minitabGraphs?.first)
+        XCTAssertEqual(historicalGraph.xy?.xReferenceLabels?.first??.text, "Optimal = 89.92")
+        XCTAssertEqual(historicalGraph.xy?.series, graph.xy?.series)
+        XCTAssertEqual(historicalGraph.histograms, graph.histograms)
+        let historicalReopened = try SigmaProject.decode(migratedHistorical.encode())
+        XCTAssertEqual(historicalReopened.runs.first?.minitabGraphs?.first?.xy?.xReferenceLabels?.first??.text, "Optimal = 89.92")
+        var missingSource = oldPreview
+        missingSource.workbook.sheets = [Worksheet(id: 999, name: "Other", rowCount: 0, columns: [])]
+        let missingReopened = try SigmaProject.decode(missingSource.encode())
+        XCTAssertEqual(missingReopened.runs.first?.minitabGraphs?.first?.xy?.xReferenceLabels?.first??.text, "Optimal = 89.92")
+        XCTAssertEqual(missingReopened.runs.first?.minitabGraphs?.first?.xy?.series, graph.xy?.series)
+        let graphKey = try XCTUnwrap(labelCommand.members.keys.first { $0.hasSuffix("/graphs/6/graph.json") })
+        var ambiguousMembers = labelCommand.members
+        ambiguousMembers[labelCommand.prefix + "/graphs/999/graph.json"] = labelCommand.members[graphKey]
+        var ambiguous = oldHistorical
+        ambiguous.runs[0].minitabGraphCommand = MinitabGraphCommand(prefix: labelCommand.prefix, metadata: labelCommand.metadata,
+            members: ambiguousMembers, previewVersion: 40, tableGroupPath: labelCommand.tableGroupPath,
+            blobs: labelCommand.blobs, packedTreeBytes: labelCommand.packedTreeBytes)
+        let uncertain = try SigmaProject.decode(ambiguous.encode())
+        XCTAssertEqual(uncertain.runs.first?.minitabGraphs?.first?.xy?.marginalReferencesIncomplete, true)
+        XCTAssertEqual(uncertain.runs.first?.minitabGraphs?.first?.xy?.series, graph.xy?.series)
+        let savedNative = try SigmaProject.decode(migrated.encode())
+        XCTAssertEqual(savedNative.runs.first?.minitabGraphs?.first?.xy?.xReferenceLabels?.first??.text, "Optimal = 89.92")
+        let savedWithLabel = try MinitabProjectWriting.encode(migrated)
+        let preservedArchive = try Archive(data: savedWithLabel, accessMode: .read)
+        var preservedBytes = Data()
+        _ = try preservedArchive.extract(XCTUnwrap(preservedArchive["/" + key])) { preservedBytes.append($0) }
+        XCTAssertEqual(preservedBytes, members[key])
+        let reopenedURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: reopenedURL) }
+        try savedWithLabel.write(to: reopenedURL, options: .withoutOverwriting)
+        let reopenedLabel = try WorkbookReading.openProject(reopenedURL)
+        XCTAssertEqual(reopenedLabel.runs.first?.minitabGraphs?.first?.xy?.xReferenceLabels?.first??.text, "Optimal = 89.92")
+        let movedLabel = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: nativeLabel), options: .mutableContainers) as? NSMutableDictionary)
+        movedLabel["MovedByUser"] = true
+        labeled["BorderLabel"] = movedLabel
+        XCTAssertEqual(try labelGraphForCurrentFrame().0.xy?.marginalReferencesIncomplete, true)
+        let (_, movedCommand) = try labelGraphForCurrentFrame()
+        var movedHistorical = oldHistorical
+        movedHistorical.runs[0].minitabGraphCommand = movedCommand
+        movedHistorical.runs[0].minitabGraphCommand?.previewVersion = 40
+        let migratedMoved = try SigmaProject.decode(movedHistorical.encode())
+        XCTAssertEqual(migratedMoved.runs.first?.minitabGraphs?.first?.xy?.marginalReferencesIncomplete, true)
+        XCTAssertEqual(migratedMoved.runs.first?.minitabGraphs?.first?.xy?.series, graph.xy?.series)
+        movedLabel["MovedByUser"] = false
+        let movedState = try XCTUnwrap(movedLabel["BorderLabelState"] as? NSMutableDictionary)
+        let movedText = try XCTUnwrap(movedState["LabelText"] as? NSMutableDictionary)
+        movedText["Graphsheet"] = ["unexpected": true]
+        XCTAssertEqual(try labelGraphForCurrentFrame().0.xy?.marginalReferencesIncomplete, true)
+        labeled["BorderLabel"] = nativeLabel
+        labeled["LineVisible"] = false
+        XCTAssertEqual(try labelGraphForCurrentFrame().0.xy?.marginalReferencesIncomplete, true)
+        labeled["Show"] = false
+        XCTAssertNil(try labelGraphForCurrentFrame().0.xy?.marginalReferencesIncomplete)
+        labeled["Show"] = true
+        let inactiveLabel = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: nativeLabel), options: .mutableContainers) as? NSMutableDictionary)
+        inactiveLabel["Show"] = false
+        labeled["BorderLabel"] = inactiveLabel
+        labeled["LineVisible"] = true
+        let withoutLabel = try labelGraphForCurrentFrame().0
+        XCTAssertNil(withoutLabel.xy?.marginalReferencesIncomplete)
+        XCTAssertEqual(MarginalPlot(importedGraph: withoutLabel)?.x.references, [7])
+
+        let yFile = URL(fileURLWithPath: samples).appendingPathComponent("20261125-analysis-components/green-belt-normality/Portion_M-Residuals-Graphs.mpx")
+        let yArchive = try Archive(data: Data(contentsOf: yFile), accessMode: .read)
+        var yData = Data()
+        _ = try yArchive.extract(XCTUnwrap(yArchive["/commands/3/graphs/5/graph.json"])) { yData.append($0) }
+        let yRoot = try XCTUnwrap(JSONSerialization.jsonObject(with: yData) as? [String: Any])
+        let yRootGraph = try XCTUnwrap(yRoot["Graph"] as? [String: Any])
+        let yGroups = try XCTUnwrap(yRootGraph["FigureList"] as? [[String: Any]])
+        let yFigures = try XCTUnwrap(yGroups.first?["Figures"] as? [[String: Any]])
+        let yPanels = try XCTUnwrap(yFigures.first?["Panels"] as? [[String: Any]])
+        let yFrame = try XCTUnwrap(yPanels.first?["Frame"] as? [String: Any])
+        let yReference = try XCTUnwrap((yFrame["YReference"] as? [[String: Any]])?.first)
+        let yLabel = try XCTUnwrap(yReference["BorderLabel"] as? [String: Any])
+        let labeledY = try line(axis: 2, value: 11.5)
+        labeledY["BorderLabel"] = yLabel
+        frame["XReference"] = []
+        frame["YReference"] = [labeledY]
+        let yGraph = try labelGraphForCurrentFrame().0
+        XCTAssertNil(yGraph.xy?.marginalReferencesIncomplete)
+        XCTAssertEqual(yGraph.xy?.yReferenceLabels?.first??.text, "2.228")
+        XCTAssertEqual(yGraph.xy?.yReferenceLabels?.first??.color, "931313ff")
+        labeled["BorderLabel"] = nativeLabel
+        frame["XReference"] = [labeled] + Array(repeating: try line(axis: 1, value: 7), count: 2048)
+        frame["YReference"] = []
+        let tooMany = try labelGraphForCurrentFrame().0
+        XCTAssertEqual(tooMany.xy?.marginalReferencesIncomplete, true)
+        XCTAssertNil(tooMany.xy?.xReferenceValues)
+        XCTAssertNil(tooMany.xy?.xReferenceLabels)
+    }
+
+    func testImportedMarginalMarkerRejectsAmbiguousColorWithoutLosingPoints() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        let key = "commands/1/figures/4/figure.json"
+        let text = try XCTUnwrap(String(data: XCTUnwrap(command.members[key]), encoding: .utf8))
+        let attribute = "\"MarkerRGBA_VarEnteredType\":0,\"MarkerRGBA\":[\"0054a6ff\"]"
+        let variable = "\"MarkerColor\":{\"ClassId\":133,\"ObjectType\":3,\"VarEntered\":0"
+        XCTAssertTrue(text.contains(attribute))
+        XCTAssertTrue(text.contains(variable))
+        let samples = [
+            text.replacingOccurrences(of: attribute, with: "\"MarkerRGBA_VarEnteredType\":1,\"MarkerRGBA\":[\"0054a6ff\"]"),
+            text.replacingOccurrences(of: attribute, with: "\"MarkerRGBA_VarEnteredType\":0,\"MarkerRGBA\":[\"0054a680\"]"),
+            text.replacingOccurrences(of: attribute, with: "\"MarkerRGBA_VarEnteredType\":0,\"MarkerRGBA\":[\"invalid!\"]"),
+            text.replacingOccurrences(of: attribute, with: "\"MarkerRGBA_VarEnteredType\":0,\"MarkerRGBA\":[\"0054a6ff\",\"ff0000ff\"]"),
+            text.replacingOccurrences(of: variable, with: "\"MarkerColor\":{\"ClassId\":133,\"ObjectType\":3,\"VarEntered\":1")
+        ]
+        for sample in samples {
+            XCTAssertNotEqual(sample, text)
+            var members = command.members
+            members[key] = Data(sample.utf8)
+            let altered = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+                previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+                blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+            let graph = try XCTUnwrap(altered.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+            XCTAssertNil(graph.xy?.markerRGBA)
+            XCTAssertEqual(graph.xy?.series.first?.points.count, 24)
+        }
+    }
+
+    func testImportedMarginalSymbolConstantsRejectAmbiguousData() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        let key = "commands/1/figures/4/figure.json"
+        func graph(_ edit: (NSMutableDictionary) throws -> Void) throws -> MinitabProjectGraph {
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(command.members[key]), options: .mutableContainers) as? NSMutableDictionary)
+            let figure = try XCTUnwrap(root["Figure"] as? NSMutableDictionary)
+            let layers = try XCTUnwrap(figure["DataRepList"] as? NSMutableArray)
+            let layer = try XCTUnwrap(layers[0] as? NSMutableDictionary)
+            let reps = try XCTUnwrap(layer["DataReps"] as? NSMutableArray)
+            let rep = try XCTUnwrap(reps[0] as? NSMutableDictionary)
+            let value = try XCTUnwrap(rep["Value"] as? NSMutableDictionary)
+            let state = try XCTUnwrap(value["DataRepState"] as? NSMutableDictionary)
+            let style = try XCTUnwrap(state["SymbolAttrib"] as? NSMutableDictionary)
+            try edit(style)
+            var members = command.members
+            members[key] = try JSONSerialization.data(withJSONObject: root)
+            let altered = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+                previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+                blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+            return try XCTUnwrap(altered.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+        }
+        func numbers(_ style: NSMutableDictionary, key: String) throws -> NSMutableDictionary {
+            let constant = try XCTUnwrap(style[key] as? NSMutableDictionary)
+            let variable = try XCTUnwrap(constant["WorksheetVar"] as? NSMutableDictionary)
+            let body = try XCTUnwrap(variable["WorksheetVarBody"] as? NSMutableDictionary)
+            let data = try XCTUnwrap(body["VarData"] as? NSMutableDictionary)
+            return try XCTUnwrap(data["VarDataBody"] as? NSMutableDictionary)
+        }
+        let custom = try graph { style in
+            try numbers(style, key: "Marker")["NumericData"] = [12.0]
+            try numbers(style, key: "MarkerSize")["NumericData"] = [2.0]
+        }
+        XCTAssertEqual(custom.xy?.markerType, 12)
+        XCTAssertEqual(custom.xy?.markerSize, 2)
+        XCTAssertEqual(MarginalPlot(importedGraph: custom)?.symbolStyle?.type, 12)
+        XCTAssertEqual(MarginalPlot(importedGraph: custom)?.symbolStyle?.size, 2)
+        XCTAssertEqual(custom.xy?.markerRGBA, "0054a6ff")
+        for kind in 0..<4 {
+            let invalid = try graph { style in
+                switch kind {
+                case 0: try numbers(style, key: "Marker")["NumericData"] = [6.0, 12.0]
+                case 1: try numbers(style, key: "Marker")["NumericData"] = [31.0]
+                case 2:
+                    let marker = try XCTUnwrap(style["Marker"] as? NSMutableDictionary)
+                    marker["VarEntered"] = 1
+                default:
+                    let marker = try XCTUnwrap(style["Marker"] as? NSMutableDictionary)
+                    let variable = try XCTUnwrap(marker["WorksheetVar"] as? NSMutableDictionary)
+                    let identity = try XCTUnwrap(variable["VarId"] as? NSMutableDictionary)
+                    identity["Attached"] = true
+                }
+                try numbers(style, key: "MarkerSize")["NumericData"] = [0.0]
+            }
+            XCTAssertNil(invalid.xy?.markerType)
+            XCTAssertNil(invalid.xy?.markerSize)
+            XCTAssertEqual(invalid.xy?.markerRGBA, "0054a6ff")
+            XCTAssertEqual(invalid.xy?.series.first?.points.count, 24)
+        }
+    }
+
+    func testImportedMarginalTicksFollowOnlyValidatedFigureLinks() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let command = try XCTUnwrap(project.runs.first?.minitabGraphCommand)
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        func graph(_ values: [Double], axis: Int = 0, wrongLink: Bool = false, missingLink: Bool = false) throws -> MinitabProjectGraph {
+            let key = "commands/1/figures/\(axis + 2)/figure.json"
+            let data = try XCTUnwrap(command.members[key])
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data, options: .mutableContainers) as? NSMutableDictionary)
+            let figure = try XCTUnwrap(root["Figure"] as? NSMutableDictionary)
+            let scales = try XCTUnwrap(figure["ScaleStates"] as? NSMutableArray)
+            let scale = try XCTUnwrap(scales[0] as? NSMutableDictionary)
+            let attributes = try XCTUnwrap(scale["AttrByModel"] as? NSMutableArray)
+            let attribute = try XCTUnwrap(attributes[0] as? NSMutableDictionary)
+            let value = try XCTUnwrap(attribute["Value"] as? NSMutableDictionary)
+            let tick = try XCTUnwrap(value["TickPos"] as? NSMutableDictionary)
+            let variable = try XCTUnwrap(tick["WorksheetVar"] as? NSMutableDictionary)
+            let body = try XCTUnwrap(variable["WorksheetVarBody"] as? NSMutableDictionary)
+            let storage = try XCTUnwrap(body["VarData"] as? NSMutableDictionary)
+            let numbers = try XCTUnwrap(storage["VarDataBody"] as? NSMutableDictionary)
+            numbers["NumericData"] = values
+            numbers["CellCt"] = values.count
+            var members = command.members
+            members[key] = try JSONSerialization.data(withJSONObject: root)
+            if wrongLink || missingLink {
+                let scatterKey = "commands/1/figures/4/figure.json"
+                let scatter = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(members[scatterKey]), options: .mutableContainers) as? NSMutableDictionary)
+                let figure = try XCTUnwrap(scatter["Figure"] as? NSMutableDictionary)
+                let scales = try XCTUnwrap(figure["ScaleStates"] as? NSMutableArray)
+                let scale = try XCTUnwrap(scales[axis] as? NSMutableDictionary)
+                let attributes = try XCTUnwrap(scale["AttrByModel"] as? NSMutableArray)
+                let attribute = try XCTUnwrap(attributes[0] as? NSMutableDictionary)
+                let value = try XCTUnwrap(attribute["Value"] as? NSMutableDictionary)
+                let tick = try XCTUnwrap(value["TickPos"] as? NSMutableDictionary)
+                let variable = try XCTUnwrap(tick["WorksheetVar"] as? NSMutableDictionary)
+                variable["WorksheetVarBody"] = missingLink ? NSNull() : "/commands/1/figures/\(3 - axis)/figure/Figure/ScaleStates/0/AttrByModel/0/Value/TickPos/WorksheetVar/WorksheetVarBody" as Any
+                members[scatterKey] = try JSONSerialization.data(withJSONObject: scatter)
+            }
+            let altered = MinitabGraphCommand(prefix: command.prefix, metadata: command.metadata, members: members,
+                previewVersion: command.previewVersion, tableGroupPath: command.tableGroupPath,
+                blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+            let rebuilt = try XCTUnwrap(altered.rebuildPreview(source: source, treeBudget: .init()).graphs.first)
+            var cached = project
+            cached.runs[0].minitabGraphCommand = altered
+            cached.runs[0].minitabGraphCommand?.previewVersion = 37
+            cached.runs[0].minitabGraphs?[0].xy?.xTicks = nil
+            cached.runs[0].minitabGraphs?[0].xy?.yTicks = nil
+            let migrated = try SigmaProject.decode(cached.encode())
+            XCTAssertEqual(migrated.runs.first?.minitabGraphs?.first?.xy?.xTicks, rebuilt.xy?.xTicks)
+            XCTAssertEqual(migrated.runs.first?.minitabGraphs?.first?.xy?.yTicks, rebuilt.xy?.yTicks)
+            return rebuilt
+        }
+        let ticks = [1.0, 4, 9, 15, 22, 25]
+        let custom = try graph(ticks)
+        XCTAssertEqual(custom.xy?.xTicks, ticks)
+        XCTAssertEqual(MarginalPlot(importedGraph: custom)?.x.ticks, ticks)
+        let invalid = try graph([1, 4, 4, 15, 22, 25])
+        XCTAssertNil(invalid.xy?.xTicks)
+        XCTAssertEqual(invalid.xy?.yTicks, [11, 11.5, 12, 12.5])
+        XCTAssertEqual(MarginalPlot(importedGraph: invalid)?.y.ticks, [11, 11.5, 12, 12.5])
+        let wrongLink = try graph(ticks, wrongLink: true)
+        XCTAssertNil(wrongLink.xy?.xTicks)
+        XCTAssertEqual(wrongLink.xy?.yTicks, [11, 11.5, 12, 12.5])
+        XCTAssertNotNil(MarginalPlot(importedGraph: wrongLink))
+        let invalidY = try graph([11, 11, 12], axis: 1)
+        XCTAssertEqual(invalidY.xy?.xTicks, [0, 5, 10, 15, 20, 25])
+        XCTAssertEqual(MarginalPlot(importedGraph: invalidY)?.x.ticks, [0, 5, 10, 15, 20, 25])
+        XCTAssertNil(invalidY.xy?.yTicks)
+        let wrongY = try graph([11, 11.5, 12, 12.5], axis: 1, wrongLink: true)
+        XCTAssertEqual(wrongY.xy?.xTicks, [0, 5, 10, 15, 20, 25])
+        XCTAssertNil(wrongY.xy?.yTicks)
+        let missingX = try graph(ticks, missingLink: true)
+        XCTAssertNil(missingX.xy?.xTicks)
+        XCTAssertEqual(missingX.xy?.yTicks, [11, 11.5, 12, 12.5])
+        let missingY = try graph([11, 11.5, 12, 12.5], axis: 1, missingLink: true)
+        XCTAssertEqual(missingY.xy?.xTicks, [0, 5, 10, 15, 20, 25])
+        XCTAssertNil(missingY.xy?.yTicks)
+    }
+
+    func testImportedMarginalPlotAfterSourceEditPreservesHistoricalResult() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let original = try XCTUnwrap(project.runs.first)
+        let graph = try XCTUnwrap(original.minitabGraphs?.first)
+        let sheetID = try XCTUnwrap(original.worksheetID)
+        let sheetIndex = try XCTUnwrap(project.workbook.sheets.firstIndex { $0.id == sheetID })
+        try project.workbook.sheets[sheetIndex].editCell(row: 0, columnID: "C1", text: "99")
+        XCTAssertTrue(project.isOutdated(original))
+        project.runs[0].minitabGraphCommand?.previewVersion = 27
+        let decoded = try SigmaProject.decode(project.encode())
+        let decodedRun = try XCTUnwrap(decoded.runs.first)
+        XCTAssertTrue(decoded.isOutdated(decodedRun))
+        XCTAssertEqual(decodedRun.minitabGraphs?.first, graph)
+        XCTAssertTrue(try ResultOutputExport.prepare(decodedRun, source: .changed)
+            .contains(.text("Данные изменились после этого расчёта")))
+        for export in [{ try MinitabProjectWriting.validateExport(decoded) },
+                       { _ = try MinitabProjectWriting.encode(decoded) }] {
+            XCTAssertThrowsError(try export()) { error in
+                XCTAssertTrue(error.localizedDescription.contains("формате Craft SigmaTab"))
+            }
+        }
+        XCTAssertEqual(decoded.workbook.sheets[sheetIndex].columns.first?.values.first?.number, 99)
+        XCTAssertEqual(decodedRun.minitabGraphs?.first, graph)
     }
 
     func testA5ThroughA10PreserveRecognizedContentOnMPXExport() throws {
@@ -110,6 +1169,52 @@ final class NativeWorkflowTests: XCTestCase {
                 XCTAssertEqual(after.minitabGraphs, before.minitabGraphs, name)
                 print("A\(index + 5) recognized tables=\(before.minitabTables?.count ?? 0), graphs=\(before.minitabGraphs?.count ?? 0)")
             }
+        }
+    }
+
+    func testHistoricalMarkerDecodingToleratesUnrelatedMetadata() throws {
+        let bytes = Data(#"{"ExtraInformation":{"CraftSigmaTab.Historical.v1":"true","unrelated":{"nested":1}}}"#.utf8)
+        let command = try JSONDecoder().decode(MinitabProjectOutput.Command.self, from: bytes)
+        XCTAssertEqual(command.ExtraInformation?.historical, "true")
+        let unrelated = Data(#"{"ExtraInformation":{"unrelated":[1,2]}}"#.utf8)
+        let plain = try JSONDecoder().decode(MinitabProjectOutput.Command.self, from: unrelated)
+        XCTAssertNil(plain.ExtraInformation?.historical)
+    }
+
+    func testA5ThroughA10KeepHistoricalResultsAfterSourceEdit() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let directory = URL(fileURLWithPath: root).appendingPathComponent("20261207-taguchi-windows-beta/Windows/02-Projects")
+        let names = ["GolfBall-storage.MPX", "BasilGrowth-storage.MPX", "Taguchi-Static.MPX",
+                     "Taguchi-Dynamic.MPX", "Export-Combined-installed.mpx", "Export-Individual-installed.mpx"]
+        for name in names {
+            var project = try WorkbookReading.openProject(directory.appendingPathComponent(name))
+            let run = try XCTUnwrap(project.runs.first, name)
+            let sheetID = try XCTUnwrap(run.worksheetID, name)
+            let sheetIndex = try XCTUnwrap(project.workbook.sheets.firstIndex { $0.id == sheetID }, name)
+            let column = try XCTUnwrap(project.workbook.sheets[sheetIndex].columns.first(where: { $0.values.first?.number != nil }), name)
+            try project.workbook.sheets[sheetIndex].editCell(row: 0, columnID: column.id, text: "999999")
+            XCTAssertTrue(project.isOutdated(run), name)
+            let native = try SigmaProject.decode(project.encode())
+            XCTAssertTrue(native.isOutdated(try XCTUnwrap(native.runs.first)), name)
+            XCTAssertEqual(native.runs.first?.minitabTables, run.minitabTables, name)
+            let data = try MinitabProjectWriting.encode(native)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try data.write(to: url, options: .withoutOverwriting)
+            let reopened = try WorkbookReading.openProject(url)
+            XCTAssertEqual(reopened.runs.first?.minitabTables, run.minitabTables, name)
+            let restored = try XCTUnwrap(reopened.runs.first)
+            XCTAssertTrue(reopened.isOutdated(restored), name)
+            XCTAssertEqual(restored.title, run.title, name)
+            let secondURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: secondURL) }
+            try MinitabProjectWriting.encode(reopened).write(to: secondURL, options: .withoutOverwriting)
+            let twice = try WorkbookReading.openProject(secondURL)
+            XCTAssertTrue(twice.isOutdated(try XCTUnwrap(twice.runs.first)), name)
+            XCTAssertEqual(twice.runs.first?.title, run.title, name)
+            XCTAssertEqual(twice.runs.first?.minitabTables, run.minitabTables, name)
         }
     }
 
@@ -1068,6 +2173,29 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet))
     }
 
+    func testNativeExerciseCorpusMatchesSavedManifest() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
+            throw XCTSkip("MINITAB_EXERCISES is not set")
+        }
+        let directory = URL(fileURLWithPath: folder, isDirectory: true)
+        let manifestURL = directory.deletingLastPathComponent().appendingPathComponent("Упражнения_GB_SHA256.json")
+        let manifestData = try Data(contentsOf: manifestURL)
+        func digest(_ data: Data) -> String {
+            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        XCTAssertEqual(digest(manifestData), "3c5adfa714056283dcc2e7354b0384ac0f0effcfb1ab2f50a7c334971ab159f1")
+        let manifest = try JSONDecoder().decode([String: String].self, from: manifestData)
+            .filter { URL(fileURLWithPath: $0.key).pathExtension.lowercased() == "mwx" }
+        XCTAssertEqual(manifest.count, 37)
+        let actual = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension.lowercased() == "mwx" }
+        XCTAssertEqual(Set(actual.map(\.lastPathComponent)), Set(manifest.keys))
+        for file in actual {
+            guard let expected = manifest[file.lastPathComponent] else { continue }
+            XCTAssertEqual(digest(try Data(contentsOf: file)), expected, file.lastPathComponent)
+        }
+    }
+
     func testNativeImporterReadsLocalExerciseCorpus() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
             throw XCTSkip("MINITAB_EXERCISES is not set")
@@ -1163,6 +2291,62 @@ final class NativeWorkflowTests: XCTestCase {
             }
             XCTAssertEqual(try Data(contentsOf: file), original)
         }
+    }
+
+    func testNativeTaguchiResidualGraphsRestoreSavedCoordinates() throws {
+        let directory = "releases/20261218_TAGUCHI_ACCEPTANCE/"
+        let orderSource = try fixture(directory + "A10-Order-native.MPX")
+        let tiesSource = try fixture(directory + "A9-A10-Ties-native.MPX")
+        guard FileManager.default.fileExists(atPath: orderSource.path), FileManager.default.fileExists(atPath: tiesSource.path)
+        else { throw XCTSkip("Provide the A9 and A10 recordings from Minitab.") }
+        let orderProject = try WorkbookReading.openProject(orderSource)
+        let tiesProject = try WorkbookReading.openProject(tiesSource)
+        let residuals = [2.0429662014124395, 1.2360931886240816, -3.037211717275447, -0.24184767276108943,
+                         4.906494789362689, -8.18555417939923, 8.015293452547187, -4.736234062510658]
+        let individual = orderProject.runs.flatMap { $0.minitabGraphs ?? [] }
+        XCTAssertEqual(individual.count, 2)
+        let sorted = try XCTUnwrap(individual.first?.residualScatters?.first)
+        XCTAssertEqual(sorted.xAxis, "Observation Order")
+        XCTAssertEqual(sorted.yAxis, "Residual")
+        XCTAssertTrue(sorted.connected)
+        XCTAssertEqual(sorted.points.map(\.x), (1...8).map(Double.init))
+        XCTAssertEqual(sorted.points.map(\.y), [1, 3, 0, 7, 6, 4, 5, 2].map { residuals[$0] })
+        let variable = try XCTUnwrap(individual.last?.residualScatters?.first)
+        XCTAssertEqual(variable.xAxis, "Sequence")
+        XCTAssertFalse(variable.connected)
+        XCTAssertEqual(variable.points.map(\.x), [30, 10, 80, 20, 60, 70, 50, 40])
+        XCTAssertEqual(variable.points.map(\.y), residuals)
+
+        let ties = tiesProject.runs.flatMap { $0.minitabGraphs ?? [] }
+        XCTAssertEqual(ties.count, 3)
+        let grid = try XCTUnwrap(ties.first)
+        XCTAssertEqual(grid.probabilityPlots?.first?.points.count, 8)
+        XCTAssertEqual(grid.histograms?.first?.panels.first?.bins.map(\.count), [1, 1, 1, 2, 1, 1, 1])
+        let panels = try XCTUnwrap(grid.residualScatters)
+        XCTAssertEqual(panels.map(\.xAxis), ["Fitted Value", "Observation Order"])
+        XCTAssertEqual(panels.map(\.connected), [false, true])
+        XCTAssertEqual(panels.first?.points.map(\.y), residuals)
+        XCTAssertEqual(panels.last?.points.map(\.x), (1...8).map(Double.init))
+        XCTAssertEqual(panels.last?.points.map(\.y), [0, 2, 5, 7, 1, 3, 4, 6].map { residuals[$0] })
+        XCTAssertEqual(ties.dropFirst().first?.residualScatters?.first, panels.last)
+        XCTAssertEqual(ties.last?.residualScatters?.first?.points.map(\.y), [1, 3, 0, 7, 6, 5, 2, 4].map { residuals[$0] })
+
+        for project in [orderProject, tiesProject] {
+            let restored = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(restored.runs.map(\.minitabGraphs), project.runs.map(\.minitabGraphs))
+        }
+
+        let graphURI = "/commands/4/graphs/6/graph"
+        let archive = try Archive(url: orderSource, accessMode: .read)
+        var bytes = Data()
+        _ = try archive.extract(XCTUnwrap(archive[graphURI + ".json"])) { bytes.append($0) }
+        let json = try XCTUnwrap(String(data: bytes, encoding: .utf8))
+        let reference = graphURI + "/Graph/Graphsheets/0/Columns/0/WorksheetVarBody"
+        XCTAssertTrue(json.contains(reference))
+        let crossGraph = json.replacingOccurrences(of: reference, with: reference.replacingOccurrences(of: "/graphs/6/", with: "/graphs/5/"))
+        let unsupported = MinitabProjectOutput.linkedGraph(graphURI, in: "commands/4") { _ in Data(crossGraph.utf8) }
+        XCTAssertEqual(unsupported?.title, individual.last?.title)
+        XCTAssertNil(unsupported?.residualScatters)
     }
 
     func testNativeDOEGraphsKeepSavedCoordinatesAndEditableMembers() throws {
@@ -2004,6 +3188,35 @@ final class NativeWorkflowTests: XCTestCase {
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: blocked.path))
         XCTAssertEqual(try Data(contentsOf: source), bytes)
+    }
+
+    func testImportedTimeSeriesAfterSourceEditPreservesHistoricalResult() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_MPX_GRAPH_SAMPLES"] else {
+            throw XCTSkip("MINITAB_MPX_GRAPH_SAMPLES is not set")
+        }
+        let source = URL(fileURLWithPath: folder).appendingPathComponent("Sales_CatchUp.MPX")
+        var project = try WorkbookReading.openProject(source)
+        let runIndex = try XCTUnwrap(project.runs.firstIndex { $0.minitabGraphCommand?.prefix == "commands/16" })
+        let run = project.runs[runIndex]
+        let graphs = try XCTUnwrap(run.minitabGraphs)
+        let series = graphs.compactMap(\.timeSeries)
+        XCTAssertEqual(series.count, 4)
+        let sheetID = try XCTUnwrap(run.worksheetID)
+        let sheetIndex = try XCTUnwrap(project.workbook.sheets.firstIndex { $0.id == sheetID })
+        let sales = try XCTUnwrap(project.workbook.sheets[sheetIndex].columns.first { $0.name == "Sales" })
+        try project.workbook.sheets[sheetIndex].editCell(row: 0, columnID: sales.id, text: "1")
+        XCTAssertTrue(project.isOutdated(run))
+        let saved = try SigmaProject.decode(project.encode())
+        XCTAssertTrue(saved.isOutdated(saved.runs[runIndex]))
+        XCTAssertEqual(saved.runs[runIndex].minitabGraphs, graphs)
+        for export in [{ try MinitabProjectWriting.validateExport(saved) },
+                       { _ = try MinitabProjectWriting.encode(saved) }] {
+            XCTAssertThrowsError(try export()) { error in
+                XCTAssertTrue(error.localizedDescription.contains("формате Craft SigmaTab"))
+            }
+        }
+        XCTAssertEqual(saved.workbook.sheets[sheetIndex].columns.first { $0.id == sales.id }?.values.first?.number, 1)
+        XCTAssertEqual(saved.runs[runIndex].minitabGraphs?.compactMap(\.timeSeries), series)
     }
 
     func testImportedHeatmapAndSplitHistogramsFromMinitab() throws {
@@ -2893,6 +4106,8 @@ final class NativeWorkflowTests: XCTestCase {
             let display = try XCTUnwrap(sheet.columns[index].dateDisplay)
             sheet.columns[index].importedDateFormat = MinitabWorksheetWriting.dateFormat(display)
         }
+        XCTAssertNotNil(reopened.columns[1].importedAutoNumericFormat)
+        reopened.columns[1].importedAutoNumericFormat = nil
         XCTAssertEqual(reopened, sheet)
         sheet.columns[0].values[0] = .text(String(repeating: "A", count: 81))
         XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet))
@@ -3065,7 +4280,16 @@ final class NativeWorkflowTests: XCTestCase {
                 return expected
             }
         }
-        XCTAssertEqual(reopened.workbook.sheets.map(\.columns), expectedColumns)
+        var reopenedColumns = reopened.workbook.sheets.map(\.columns)
+        XCTAssertEqual(reopenedColumns.map(\.count), expectedColumns.map(\.count))
+        if reopenedColumns.map(\.count) == expectedColumns.map(\.count) {
+            for sheet in reopenedColumns.indices {
+                for column in reopenedColumns[sheet].indices where expectedColumns[sheet][column].importedAutoNumericFormat == nil {
+                    reopenedColumns[sheet][column].importedAutoNumericFormat = nil
+                }
+            }
+        }
+        XCTAssertEqual(reopenedColumns, expectedColumns)
         XCTAssertEqual(reopened.workbook.minitabHistory, (project.workbook.minitabHistory ?? []) + ["LET C3 = 12"])
         XCTAssertTrue(reopened.workbook.unhandled.isEmpty)
         XCTAssertEqual(reopened.runs.map(\.id), project.runs.map(\.id))

@@ -2,6 +2,48 @@ import XCTest
 @testable import SigmaCore
 
 final class ModelContourTests: XCTestCase {
+    func testResponseSurfaceModelUsesSameGridInNaturalAndCodedUnits() throws {
+        let source = try project("SealStrength_model.MWX", fixture: "MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES")
+        let sheet = try XCTUnwrap(source.workbook.sheets.first)
+        var model = try XCTUnwrap(source.runs.first { $0.storedResponseSurface?.response == "Strength" })
+        let command = """
+        RMCONTOUR "response_surface_model|1";
+          SINGLE 1 2;
+          HOLD 0 0 125;
+          INUNIT 1.
+        MSURFACE "response_surface_model|1";
+          SINGLE 1 2;
+          HOLD 0 0 125;
+          INUNIT 0.
+        """
+        let output = try SessionCommands.execute(command, workbook: source.workbook, sheetID: sheet.id,
+                                                 availableModels: [model])
+        XCTAssertNil(output.issue, output.issue ?? "")
+        XCTAssertEqual(output.workbook, source.workbook)
+        let reports = output.reports
+        XCTAssertEqual(reports.count, 2)
+        let contour = try XCTUnwrap(ContourPlot.plots(in: reports.first?.minitabTables ?? []).first?.plot)
+        let surface = try XCTUnwrap(ScatterPlot3D.plots(in: reports.last?.minitabTables ?? []).first?.plot.mesh)
+        XCTAssertEqual([contour.xs.first, contour.xs.last, contour.ys.first, contour.ys.last], [150, 200, 0.5, 1])
+        XCTAssertEqual([surface.xs.first, surface.xs.last, surface.ys.first, surface.ys.last], [-1, 1, -1, 1])
+        XCTAssertEqual(try XCTUnwrap(surface.value(x: 0, y: 0)), 26.19116084131, accuracy: 1e-8)
+        XCTAssertEqual(surface.values.count, 41)
+        XCTAssertEqual(contour.mesh.count, 41)
+        for (actual, expected) in zip(surface.values, contour.mesh) {
+            XCTAssertEqual(actual.count, 41)
+            XCTAssertEqual(expected.count, 41)
+            for (z, reference) in zip(actual, expected) {
+                XCTAssertEqual(z, reference, accuracy: 1e-10)
+            }
+        }
+
+        model.worksheetRevision = UUID()
+        let stale = try SessionCommands.execute(command, workbook: source.workbook, sheetID: sheet.id,
+                                                availableModels: [model])
+        XCTAssertTrue(stale.issue?.contains("актуальную модель") == true)
+        XCTAssertTrue(stale.reports.isEmpty)
+    }
+
     func testScreeningContourMatchesBothReferenceGridsAndRestoresPanels() throws {
         let source = try project("ultrasonic_cleaner_model.MWX", fixture: "MINITAB_DSD_SAMPLES")
         let directory = try XCTUnwrap(ProcessInfo.processInfo.environment["MINITAB_DSD_SAMPLES"])

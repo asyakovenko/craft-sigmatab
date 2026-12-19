@@ -103,6 +103,7 @@ public struct ExcelWorkbook: Identifiable, Sendable {
         guard (1...WorkbookReading.maxArchiveEntries).contains(sheetParts.count),
               Set(sheetParts.map { $0.0.lowercased() }).count == sheetParts.count else { throw Self.malformed }
         var loaded: [Source] = [], warnings: [String] = []
+        var worksheetPaths = Set<String>()
         var remaining = WorkbookReading.maxCells
         for (id, part) in sheetParts.enumerated() {
             try Task.checkCancellation()
@@ -112,6 +113,7 @@ public struct ExcelWorkbook: Identifiable, Sendable {
                 continue
             }
             let member = try Self.resolve(link.target, relativeTo: book)
+            guard worksheetPaths.insert(member).inserted else { throw Self.malformed }
             let source = try Self.source(zip.contents(at: member), id: id, name: part.0, strings: table,
                                          formats: formats, date1904: date1904, remaining: &remaining)
             loaded.append(source)
@@ -213,10 +215,12 @@ public struct ExcelWorkbook: Identifiable, Sendable {
         var result: [String: Relationship] = [:]
         try ExcelXML.read(data, root: "Relationships", start: { path, attributes in
             guard path == ["Relationships", "Relationship"] else { return }
-            guard let id = attributes["Id"], !id.isEmpty, result[id] == nil,
+            let mode = attributes["TargetMode"] ?? "Internal"
+            guard mode == "Internal" || mode == "External",
+                  let id = attributes["Id"], !id.isEmpty, result[id] == nil,
                   let type = attributes["Type"]?.split(separator: "/").last,
                   let target = attributes["Target"], !target.isEmpty else { throw malformed }
-            result[id] = .init(role: String(type), target: target, external: attributes["TargetMode"] == "External")
+            result[id] = .init(role: String(type), target: target, external: mode == "External")
         })
         return result
     }

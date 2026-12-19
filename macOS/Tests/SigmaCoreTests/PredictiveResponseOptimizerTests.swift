@@ -49,6 +49,65 @@ final class PredictiveResponseOptimizerTests: XCTestCase {
         XCTAssertNil(PredictiveResponseOptimizer.savedModelReference(for: stored, in: changed))
     }
 
+    func testSavedLinearModelDiagramSurvivesRoundTripAndRejectsStaleState() throws {
+        let rows = (0..<12).map { "\(8 + 3 * $0 + $0 % 3),\($0)" }
+        let book = try DelimitedWorkbook.read(Data((["Y,X"] + rows).joined(separator: "\n").utf8),
+                                              name: "Linear response")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let fit = try LinearRegression.fit(response: sheet.columns[0], predictors: [sheet.columns[1]])
+        let model = AnalysisRun(title: "Регрессия", worksheet: sheet.name, worksheetID: sheet.id,
+                                worksheetRevision: sheet.dataRevision, inputs: ["Y", "X"], metrics: [],
+                                regression: fit)
+
+        let diagramResult = try SessionCommands.execute(#"MDIAGRAM "multiple_regression|1"."#,
+                                                        workbook: book, sheetID: sheet.id, availableModels: [model])
+        XCTAssertNil(diagramResult.issue)
+        XCTAssertEqual(diagramResult.reports.count, 1)
+        let diagram = try XCTUnwrap(diagramResult.reports.first)
+        XCTAssertEqual(diagram.parameters.first, "model_diagram|1")
+
+        let saved = SigmaProject(workbook: book, runs: [model, diagram])
+        let reopened = try SigmaProject.decode(saved.encode())
+
+        let gopt = """
+        GOPT "model_diagram|1";
+          GOAL 3;
+          MINACCEPT 0;
+          TARGET 50;
+          MAXACCEPT 50.
+        """
+        let optimized = try SessionCommands.execute(gopt, workbook: reopened.workbook, sheetID: sheet.id,
+                                                    availableModels: reopened.runs)
+        XCTAssertNil(optimized.issue)
+        XCTAssertEqual(optimized.workbook, reopened.workbook)
+        XCTAssertEqual(optimized.reports.count, 1)
+        XCTAssertEqual(optimized.reports.first?.predictiveOptimization?.responses, ["Y"])
+
+        let savedModel = try XCTUnwrap(reopened.runs.first { $0.id == model.id })
+        let savedDiagram = try XCTUnwrap(reopened.runs.first { $0.id == diagram.id })
+        func assertRejected(_ result: SessionCommands.Result, _ reason: String,
+                            file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(result.issue?.contains(reason) == true, result.issue ?? "No issue", file: file, line: line)
+            XCTAssertTrue(result.reports.isEmpty, file: file, line: line)
+            XCTAssertTrue(result.updatedReports.isEmpty, file: file, line: line)
+            XCTAssertTrue(result.history.isEmpty, file: file, line: line)
+            XCTAssertEqual(result.workbook, reopened.workbook, file: file, line: line)
+        }
+
+        var staleModel = savedModel
+        staleModel.worksheetRevision = UUID()
+        let staleModelResult = try SessionCommands.execute(#"MDIAGRAM "multiple_regression|1"."#,
+                                                           workbook: reopened.workbook, sheetID: sheet.id,
+                                                           availableModels: [staleModel])
+        assertRejected(staleModelResult, "Выберите разные отклики с сохранёнными моделями на одном листе.")
+
+        var staleDiagram = savedDiagram
+        staleDiagram.worksheetRevision = UUID()
+        let staleDiagramResult = try SessionCommands.execute(gopt, workbook: reopened.workbook, sheetID: sheet.id,
+                                                             availableModels: [savedModel, staleDiagram])
+        assertRejected(staleDiagramResult, "Для GOPT заново постройте диаграмму для актуального листа.")
+    }
+
     func testPredictionFromOptimizerIncludesLinearIntervals() throws {
         let rows = (0..<12).map { "\(8 + 3 * $0 + $0 % 3),\($0)" }
         let book = try DelimitedWorkbook.read(Data((["Y,X"] + rows).joined(separator: "\n").utf8), name: "Linear response")

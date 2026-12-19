@@ -203,6 +203,7 @@ struct SeriesResidualPlots: View {
     let residuals: [Double?]
     var fourPack = false
     var orderAxis: Column? = nil
+    var connectsOrder = false
 
     @ScaledMetric(relativeTo: .callout) private var groupedTitleHeight = 30.0
     private let columns = [GridItem(.adaptive(minimum: 245), spacing: 12)]
@@ -253,7 +254,8 @@ struct SeriesResidualPlots: View {
         }
         if diagnostics.showOrder {
             if let axis = orderAxis {
-                scatter(MovingAverage.ResidualPlot.order.label, axis: axis.name, dateAxis: axis.kind == .dateSerial ? axis : nil) {
+                scatter(MovingAverage.ResidualPlot.order.label, axis: axis.name,
+                        dateAxis: axis.kind == .dateSerial ? axis : nil, connectsPoints: connectsOrder) {
                     axis.values[$0].number
                 }
             } else {
@@ -268,21 +270,28 @@ struct SeriesResidualPlots: View {
         }
     }
 
-    private func scatter(_ title: String, axis: String, dateAxis: Column? = nil, x: @escaping (Int) -> Double?) -> some View {
-        let rows = residuals.indices.filter { residuals[$0] != nil && x($0) != nil }
+    private func scatter(_ title: String, axis: String, dateAxis: Column? = nil, connectsPoints: Bool = false,
+                         x: @escaping (Int) -> Double?) -> some View {
+        var rows = residuals.indices.filter { residuals[$0] != nil && x($0) != nil }
+        if connectsPoints { rows.sort { (x($0) ?? 0) < (x($1) ?? 0) } }
         let step = max(1, (rows.count + 3_999) / 4_000)
         let displayed = stride(from: 0, to: rows.count, by: step).map { rows[$0] }
+        let tickStep = max(1, (rows.count + 6) / 8)
+        let orderTicks = stride(from: 1, through: rows.count, by: tickStep).map(Double.init)
         return chartCard(title) {
             Chart {
                 RuleMark(y: .value("Ноль", 0)).foregroundStyle(.secondary)
                 ForEach(displayed, id: \.self) { row in
                     if let horizontal = x(row), let residual = residuals[row] {
+                        if connectsPoints {
+                            LineMark(x: .value(axis, horizontal), y: .value("Остаток", residual)).foregroundStyle(.purple)
+                        }
                         PointMark(x: .value(axis, horizontal), y: .value("Остаток", residual))
                             .foregroundStyle(.purple).symbolSize(12)
                     }
                 }
             }
-            .chartXScale(domain: .automatic(includesZero: false))
+            .chartXScale(domain: .automatic(includesZero: false), range: .plotDimension(padding: connectsPoints ? 8 : 0))
             .chartXAxisLabel(axis)
             .chartXAxis {
                 if let dateAxis {
@@ -293,6 +302,8 @@ struct SeriesResidualPlots: View {
                             if let serial = tick.as(Double.self) { Text(dateAxis.displayText(for: .number(serial))) }
                         }
                     }
+                } else if connectsPoints {
+                    AxisMarks(values: orderTicks)
                 } else {
                     AxisMarks()
                 }

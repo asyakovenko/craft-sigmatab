@@ -628,7 +628,7 @@ struct AnalysisInspector: View {
         }
     }
 
-    private struct BubblePlotInputs: Codable, Equatable {
+    struct BubblePlotInputs: Codable, Equatable {
         var x: String?
         var y: String?
         var size: String?
@@ -646,6 +646,7 @@ struct AnalysisInspector: View {
         var footnote: String?
         var xLabel: String?
         var yLabel: String?
+        var scale: PairedPlotInputs?
 
         mutating func sanitize(for sheet: Worksheet) {
             let axes = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
@@ -655,6 +656,7 @@ struct AnalysisInspector: View {
             let all = Set(sheet.columns.map(\.id))
             groups.formIntersection(all)
             panels.formIntersection(all)
+            scale?.sanitize(for: sheet)
         }
     }
 
@@ -1765,8 +1767,8 @@ struct AnalysisInspector: View {
                                    extra: Self.ecdfAdditionalAnnotations(second: $ecdf.footnote2, remaining: $ecdf.extraFootnotes))
                 ecdfAxisLabelField("X", text: $ecdf.xLabel, column: $ecdf.xLabelColumn)
                 ecdfAxisLabelField("Y", text: $ecdf.yLabel, column: $ecdf.yLabelColumn)
-                field("Опорные линии X", text: Binding(get: { ecdf.xReferences ?? "" }, set: { ecdf.xReferences = $0 }), hint: "Значения или столбец C3")
-                field("Опорные линии Y", text: Binding(get: { ecdf.yReferences ?? "" }, set: { ecdf.yReferences = $0 }), hint: ecdf.percent ? "Проценты или столбец C3" : "Вероятности или столбец C3")
+                field("Опорные линии X", text: Binding(get: { ecdf.xReferences ?? "" }, set: { ecdf.xReferences = $0 }), hint: "Значения, C3 или 'Имя столбца'")
+                field("Опорные линии Y", text: Binding(get: { ecdf.yReferences ?? "" }, set: { ecdf.yReferences = $0 }), hint: ecdf.percent ? "Проценты, C3 или 'Имя столбца'" : "Вероятности, C3 или 'Имя столбца'")
             }
             Toggle("Основная сетка", isOn: Binding(get: { ecdf.majorGrid ?? true }, set: { ecdf.majorGrid = $0 }))
             DisclosureGroup("Шкалы и деления") {
@@ -1777,8 +1779,8 @@ struct AnalysisInspector: View {
                 field("Ось X: максимум", text: Binding(get: { ecdf.xMaximum ?? "" }, set: { ecdf.xMaximum = $0 }), hint: "Автоматически")
                 field("Ось Y: минимум", text: Binding(get: { ecdf.yMinimum ?? "" }, set: { ecdf.yMinimum = $0 }), hint: "Автоматически")
                 field("Ось Y: максимум", text: Binding(get: { ecdf.yMaximum ?? "" }, set: { ecdf.yMaximum = $0 }), hint: "Автоматически")
-                field("Ось X: деления", text: Binding(get: { ecdf.xTicks ?? "" }, set: { ecdf.xTicks = $0 }), hint: "Значения, диапазон или столбец C3")
-                field("Ось Y: деления", text: Binding(get: { ecdf.yTicks ?? "" }, set: { ecdf.yTicks = $0 }), hint: "Значения, диапазон или столбец C3")
+                field("Ось X: деления", text: Binding(get: { ecdf.xTicks ?? "" }, set: { ecdf.xTicks = $0 }), hint: "Значения, диапазон, C3 или 'Имя'")
+                field("Ось Y: деления", text: Binding(get: { ecdf.yTicks ?? "" }, set: { ecdf.yTicks = $0 }), hint: "Значения, диапазон, C3 или 'Имя'")
                 field("Ось X: число делений", text: Binding(get: { ecdf.xMajorTickCount ?? "" }, set: { ecdf.xMajorTickCount = $0 }), hint: "Автоматически")
                 field("Ось Y: число делений", text: Binding(get: { ecdf.yMajorTickCount ?? "" }, set: { ecdf.yMajorTickCount = $0 }), hint: "Автоматически")
                 field("Ось X: дополнительных делений", text: Binding(get: { ecdf.xMinorTickCount ?? "" }, set: { ecdf.xMinorTickCount = $0 }), hint: "По умолчанию")
@@ -1848,6 +1850,41 @@ struct AnalysisInspector: View {
         }
     }
 
+    private func pairedScaleFields(_ input: Binding<PairedPlotInputs>) -> some View {
+        Group {
+            field("Ось X: минимум", text: Binding(get: { input.wrappedValue.xMinimum ?? "" }, set: { input.xMinimum.wrappedValue = $0 }), hint: "Автоматически")
+            field("Ось X: максимум", text: Binding(get: { input.wrappedValue.xMaximum ?? "" }, set: { input.xMaximum.wrappedValue = $0 }), hint: "Автоматически")
+            field("Ось Y: минимум", text: Binding(get: { input.wrappedValue.yMinimum ?? "" }, set: { input.yMinimum.wrappedValue = $0 }), hint: "Автоматически")
+            field("Ось Y: максимум", text: Binding(get: { input.wrappedValue.yMaximum ?? "" }, set: { input.yMaximum.wrappedValue = $0 }), hint: "Автоматически")
+            field("Основные деления X", text: Binding(get: { input.wrappedValue.xTicks ?? "" }, set: { input.xTicks.wrappedValue = $0 }), hint: "Значения, диапазон, C3 или 'Имя'")
+            field("Основные деления Y", text: Binding(get: { input.wrappedValue.yTicks ?? "" }, set: { input.yTicks.wrappedValue = $0 }), hint: "Значения, диапазон, C3 или 'Имя'")
+            field("Число основных делений X", text: Binding(get: { input.wrappedValue.xMajorTickCount ?? "" }, set: { input.xMajorTickCount.wrappedValue = $0 }), hint: "Автоматически")
+            field("Число основных делений Y", text: Binding(get: { input.wrappedValue.yMajorTickCount ?? "" }, set: { input.yMajorTickCount.wrappedValue = $0 }), hint: "Автоматически")
+            field("Дополнительных делений X", text: Binding(get: { input.wrappedValue.xMinorTickCount ?? "" }, set: { input.xMinorTickCount.wrappedValue = $0 }), hint: "Автоматически")
+            field("Дополнительных делений Y", text: Binding(get: { input.wrappedValue.yMinorTickCount ?? "" }, set: { input.yMinorTickCount.wrappedValue = $0 }), hint: "Автоматически")
+            field("Опорные линии X", text: Binding(get: { input.wrappedValue.xReferences ?? "" }, set: { input.xReferences.wrappedValue = $0 }), hint: "Значения, C3 или 'Имя столбца'")
+            field("Опорные линии Y", text: Binding(get: { input.wrappedValue.yReferences ?? "" }, set: { input.yReferences.wrappedValue = $0 }), hint: "Значения, C3 или 'Имя столбца'")
+            Toggle("Основная сетка X", isOn: Binding(get: { input.wrappedValue.xGrid ?? true }, set: { input.xGrid.wrappedValue = $0 }))
+            Toggle("Основная сетка Y", isOn: Binding(get: { input.wrappedValue.yGrid ?? true }, set: { input.yGrid.wrappedValue = $0 }))
+            Toggle("Дополнительная сетка X", isOn: Binding(get: { input.wrappedValue.xMinorGrid ?? false }, set: { input.xMinorGrid.wrappedValue = $0 }))
+            Toggle("Дополнительная сетка Y", isOn: Binding(get: { input.wrappedValue.yMinorGrid ?? false }, set: { input.yMinorGrid.wrappedValue = $0 }))
+            DisclosureGroup("Отображение нижней и левой шкал") {
+                ForEach(0..<4) { index in
+                    let name = ["Линия оси", "Основные отметки", "Подписи отметок", "Дополнительные отметки"][index]
+                    Toggle(name + " X", isOn: lowDisplayBinding(input.xLowDisplay, index: index))
+                    Toggle(name + " Y", isOn: lowDisplayBinding(input.yLowDisplay, index: index))
+                }
+            }
+            DisclosureGroup("Отображение верхней и правой шкал") {
+                ForEach(0..<4) { index in
+                    let name = ["Линия оси", "Основные отметки", "Подписи отметок", "Дополнительные отметки"][index]
+                    Toggle(name + " X", isOn: lowDisplayBinding(input.xHighDisplay, index: index, defaults: [true, false, false, false]))
+                    Toggle(name + " Y", isOn: lowDisplayBinding(input.yHighDisplay, index: index, defaults: [true, false, false, false]))
+                }
+            }
+        }
+    }
+
     private var marginalPlotFields: some View {
         Group {
             columnPicker("Ось Y", selection: pairedPlotBinding.y, columns: inputColumns, emptyLabel: "Выберите столбец")
@@ -1901,38 +1938,7 @@ struct AnalysisInspector: View {
                 field("Подпись оси X", text: Binding(get: { pairedPlot.xLabel ?? "" }, set: { pairedPlotBinding.xLabel.wrappedValue = $0 }), hint: "Имя столбца")
                 field("Подпись оси Y", text: Binding(get: { pairedPlot.yLabel ?? "" }, set: { pairedPlotBinding.yLabel.wrappedValue = $0 }), hint: "Имя столбца")
             }
-            DisclosureGroup("Шкала") {
-                field("Ось X: минимум", text: Binding(get: { pairedPlot.xMinimum ?? "" }, set: { pairedPlotBinding.xMinimum.wrappedValue = $0 }), hint: "Автоматически")
-                field("Ось X: максимум", text: Binding(get: { pairedPlot.xMaximum ?? "" }, set: { pairedPlotBinding.xMaximum.wrappedValue = $0 }), hint: "Автоматически")
-                field("Ось Y: минимум", text: Binding(get: { pairedPlot.yMinimum ?? "" }, set: { pairedPlotBinding.yMinimum.wrappedValue = $0 }), hint: "Автоматически")
-                field("Ось Y: максимум", text: Binding(get: { pairedPlot.yMaximum ?? "" }, set: { pairedPlotBinding.yMaximum.wrappedValue = $0 }), hint: "Автоматически")
-                field("Основные деления X", text: Binding(get: { pairedPlot.xTicks ?? "" }, set: { pairedPlotBinding.xTicks.wrappedValue = $0 }), hint: "Например, 0 5 10 или 0:10/5")
-                field("Основные деления Y", text: Binding(get: { pairedPlot.yTicks ?? "" }, set: { pairedPlotBinding.yTicks.wrappedValue = $0 }), hint: "Например, 0 5 10 или 0:10/5")
-                field("Число основных делений X", text: Binding(get: { pairedPlot.xMajorTickCount ?? "" }, set: { pairedPlotBinding.xMajorTickCount.wrappedValue = $0 }), hint: "Автоматически")
-                field("Число основных делений Y", text: Binding(get: { pairedPlot.yMajorTickCount ?? "" }, set: { pairedPlotBinding.yMajorTickCount.wrappedValue = $0 }), hint: "Автоматически")
-                field("Дополнительных делений X", text: Binding(get: { pairedPlot.xMinorTickCount ?? "" }, set: { pairedPlotBinding.xMinorTickCount.wrappedValue = $0 }), hint: "Автоматически")
-                field("Дополнительных делений Y", text: Binding(get: { pairedPlot.yMinorTickCount ?? "" }, set: { pairedPlotBinding.yMinorTickCount.wrappedValue = $0 }), hint: "Автоматически")
-                field("Опорные линии X", text: Binding(get: { pairedPlot.xReferences ?? "" }, set: { pairedPlotBinding.xReferences.wrappedValue = $0 }), hint: "Значения или столбец C3")
-                field("Опорные линии Y", text: Binding(get: { pairedPlot.yReferences ?? "" }, set: { pairedPlotBinding.yReferences.wrappedValue = $0 }), hint: "Значения или столбец C3")
-                Toggle("Основная сетка X", isOn: Binding(get: { pairedPlot.xGrid ?? true }, set: { pairedPlotBinding.xGrid.wrappedValue = $0 }))
-                Toggle("Основная сетка Y", isOn: Binding(get: { pairedPlot.yGrid ?? true }, set: { pairedPlotBinding.yGrid.wrappedValue = $0 }))
-                Toggle("Дополнительная сетка X", isOn: Binding(get: { pairedPlot.xMinorGrid ?? false }, set: { pairedPlotBinding.xMinorGrid.wrappedValue = $0 }))
-                Toggle("Дополнительная сетка Y", isOn: Binding(get: { pairedPlot.yMinorGrid ?? false }, set: { pairedPlotBinding.yMinorGrid.wrappedValue = $0 }))
-                DisclosureGroup("Отображение нижней и левой шкал") {
-                    ForEach(0..<4) { index in
-                        let name = ["Линия оси", "Основные отметки", "Подписи отметок", "Дополнительные отметки"][index]
-                        Toggle(name + " X", isOn: lowDisplayBinding(pairedPlotBinding.xLowDisplay, index: index))
-                        Toggle(name + " Y", isOn: lowDisplayBinding(pairedPlotBinding.yLowDisplay, index: index))
-                    }
-                }
-                DisclosureGroup("Отображение верхней и правой шкал") {
-                    ForEach(0..<4) { index in
-                        let name = ["Линия оси", "Основные отметки", "Подписи отметок", "Дополнительные отметки"][index]
-                        Toggle(name + " X", isOn: lowDisplayBinding(pairedPlotBinding.xHighDisplay, index: index, defaults: [true, false, false, false]))
-                        Toggle(name + " Y", isOn: lowDisplayBinding(pairedPlotBinding.yHighDisplay, index: index, defaults: [true, false, false, false]))
-                    }
-                }
-            }
+            DisclosureGroup("Шкала") { pairedScaleFields(pairedPlotBinding) }
             if method == .scatterPlot {
                 Toggle("Линия регрессии", isOn: pairedPlotBinding.regression)
                 DisclosureGroup("Группы") {
@@ -2112,9 +2118,12 @@ struct AnalysisInspector: View {
         guard inputs.count == 2 else { throw SigmaError.invalid("Проверьте деления шкал.") }
         var lines: [String] = []
         for (index, value) in inputs.enumerated() {
-            let input = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-            if input.wholeMatch(of: #/C[1-9][0-9]*/#) != nil {
+            let input = (value ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let column = input.uppercased()
+            if input.wholeMatch(of: #/'(?:[^'\r\n]|'')+'/#) != nil {
                 lines += ["SCALE \(index + 1)", "TICK " + input]
+            } else if column.wholeMatch(of: #/C[1-9][0-9]*/#) != nil {
+                lines += ["SCALE \(index + 1)", "TICK " + column]
             } else {
                 lines += try marginalTickCommands(index == 0 ? [input, nil] : [nil, input])
             }
@@ -2127,7 +2136,7 @@ struct AnalysisInspector: View {
                                               subtitles: [input.subtitle1, input.subtitle2], footnotes: [input.footnote1, input.footnote2])
         lines += try marginalScaleCommands([input.xMinimum, input.xMaximum, input.yMinimum, input.yMaximum])
         lines += try marginalReferenceCommands([input.xReferences, input.yReferences])
-        lines += try marginalTickCommands([input.xTicks, input.yTicks])
+        lines += try ecdfTickCommands([input.xTicks, input.yTicks])
         lines += try marginalMajorTickCommands([input.xMajorTickCount, input.yMajorTickCount], ticks: [input.xTicks, input.yTicks])
         lines += try marginalMajorGridCommands([input.xGrid ?? true, input.yGrid ?? true])
         lines += try marginalMinorTickCommands([input.xMinorTickCount, input.yMinorTickCount], grid: [input.xMinorGrid ?? false, input.yMinorGrid ?? false])
@@ -2140,15 +2149,24 @@ struct AnalysisInspector: View {
         guard inputs.count == 2 else { throw SigmaError.invalid("Проверьте опорные линии.") }
         var commands: [String] = []
         for (index, input) in inputs.enumerated() {
-            let tokens = (input ?? "").split(whereSeparator: \.isWhitespace)
+            let source = input ?? ""
+            let invalid = SigmaError.invalid("Введите числа, номера C или имена столбцов в одинарных кавычках через пробел.")
+            var tokens: [String] = []
+            var cursor = source.startIndex
+            for match in source.matches(of: #/'(?:[^'\r\n]|'')+'|[^\s]+/#) {
+                let separator = source[cursor..<match.range.lowerBound]
+                guard (tokens.isEmpty || !separator.isEmpty), separator.allSatisfy(\.isWhitespace) else { throw invalid }
+                tokens.append(String(source[match.range]))
+                cursor = match.range.upperBound
+            }
+            guard source[cursor...].allSatisfy(\.isWhitespace) else { throw invalid }
             if tokens.isEmpty { continue }
             guard tokens.count <= 2048 else { throw SigmaError.invalid("Слишком много опорных линий.") }
             let values = try tokens.map { token in
                 if let value = Double(token), value.isFinite { return String(value) }
+                if token.wholeMatch(of: #/'(?:[^'\r\n]|'')+'/#) != nil { return token }
                 let column = token.uppercased()
-                guard column.wholeMatch(of: #/C[1-9][0-9]*/#) != nil else {
-                    throw SigmaError.invalid("Введите числовые значения или номера столбцов через пробел.")
-                }
+                guard column.wholeMatch(of: #/C[1-9][0-9]*/#) != nil else { throw invalid }
                 return column
             }
             commands.append("REFERENCE \(index + 1) " + values.joined(separator: " "))
@@ -2283,6 +2301,7 @@ struct AnalysisInspector: View {
 
     private var bubbleFields: some View {
         let columns = sheet.columns.filter { $0.kind != .text }
+        let scale = Binding<PairedPlotInputs>(get: { bubble.scale ?? .init() }, set: { bubble.scale = $0 })
         return Group {
             columnPicker("Ось Y", selection: $bubble.y, columns: columns, emptyLabel: "Выберите столбец")
             columnPicker("Ось X", selection: $bubble.x, columns: columns, emptyLabel: "Выберите столбец")
@@ -2301,6 +2320,7 @@ struct AnalysisInspector: View {
                 Toggle("Логарифмическая ось Y", isOn: $bubble.logY)
                 Toggle("Подписывать номера строк", isOn: $bubble.rowLabels)
             }
+            DisclosureGroup("Шкала") { pairedScaleFields(scale) }
             DisclosureGroup("Подписи") {
                 field("Заголовок графика", text: Binding(get: { bubble.title ?? "" }, set: { bubble.title = $0 }), hint: "По умолчанию")
                 field("Подзаголовок", text: Binding(get: { bubble.subtitle ?? "" }, set: { bubble.subtitle = $0 }), hint: "Необязательно")
@@ -7150,6 +7170,7 @@ struct AnalysisInspector: View {
             if bubble.rowLabels { lines += ["DATLAB", "ROWNUM"] }
             lines += try Self.marginalLabelCommands(title: bubble.title, x: bubble.xLabel, y: bubble.yLabel,
                                                      subtitles: [bubble.subtitle], footnotes: [bubble.footnote])
+            if let scale = bubble.scale { lines += try Self.pairedPlotOptionCommands(scale) }
             let rows = workspace.brushedRows(for: sheet)
             lines += try Self.bubbleBrushCommands(bubble.brush, sheet: sheet, rows: rows)
             runAnalysisCommand(lines, brushedRows: rows)

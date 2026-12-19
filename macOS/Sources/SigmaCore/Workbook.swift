@@ -287,7 +287,11 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         let columnNames: [String]
         let rowCount: Int
         let layout: TaguchiDesign.Layout
-        let compatibleRevision: UUID?
+        var compatibleRevision: UUID?
+        // Craft-only dialog state. The original OAAnalysis document remains available for export.
+        var localAnalysis: Data? = nil
+        var residualOrderID: String? = nil
+        var groupingIDs: [String]? = nil
         var columnIDs: [String]? = nil
     }
 
@@ -492,7 +496,7 @@ public struct Workbook: Codable, Equatable, Sendable {
 }
 
 public enum WorkbookReading {
-    static let maxFile = 32 * 1024 * 1024
+    public static let maxFile = 32 * 1024 * 1024
     static let maxInflated = 64 * 1024 * 1024
     static let maxCells = 1_000_000
     static let maxArchiveEntries = 2_048
@@ -888,6 +892,7 @@ public enum WorkbookReading {
                         unpreservedGroups.append(group.Title ?? group.Uri ?? "Результат Minitab")
                         continue
                     }
+                    if content.damagedSnapshot { checkedLinks = false }
                     let hasReports = meta.Reports?.Items.isEmpty == false
                     let selection = content.results(budget: &tableBudget, collectReportObjects: hasReports) { uri in
                         let graph = MinitabProjectOutput.linkedGraph(uri, in: base, source: source,
@@ -950,7 +955,8 @@ public enum WorkbookReading {
                         let singleWasHistorical = single != nil && group.Title == singleTitle.map { $0 + " · прежняя версия листа" }
                         let proportions = TwoProportions.savedDetails(in: selection.tables)
                         let proportionsWereHistorical = proportions != nil && group.Title == TwoProportions.title + " · прежняя версия листа"
-                        let historical = content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
+                        let historical = command.ExtraInformation?.historical == "true"
+                            || content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
                             || content.gageLinearity?.historical == true || content.gageRunChart?.historical == true
                             || series?.historical == true
                             || content.marsRegression?.historical == true || content.nativeMARSAlternative?.historical == true
@@ -978,7 +984,11 @@ public enum WorkbookReading {
                         let marsTitle = content.marsRegression?.result.title
                         let sourceTitle = marsTitle ?? series?.title ?? archivedTitle ?? factorial?.title ?? binaryDesign?.title
                             ?? tTest?.kind.rawValue ?? group.Title ?? "Результаты Minitab"
-                        let title = single == nil ? (proportionsWereHistorical ? TwoProportions.title : sourceTitle) : (singleTitle ?? sourceTitle)
+                        let rawTitle = single == nil ? (proportionsWereHistorical ? TwoProportions.title : sourceTitle) : (singleTitle ?? sourceTitle)
+                        let suffix = " · прежняя версия листа"
+                        let title = source != nil && command.ExtraInformation?.historical == "true"
+                            && rawTitle == group.Title && rawTitle.hasSuffix(suffix)
+                            ? String(rawTitle.dropLast(suffix.count)) : rawTitle
                         let probabilityLabels = GroupedProbabilityPlot.savedLabels(in: selection.tables, lines: lines,
                             source: source, sourceColumns: sourceColumns.count == dependencies.count ? sourceColumns : [])
                         let probabilityInputs = probabilityLabels?.inputs ?? NormalityTest.savedInput(in: selection.tables).map { [$0] }

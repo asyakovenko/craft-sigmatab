@@ -3,6 +3,39 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testChangingGraphReferenceConstantMarksHistoricalResult() throws {
+        let initial = try DelimitedWorkbook.read(Data("X,Y\n1,4\n2,6\n3,8\n".utf8), name: "Constants")
+        let setup = try SessionCommands.execute("LET K1=2\nLET K2=3\nMARGPLOT C2*C1;\nREFERENCE 1 K1.", workbook: initial, sheetID: 0)
+        XCTAssertNil(setup.issue)
+        let report = try XCTUnwrap(setup.reports.first)
+        let original = SigmaProject(workbook: setup.workbook, runs: [report])
+        XCTAssertFalse(original.isOutdated(report))
+        for command in ["LET K1=3", "COPY K2 K1."] {
+            let edit = try SessionCommands.execute(command, workbook: original.workbook, sheetID: 0)
+            XCTAssertNil(edit.issue, command)
+            let changed = SigmaProject(workbook: edit.workbook, runs: [report])
+            XCTAssertTrue(changed.isOutdated(report), command)
+            let restored = try SigmaProject.decode(changed.encode())
+            XCTAssertTrue(restored.isOutdated(try XCTUnwrap(restored.runs.first)), command)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(changed).write(to: url)
+            let exchange = try WorkbookReading.openProject(url)
+            XCTAssertTrue(exchange.isOutdated(try XCTUnwrap(exchange.runs.first)), command)
+        }
+        for command in ["LET K1=2", "LET K3=5"] {
+            let edit = try SessionCommands.execute(command, workbook: original.workbook, sheetID: 0)
+            XCTAssertNil(edit.issue, command)
+            XCTAssertFalse(SigmaProject(workbook: edit.workbook, runs: [report]).isOutdated(report), command)
+        }
+        let builtin = try SessionCommands.execute("MARGPLOT C2*C1;\nREFERENCE 1 K999.", workbook: initial, sheetID: 0)
+        XCTAssertNil(builtin.issue)
+        let builtinReport = try XCTUnwrap(builtin.reports.first)
+        let override = try SessionCommands.execute("LET K999=3", workbook: builtin.workbook, sheetID: 0)
+        XCTAssertNil(override.issue)
+        XCTAssertTrue(SigmaProject(workbook: override.workbook, runs: [builtinReport]).isOutdated(builtinReport))
+    }
+
     func testGraphWhereKeepsOnlyActualColumnDependencies() throws {
         let book = try DelimitedWorkbook.read(Data("X,Y,Z,Filter,Group,Unused\n0,0,2,1,A,0\n1,0,7,1,A,0\n4,0,3,1,A,0\n0,3,4,1,A,0\n1,3,9,1,A,0\n4,3,5,0,A,0".utf8), name: "Where")
         let verbs = ["TSPLOT C1", "ARGRAPH C1", "PLOT C2*C1", "MARGPLOT C2 * C1",

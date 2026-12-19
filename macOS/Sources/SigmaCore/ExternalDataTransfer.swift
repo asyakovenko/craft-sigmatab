@@ -6,7 +6,7 @@ public enum ExternalDataTransfer {
         case replace
     }
 
-    private struct Selection {
+    struct Selection {
         let rows: Range<Int>
         let columns: Range<Int>
 

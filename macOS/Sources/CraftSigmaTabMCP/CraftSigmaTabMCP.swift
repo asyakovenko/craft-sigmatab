@@ -15,7 +15,9 @@ enum CraftSigmaTabMCP {
             Foundation.exit(2)
         }
         let client = MCPUnixClient(path: CommandLine.arguments[1], token: token)
-        let session = MCPStdioSession(call: client.call) { response in
+        let version = Bundle.main.object(forInfoDictionaryKey: "CraftSigmaTabReleaseVersion") as? String
+            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let session = MCPStdioSession(serverVersion: version, call: client.call) { response in
             try FileHandle.standardOutput.write(contentsOf: response + Data([0x0A]))
         }
         while let line = readLine() {

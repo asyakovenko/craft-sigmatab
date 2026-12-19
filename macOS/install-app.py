@@ -40,7 +40,7 @@ def exchange(first, second):
 def app_running(target):
     processes = subprocess.check_output(["ps", "-axo", "comm="], text=True)
     executable = str(target / EXECUTABLE)
-    return any(line.strip() == executable for line in processes.splitlines())
+    return any(line.strip() in (executable, executable + "MCP") for line in processes.splitlines())
 
 
 def install(candidate, target, verifier):
@@ -50,7 +50,7 @@ def install(candidate, target, verifier):
         # The directory lock spans the exchange, so it stays valid when bundle inodes move.
         fcntl.flock(parent, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if app_running(target):
-            raise ValueError(f"Close Craft SigmaTab before updating: {target}")
+            raise ValueError(f"Close Craft SigmaTab and CraftSigmaTabMCP before updating: {target}")
         if candidate.resolve(strict=True) == target:
             raise ValueError("The candidate and installed bundle must be different paths.")
         check_bundle(target)
@@ -61,21 +61,21 @@ def install(candidate, target, verifier):
 
 
 def install_verified(candidate, target, expected, verifier):
+    previous_inode = target.stat().st_ino
     staging = Path(tempfile.mkdtemp(prefix=".craft-sigmatab-previous.", dir=target.parent))
     backup = staging / target.name
-    previous_inode = target.stat().st_ino
     committed = False
     try:
         subprocess.run(["ditto", candidate, backup], check=True)
         if check_bundle(backup) != expected:
             raise ValueError("The staged bundle version differs from the candidate.")
         if app_running(target):
-            raise ValueError(f"Close Craft SigmaTab before updating: {target}")
+            raise ValueError(f"Close Craft SigmaTab and CraftSigmaTabMCP before updating: {target}")
         print(f"Rollback bundle after exchange: {backup}", flush=True)
         exchange(target, backup)
         subprocess.run([*verifier, str(target)], check=True)
         if app_running(target):
-            raise ValueError("The verification process must close Craft SigmaTab before returning.")
+            raise ValueError("The verification process must close Craft SigmaTab and CraftSigmaTabMCP before returning.")
         if check_bundle(target) != expected:
             raise ValueError("The installed bundle version differs from the candidate.")
         committed = True
@@ -83,7 +83,7 @@ def install_verified(candidate, target, expected, verifier):
         if not committed and backup.exists() and backup.stat().st_ino == previous_inode:
             try:
                 if app_running(target):
-                    raise ValueError("Close the verification instance before restoring the bundle.")
+                    raise ValueError("Close Craft SigmaTab and CraftSigmaTabMCP before restoring the bundle.")
                 exchange(target, backup)
             except (OSError, ValueError, subprocess.SubprocessError):
                 print(f"Previous bundle retained at {backup}", file=sys.stderr, flush=True)

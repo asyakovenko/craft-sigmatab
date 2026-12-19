@@ -6,8 +6,8 @@ AAMODEL	command	932	11	session_command_subset
 AASA	command	750	11	session_command_subset
 ABORT	subcommand	57	11	unverified
 ACF	command	932	11	session_command_subset
-ACTMODEL	command	901	11	unverified
-ACTPREDICT	command	904	11	unverified
+ACTMODEL	command	901	11	session_command_subset
+ACTPREDICT	command	904	11	session_command_subset
 ADD	command	64	11	session_command_subset
 ADF	command	933	11	session_command_subset
 AICHART	command	536		session_command_subset
@@ -19,24 +19,24 @@ ARDECISION	command	756	11	session_command_subset
 AREA	subcommand	1072	11	unverified
 ARGRAPH	command	1063	11	session_command_subset
 ARIMA	command	934	11	session_command_subset
-ARTMODEL	command	888	11	unverified
-ARTPREDICT	command	891	11	unverified
+ARTMODEL	command	888	11	session_command_subset
+ARTPREDICT	command	891	11	session_command_subset
 ATARIMA	command	936	11	session_command_subset
 ATCAPA	command	672	11	session_command_subset
-ATCLASS	command	897	11	unverified
+ATCLASS	command	897	11	session_command_subset
 ATGAGE	command	748	11	session_command_subset
-ATREGRESS	command	884	11	unverified
+ATREGRESS	command	884	11	session_command_subset
 AXBARCHART	command	522		session_command_subset
 AXLABEL	subcommand	1074	11	unverified
 AXRCHART	command	508		session_command_subset
 AXSCHART	command	515		session_command_subset
 BAR	subcommand	1076	12	unverified
-BASE	command	87	12	unverified
+BASE	command	87	12	session_command_subset
 BBDESIGN	command	343	12	session_command_subset
 BCAPA	command	716	12	session_command_subset
-BCPREDICT	command	863	12	unverified
-BCTMODEL	command	861	12	unverified
-BCTREE	command	854	12	unverified
+BCPREDICT	command	863	12	session_command_subset
+BCTMODEL	command	861	12	session_command_subset
+BCTREE	command	854	12	session_command_subset
 BFFACTORIAL	command	297	12	session_command_subset
 BFIT	command	211	12	session_command_subset
 BGFACTORIAL	command	313	12	session_command_subset
@@ -50,9 +50,9 @@ BRSREG	command	354	12	session_command_subset
 BRTMODEL	command	849	12	session_command_subset
 BRTREE	command	843	12	session_command_subset
 BSCREEN	command	269	12	session_command_subset
-BTFT	command	97	12	unverified
-BTPR	command	98	12	unverified
-BTTM	command	100	12	unverified
+BTFT	command	97	12	session_command_subset
+BTPR	command	98	12	session_command_subset
+BTTM	command	100	12	session_command_subset
 BUBBLEPLOT	command	1028	12	session_command_subset
 BWCAPA	command	636	12	session_command_subset
 BWCHART	command	449	12	session_command_subset
@@ -97,8 +97,8 @@ COVARIANCE	command	163	13	session_command_subset
 COXREGRESSION	command	811	13	session_command_subset
 CRSD	command			session_command_subset
 CSPD	command			session_command_subset
-CTPREDICT	command	841	13	unverified
-CTREE	command	835	14	unverified
+CTPREDICT	command	841	13	session_command_subset
+CTREE	command	835	14	session_command_subset
 CUSUM	command	590	14	session_command_subset
 CUTPOINT	subcommand	1087	14	unverified
 CUTPOINT	subcommand	1087	19	unverified
@@ -196,7 +196,7 @@ GRID	subcommand	1102	20	unverified
 GROUP	subcommand	1102	16	unverified
 GSAVE	subcommand	39	16	session_command_subset
 GSCALE	command	1210	16	unverified
-GSUMMARY	command	147	16	unverified
+GSUMMARY	command	147	16	session_command_subset
 GZLM	command	200	16	session_command_subset
 HELP	command	57	16	unverified
 HISTOGRAM	command	1031	16	session_command_subset
@@ -206,7 +206,7 @@ HMAP	command	1015	16	session_command_subset
 ICHART	command	495	16	session_command_subset
 IDIDENTIFICATION	command	783	16	session_command_subset
 IDOVIEW	command	786	17	session_command_subset
-IECTREE	command	840	17	unverified
+IECTREE	command	840	17	session_command_subset
 IERTREE	command	833	17	session_command_subset
 IF	command	1198	15	unverified
 IF	command	1198	17	unverified
@@ -259,7 +259,7 @@ MANN-WHITNEY	command	980	18	session_command_subset
 MANOVA	command	245	18	session_command_subset
 MARGPLOT	command	1030	18	session_command_subset
 MARKER	subcommand	1123	18	unverified
-MARS	command	877	18	unverified
+MARS	command	877	18	session_command_subset
 MATRIXPLOT	command	1025	18	session_command_subset
 MCA	command	929	18	session_command_subset
 MCAPA	command	679	18	session_command_subset
@@ -296,20 +296,20 @@ MLAG	command	951	19	session_command_subset
 MMATRIX	command	1192	18	unverified
 MMATRIX	command	1192	19	unverified
 MMOPT	command	1169	19	session_command_subset
-MMPREDICT	command	1188	19	unverified
+MMPREDICT	command	1188	19	session_command_subset
 MNCAPA	command	693	19	session_command_subset
 MOOD	command	981	19	session_command_subset
 MOVERCONT	command	1180	19	session_command_subset
 MRCHART	command	502	19	session_command_subset
 MROPT	command	411	19	session_command_subset
-MRPREDICT	command	894	19	unverified
-MSPREDICT	command	882	19	unverified
+MRPREDICT	command	894	19	session_command_subset
+MSPREDICT	command	882	19	session_command_subset
 MSURFACE	command	1181	19	session_command_subset
 MTITLE	command	1204	19	unverified
 MTYPE	command	1192	18	unverified
 MTYPE	command	1192	19	unverified
 MULTIPLY	command	76	19	session_command_subset
-MVARCHART	command	429	19	unverified
+MVARCHART	command	429	19	session_command_subset
 N	command	77	20	session_command_subset
 NAME	command	56	20	session_command_subset
 NCHART	command			session_command_subset
@@ -397,7 +397,7 @@ PCAPA	command	719	22	session_command_subset
 PCHART	command	544	22	session_command_subset
 PDF	command	90	22	session_command_subset
 PDIAGNOSTIC	command	543	22	ui_subset_no_session_command
-PGOODNESS	command	167	22	unverified
+PGOODNESS	command	167	22	session_command_subset
 PGROWTH	command	800	22	session_command_subset
 PIECHART	command	1058	22	session_command_subset
 PLOT	command	1020	22	session_command_subset
@@ -419,14 +419,14 @@ PTILES	subcommand	1139	22	unverified
 PTWO	command	155	22	session_command_subset
 PTWO	subcommand	999	22	session_command_subset
 PYSC	command	55	22	unverified
-RANDOM	command	88	22	unverified
+RANDOM	command	88	22	session_command_subset
 RANGE	command	78	22	session_command_subset
 RANK	command	111	23	session_command_subset
 RBOX	subcommand	1143	23	unverified
-RCFOREST	command	871	23	unverified
+RCFOREST	command	871	23	session_command_subset
 RCHART	command	464	23	session_command_subset
 RCOUNT	command	78	23	session_command_subset
-RCPREDICT	command	875	23	unverified
+RCPREDICT	command	875	23	session_command_subset
 RDIDENTIFICATION	command	765	23	session_command_subset
 RDOVIEW	command	768	23	session_command_subset
 READ	command	1211	23	session_command_subset
@@ -451,14 +451,14 @@ RMINIMUM	command	79	23	session_command_subset
 RN	command	79	23	session_command_subset
 RNGAGE	command	729	23	session_command_subset
 RNMISS	command	79	23	session_command_subset
-RNMN	command	101	23	unverified
-RNPR	command	102	23	unverified
-RNTM	command	103	23	unverified
+RNMN	command	101	23	session_command_subset
+RNPR	command	102	23	session_command_subset
+RNTM	command	103	23	session_command_subset
 ROBUST	command	416	23	session_command_subset
 ROWTOC	command	114	24	session_command_subset
 RRANGE	command	80	24	session_command_subset
-RRFOREST	command	866	24	unverified
-RRPREDICT	command	870	24	unverified
+RRFOREST	command	866	24	session_command_subset
+RRPREDICT	command	870	24	session_command_subset
 RSCR	command	55	24	unverified
 RSREG	command	347	24	session_command_subset
 RSSQ	command	80	24	session_command_subset
@@ -468,9 +468,9 @@ RTPREDICT	command	833	24	session_command_subset
 RTREE	command	828	24	session_command_subset
 RUNCHART	command	432	24	session_command_subset
 RUNS	command	981	24	session_command_subset
-SAMARS	command	882	24	unverified
+SAMARS	command	882	24	session_command_subset
 SAME	subcommand	1149	24	unverified
-SAMPLE	command	90	24	unverified
+SAMPLE	command	90	24	session_command_subset
 SAVE	command	45	24	unverified
 SCALE	subcommand	1149	24	unverified
 SCDESIGN	command	371	24	session_command_subset
@@ -501,7 +501,7 @@ SSTI	command	1001	25	session_command_subset
 SSWORKSHEET	command	183	25	session_command_subset
 STACK	command	127	25	session_command_subset
 STAMP	subcommand	1156	25	session_command_subset
-STATS	command	144	25	unverified
+STATS	command	144	25	session_command_subset
 STDEV	command	78	25	session_command_subset
 STEM-AND-LEAF	command	1036	25	session_command_subset
 STEST	command	979	25	session_command_subset
@@ -510,15 +510,15 @@ SUBSET	command	115	25	session_command_subset
 SUBTITLE	subcommand	1156	25	unverified
 SUM	command	78	25	session_command_subset
 SURFACEPLOT	command	1069	25	session_command_subset
-SYMBOL	subcommand	1157	25	unverified
+SYMBOL	subcommand	1157	25	session_command_subset
 SYMPLOT	command	434	25	session_command_subset
-TABLE	command	971	25	unverified
+TABLE	command	971	25	session_command_subset
 TABLE	subcommand	1158	21	unverified
 TABLE	subcommand	1158	25	unverified
 TALLY	command	973	25	session_command_subset
 TBOXCOX	command	961	25	session_command_subset
 TCHART	command	627	25	session_command_subset
-TCHISQUARE	command	974	25	unverified
+TCHISQUARE	command	974	25	session_command_subset
 TEXT	command	125	26	session_command_subset
 TEXT	subcommand	1161	26	unverified
 TITLE	subcommand	1162	26	unverified

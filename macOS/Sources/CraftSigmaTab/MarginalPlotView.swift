@@ -31,33 +31,150 @@ struct MarginalPlotView: View {
     var brushing: GraphBrushing? = nil
     var legendRange: Range<Int>? = nil
     var isDocumentImage = false
+    var histogramFills: [Color?] = []
+    var symbolColor: Color? = nil
+    var xGridColor: Color? = nil
+    var yGridColor: Color? = nil
+    var xAxisColor: Color? = nil
+    var yAxisColor: Color? = nil
+    var xReferenceColors: [Color?] = []
+    var yReferenceColors: [Color?] = []
+    var importedXReferenceLabels: [MinitabProjectGraph.XY.ReferenceLabel?]? = nil
+    var importedYReferenceLabels: [MinitabProjectGraph.XY.ReferenceLabel?]? = nil
+    var importedXLabelColors: [Color?] = []
+    var importedYLabelColors: [Color?] = []
+    var showReferenceList = true
     @Environment(\.workspacePrintLayout) private var printLayout
+    @Environment(\.colorScheme) private var colorScheme
     @State private var brushingEnabled = false
 
     private var sourceRows: [Int]? { bubbles?.points.map(\.row) ?? plot.observationRows }
 
-    private var topGap: Double { plot.x.highDisplay.majorLabels ? 0.10 : (plot.x.highDisplay.majorTicks || plot.x.highDisplay.minorTicks ? 0.08 : 0) }
+    private func referenceLabels(_ axis: MarginalPlot.Axis, scale: BubblePlot.Axis?, imported: [MinitabProjectGraph.XY.ReferenceLabel?]?, colors: [Color?]) -> [(position: Double, value: Double, text: String, color: Color)] {
+        if let imported {
+            return axis.references.indices.compactMap { index in
+                guard index < imported.count, let label = imported[index] else { return nil }
+                let position = scale?.position(axis.references[index]) ?? marginalCoordinate(axis.references[index], in: axis.domain)
+                guard (0...1).contains(position) else { return nil }
+                return (position, axis.references[index], label.text, index < colors.count ? (colors[index] ?? .secondary) : .secondary)
+            }
+        }
+        guard plot.margins == .none else { return [] }
+        return axis.references.compactMap { value in
+            let position = scale?.position(value) ?? marginalCoordinate(value, in: axis.domain)
+            guard (0...1).contains(position) else { return nil }
+            let text = axis.dateDisplay.map {
+                Column(id: "", name: "", kind: .dateSerial, values: [], dateDisplay: $0).displayText(for: .number(value))
+            } ?? Cell.number(value).text
+            return (position, value, text, .red)
+        }
+    }
+    private var xReferenceLabels: [(position: Double, value: Double, text: String, color: Color)] { referenceLabels(plot.x, scale: bubbles?.x, imported: importedXReferenceLabels, colors: importedXLabelColors) }
+    private var yReferenceLabels: [(position: Double, value: Double, text: String, color: Color)] { referenceLabels(plot.y, scale: bubbles?.y, imported: importedYReferenceLabels, colors: importedYLabelColors) }
+    private func needsReferenceList(_ text: String, horizontal: Bool) -> Bool {
+        let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        let available = minimumChartWidth - 120
+        let factor: CGFloat = plot.y.box != nil || !plot.y.bins.isEmpty ? 1.30 : 1
+        let limit = horizontal ? available : max(0, available - factor * 240 - rightLabelWidth - 14)
+        return (text as NSString).size(withAttributes: [.font: font]).width > limit
+    }
+    private func referenceListIndices(_ labels: [(position: Double, value: Double, text: String, color: Color)], horizontal: Bool) -> Set<Int> {
+        var listed = Set(labels.indices.filter { needsReferenceList(labels[$0].text, horizontal: horizontal) })
+        let ordered = labels.indices.sorted { labels[$0].position < labels[$1].position }
+        let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        let span: CGFloat
+        if horizontal {
+            let margin = right
+            let extent = margin.visible ? margin.end + (plot.style == .histogram && plot.showsHistogramLabels ? 0.08 : 0) : 1 + rightGap
+            span = (minimumChartWidth - 120) / max(1, extent)
+        } else {
+            // shortcut: conservative vertical size; use measured chart geometry when available.
+            span = 120
+        }
+        for (a, b) in zip(ordered, ordered.dropFirst()) {
+            let spacing = abs(labels[a].position - labels[b].position) * span
+            let needed = horizontal ? ([(labels[a].text as NSString), (labels[b].text as NSString)]
+                .map { $0.size(withAttributes: [.font: font]).width }.reduce(0, +) / 2 + 4) : 16
+            if spacing < needed { listed.insert(a); listed.insert(b) }
+        }
+        return listed
+    }
+    private var xReferenceListIndices: Set<Int> { referenceListIndices(xReferenceLabels, horizontal: true) }
+    private var yReferenceListIndices: Set<Int> { referenceListIndices(yReferenceLabels, horizontal: false) }
+    var referenceListRows: [(text: String, color: Color)] {
+        let xList = xReferenceListIndices, yList = yReferenceListIndices
+        let x = xReferenceLabels.enumerated().filter { xList.contains($0.offset) }.map { _, item in
+            (text: "X · \(Cell.number(item.value).text): \(item.text)", color: item.color)
+        }
+        let y = yReferenceLabels.enumerated().filter { yList.contains($0.offset) }.map { _, item in
+            (text: "Y · \(Cell.number(item.value).text): \(item.text)", color: item.color)
+        }
+        return x + y
+    }
+    private var inlineXReferenceLabels: [(position: Double, value: Double, text: String, color: Color)] {
+        let listed = xReferenceListIndices
+        return xReferenceLabels.enumerated().filter { !listed.contains($0.offset) }.map(\.element)
+    }
+    private var inlineYReferenceLabels: [(position: Double, value: Double, text: String, color: Color)] {
+        let listed = yReferenceListIndices
+        return yReferenceLabels.enumerated().filter { !listed.contains($0.offset) }.map(\.element)
+    }
+    private var topGap: Double {
+        let axis = plot.x.highDisplay.majorLabels ? 0.10 : (plot.x.highDisplay.majorTicks || plot.x.highDisplay.minorTicks ? 0.08 : 0)
+        return axis + (inlineXReferenceLabels.isEmpty ? 0 : 0.10)
+    }
     private var rightLabelWidth: CGFloat {
         guard plot.y.highDisplay.majorLabels else { return 0 }
-        let values = tickValues(plot.y)
+        let values = tickValues(plot.y, scale: bubbles?.y)
         let precision = labelPrecision(plot.y, scale: bubbles?.y, manualValues: values)
         let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
-        return ticks(plot.y).map { value in
+        return ticks(plot.y, scale: bubbles?.y).map { value in
             (label(plot.y, position: value, scale: bubbles?.y, precision: precision, manualValues: values) as NSString)
                 .size(withAttributes: [.font: font]).width
         }.max() ?? 0
     }
     private var minimumChartWidth: CGFloat { max(600, rightLabelWidth * 2 + 200) }
     private var rightGap: Double {
-        guard plot.y.highDisplay.majorLabels else { return plot.y.highDisplay.majorTicks || plot.y.highDisplay.minorTicks ? 0.08 : 0 }
-        let width = rightLabelWidth + 14
+        let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        let referenceWidth = inlineYReferenceLabels.map { ($0.text as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        guard plot.y.highDisplay.majorLabels || referenceWidth > 0 else { return plot.y.highDisplay.majorTicks || plot.y.highDisplay.minorTicks ? 0.08 : 0 }
+        let width = rightLabelWidth + referenceWidth + 14
         let available = minimumChartWidth - 120
         let base = plot.y.box != nil || !plot.y.bins.isEmpty ? 1.30 : 1.0
         return max(0.08, base * Double(width / max(1, available - width)))
     }
-    private var top: Margin { Margin(axis: plot.x, style: plot.style, horizontal: true, accent: accent, showsLabels: plot.showsHistogramLabels, offset: topGap) }
-    private var right: Margin { Margin(axis: plot.y, style: plot.style, horizontal: false, accent: accent, showsLabels: plot.showsHistogramLabels, offset: rightGap) }
+    private var top: Margin { Margin(axis: plot.x, style: plot.style, horizontal: true, accent: accent, fill: histogramFills.first ?? nil, showsLabels: plot.showsHistogramLabels, offset: topGap) }
+    private var right: Margin { Margin(axis: plot.y, style: plot.style, horizontal: false, accent: accent, fill: histogramFills.count > 1 ? histogramFills[1] : nil, showsLabels: plot.showsHistogramLabels, offset: rightGap) }
     private static let ticks = [0.0, 0.25, 0.5, 0.75, 1.0]
+
+    private var xTicks: [Double] {
+        guard plot.x.dateDisplay != nil, plot.x.ticks == nil, plot.x.majorTickCount == nil else { return ticks(plot.x, scale: bubbles?.x) }
+        let font = NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)
+        let width = Self.ticks.map { position in
+            (label(plot.x, position: position, scale: bubbles?.x, precision: 6, manualValues: [:]) as NSString)
+                .size(withAttributes: [.font: font]).width
+        }.max() ?? 0
+        let extent = right.visible ? right.end + (plot.style == .histogram && plot.showsHistogramLabels ? 0.08 : 0) : 1 + rightGap
+        let available = (minimumChartWidth - 120) / extent
+        // shortcut: conservative fixed minimum width; adapt to measured plot frame after layout is available.
+        if available / 4 >= width * 1.5 + 4 { return Self.ticks }
+        if available / 2 >= width * 1.5 + 4 { return [0, 0.5, 1] }
+        return [0, 1]
+    }
+
+    private func labelPositions(_ positions: [Double], axis: MarginalPlot.Axis, scale: BubblePlot.Axis?) -> [Double] {
+        guard axis.dateDisplay != nil, axis.ticks == nil, axis.majorTickCount == nil else { return positions }
+        var seen = Set<String>()
+        return positions.filter { seen.insert(label(axis, position: $0, scale: scale, precision: 6, manualValues: [:])).inserted }
+    }
+
+    private var xLabelPositions: [Double] { labelPositions(xTicks, axis: plot.x, scale: bubbles?.x) }
+    private var yLabelPositions: [Double] { labelPositions(ticks(plot.y, scale: bubbles?.y), axis: plot.y, scale: bubbles?.y) }
+
+    private var xMinorTicks: [Double] {
+        guard plot.x.dateDisplay != nil, plot.x.ticks == nil, plot.x.majorTickCount == nil else { return minorTicks(plot.x, scale: bubbles?.x) }
+        return Self.minorPositions(between: xTicks, count: plot.x.minorTickCount ?? 1)
+    }
 
     static func automaticTicks(in domain: ClosedRange<Double>) -> [Double] {
         let fallback = Array(Set(ticks.map { domain.lowerBound * (1 - $0) + domain.upperBound * $0 })).sorted()
@@ -73,27 +190,30 @@ struct MarginalPlotView: View {
         return values.isEmpty ? fallback : Array(Set(values)).sorted()
     }
 
-    private func ticks(_ axis: MarginalPlot.Axis) -> [Double] {
-        guard bubbles == nil else { return Self.ticks }
+    private func ticks(_ axis: MarginalPlot.Axis, scale: BubblePlot.Axis? = nil) -> [Double] {
+        if scale != nil, let count = axis.majorTickCount {
+            return (0..<count).map { Double($0) / Double(count - 1) }
+        }
+        if scale != nil && axis.ticks == nil && axis.majorTickCount == nil { return Self.ticks }
         if axis.ticks == nil && axis.majorTickCount == nil && axis.dateDisplay != nil { return Self.ticks }
-        let values = axisTicks(axis)
-        return Array(Set(values.map { marginalCoordinate($0, in: axis.domain) }.filter { (0...1).contains($0) })).sorted()
+        let values = axisTicks(axis, scale: scale)
+        return Array(Set(values.map { scale?.position($0) ?? marginalCoordinate($0, in: axis.domain) }.filter { $0.isFinite && (0...1).contains($0) })).sorted()
     }
 
-    private func axisTicks(_ axis: MarginalPlot.Axis) -> [Double] {
+    private func axisTicks(_ axis: MarginalPlot.Axis, scale: BubblePlot.Axis? = nil) -> [Double] {
         if let ticks = axis.ticks { return ticks }
         if let count = axis.majorTickCount {
             // shortcut: равномерное размещение; заменить после сверки алгоритма Minitab.
             return (0..<count).map { index in
                 let fraction = Double(index) / Double(count - 1)
-                return axis.domain.lowerBound * (1 - fraction) + axis.domain.upperBound * fraction
+                return scale?.value(at: fraction) ?? (axis.domain.lowerBound * (1 - fraction) + axis.domain.upperBound * fraction)
             }
         }
         return Self.automaticTicks(in: axis.domain)
     }
 
-    private func minorTicks(_ axis: MarginalPlot.Axis) -> [Double] {
-        let positions = bubbles == nil && (axis.ticks != nil || axis.majorTickCount != nil || axis.dateDisplay == nil) ? ticks(axis) : Self.ticks
+    private func minorTicks(_ axis: MarginalPlot.Axis, scale: BubblePlot.Axis? = nil) -> [Double] {
+        let positions = axis.ticks != nil || axis.majorTickCount != nil || (scale == nil && axis.dateDisplay == nil) ? ticks(axis, scale: scale) : Self.ticks
         return Self.minorPositions(between: positions, count: axis.minorTickCount ?? 1)
     }
 
@@ -112,16 +232,16 @@ struct MarginalPlotView: View {
             for (point, style) in zip(plot.points, styles) where result[point.group] == nil { result[point.group] = style }
             return result
         }()
-        let xValues = tickValues(plot.x), yValues = tickValues(plot.y)
+        let xValues = tickValues(plot.x, scale: bubbles?.x), yValues = tickValues(plot.y, scale: bubbles?.y)
         let xPrecision = labelPrecision(plot.x, scale: bubbles?.x, manualValues: xValues)
         let yPrecision = labelPrecision(plot.y, scale: bubbles?.y, manualValues: yValues)
         let xExtent = right.visible ? right.end + (plot.style == .histogram && plot.showsHistogramLabels ? 0.08 : 0) : 1 + rightGap
         VStack(alignment: .leading, spacing: 6) {
-            if let subtitle = bubbles?.subtitle { Text(subtitle).font(.subheadline) }
+            if let subtitle = bubbles?.subtitle { Text(subtitle).font(printLayout ? .custom("Helvetica", size: 13) : .subheadline) }
             if bubbles == nil {
-                ForEach(Array(plot.subtitles.enumerated()), id: \.offset) { _, subtitle in Text(subtitle).font(.subheadline) }
+                ForEach(Array(plot.subtitles.enumerated()), id: \.offset) { _, subtitle in Text(subtitle).font(printLayout ? .custom("Helvetica", size: 13) : .subheadline) }
             }
-            if let bubbles { Text("Размер · \(bubbles.sizeLabel)").font(.caption).foregroundStyle(.secondary) }
+            if let bubbles { Text("Размер · \(bubbles.sizeLabel)").font(printLayout ? .custom("Helvetica", size: 11) : .caption).foregroundStyle(.secondary) }
             if let brushing, let sourceRows, plot.showsSymbols || bubbles != nil {
                 GraphBrushControls(brushing: brushing, sourceRows: IndexSet(sourceRows), active: $brushingEnabled)
             }
@@ -130,40 +250,46 @@ struct MarginalPlotView: View {
                 if top.visible { top }
                 if right.visible { right }
                 if plot.x.highDisplay.line {
-                    RuleMark(xStart: .value("Начало", 0), xEnd: .value("Конец", 1), y: .value("Y", 1))
-                        .foregroundStyle(.secondary.opacity(0.3))
+                    if let xAxisColor {
+                        RuleMark(xStart: .value("Начало", 0), xEnd: .value("Конец", 1), y: .value("Y", 1)).foregroundStyle(xAxisColor)
+                    } else {
+                        RuleMark(xStart: .value("Начало", 0), xEnd: .value("Конец", 1), y: .value("Y", 1)).foregroundStyle(.secondary.opacity(0.3))
+                    }
                 }
                 if plot.y.highDisplay.line {
-                    RuleMark(x: .value("X", 1), yStart: .value("Начало", 0), yEnd: .value("Конец", 1))
-                        .foregroundStyle(.secondary.opacity(0.3))
+                    if let yAxisColor {
+                        RuleMark(x: .value("X", 1), yStart: .value("Начало", 0), yEnd: .value("Конец", 1)).foregroundStyle(yAxisColor)
+                    } else {
+                        RuleMark(x: .value("X", 1), yStart: .value("Начало", 0), yEnd: .value("Конец", 1)).foregroundStyle(.secondary.opacity(0.3))
+                    }
                 }
             }
             .chartXScale(domain: 0...xExtent)
             .chartYScale(domain: 0...(top.visible ? top.end + (plot.style == .histogram && plot.showsHistogramLabels ? 0.08 : 0) : 1 + topGap))
             .chartXAxis {
-                AxisMarks(values: ticks(plot.x)) { value in
+                AxisMarks(values: xTicks) { value in
                     if plot.x.lowDisplay.majorTicks { AxisTick(length: 5) }
-                    if plot.x.lowDisplay.majorLabels, let t = value.as(Double.self) {
+                    if plot.x.lowDisplay.majorLabels, let t = value.as(Double.self), xLabelPositions.contains(t) {
                         AxisValueLabel(anchor: t < 0.15 ? .topLeading : t > 0.85 ? .topTrailing : .top) {
                             Text(label(plot.x, position: t, scale: bubbles?.x, precision: xPrecision, manualValues: xValues)).fixedSize()
                         }
                     }
                 }
                 if plot.x.lowDisplay.minorTicks {
-                    AxisMarks(values: minorTicks(plot.x)) { _ in AxisTick(length: 3) }
+                    AxisMarks(values: xMinorTicks) { _ in AxisTick(length: 3) }
                 }
             }
             .chartYAxis {
-                AxisMarks(position: .leading, values: ticks(plot.y)) { value in
+                AxisMarks(position: .leading, values: ticks(plot.y, scale: bubbles?.y)) { value in
                     if plot.y.lowDisplay.majorTicks { AxisTick(length: 5) }
-                    if plot.y.lowDisplay.majorLabels {
+                    if plot.y.lowDisplay.majorLabels, let t = value.as(Double.self), yLabelPositions.contains(t) {
                         AxisValueLabel {
-                            if let t = value.as(Double.self) { Text(label(plot.y, position: t, scale: bubbles?.y, precision: yPrecision, manualValues: yValues)).fixedSize() }
+                            Text(label(plot.y, position: t, scale: bubbles?.y, precision: yPrecision, manualValues: yValues)).fixedSize()
                         }
                     }
                 }
                 if plot.y.lowDisplay.minorTicks {
-                    AxisMarks(position: .leading, values: minorTicks(plot.y)) { _ in AxisTick(length: 3) }
+                    AxisMarks(position: .leading, values: minorTicks(plot.y, scale: bubbles?.y)) { _ in AxisTick(length: 3) }
                 }
             }
             .chartXAxisLabel { Text(plot.x.name).hidden() }
@@ -180,12 +306,12 @@ struct MarginalPlotView: View {
                             histogramOutlines(proxy: proxy, frame: frame)
                         }
                         Text(plot.x.name)
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(printLayout ? .custom("Helvetica", size: 11) : .caption).foregroundStyle(.secondary)
                             .lineLimit(1).minimumScaleFactor(0.5).frame(width: chart.width)
                             .position(x: chart.midX, y: geometry.size.height - 8)
                             .allowsHitTesting(false)
                         Text(plot.y.name)
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(printLayout ? .custom("Helvetica", size: 11) : .caption).foregroundStyle(.secondary)
                             .lineLimit(1).minimumScaleFactor(0.5).frame(width: chart.height)
                             .rotationEffect(.degrees(90))
                             .position(x: 8, y: chart.midY)
@@ -212,7 +338,14 @@ struct MarginalPlotView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ScrollView(.horizontal) { chart.frame(width: minimumChartWidth) }
                     Text("Прокрутите график по горизонтали.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(printLayout ? .custom("Helvetica", size: 11) : .caption).foregroundStyle(.secondary)
+                }
+            }
+            if showReferenceList {
+                let rows = referenceListRows
+                ForEach(rows.indices, id: \.self) { index in
+                    Text(verbatim: rows[index].text)
+                        .font(printLayout ? .custom("Helvetica", size: 10) : .caption2).foregroundStyle(rows[index].color).textSelection(.enabled)
                 }
             }
             if !plot.groupLabels.isEmpty, bubbles?.showsLegend != false {
@@ -234,18 +367,18 @@ struct MarginalPlotView: View {
                             ScrollView(.horizontal) { groupLegend(legendStyles) }
                         }
                     }
-                }.font(.caption)
+                }.font(printLayout ? .custom("Helvetica", size: 11) : .caption)
             }
             Text("\(plot.points.reduce(0) { $0 + $1.count }) наблюдений")
-                .font(.caption)
+                .font(printLayout ? .custom("Helvetica", size: 11) : .caption)
                 .foregroundStyle(.secondary)
-            if let footnote = bubbles?.footnote { Text(footnote).font(.caption).foregroundStyle(.secondary) }
+            if let footnote = bubbles?.footnote { Text(footnote).font(printLayout ? .custom("Helvetica", size: 11) : .caption).foregroundStyle(.secondary) }
             if bubbles == nil {
-                ForEach(Array(plot.footnotes.enumerated()), id: \.offset) { _, footnote in Text(footnote).font(.caption).foregroundStyle(.secondary) }
+                ForEach(Array(plot.footnotes.enumerated()), id: \.offset) { _, footnote in Text(footnote).font(printLayout ? .custom("Helvetica", size: 11) : .caption).foregroundStyle(.secondary) }
             }
             if !plot.denseHistogramAxes.isEmpty {
                 Text("На графике показана часть подписей. Полные частоты приведены в таблице.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(printLayout ? .custom("Helvetica", size: 11) : .caption).foregroundStyle(.secondary)
             }
             if !isDocumentImage {
                 if printLayout && !plot.denseHistogramAxes.isEmpty {
@@ -255,9 +388,9 @@ struct MarginalPlotView: View {
                 }
             }
             if plot.style == .dots && (top.dotsPerMarker > 1 || right.dotsPerMarker > 1) {
-                Text("Наблюдений на точку").font(.caption).foregroundStyle(.secondary)
-                if top.dotsPerMarker > 1 { Text("По оси X до \(top.dotsPerMarker)").font(.caption) }
-                if right.dotsPerMarker > 1 { Text("По оси Y до \(right.dotsPerMarker)").font(.caption) }
+                Text("Наблюдений на точку").font(printLayout ? .custom("Helvetica", size: 11) : .caption).foregroundStyle(.secondary)
+                if top.dotsPerMarker > 1 { Text("По оси X до \(top.dotsPerMarker)").font(printLayout ? .custom("Helvetica", size: 11) : .caption) }
+                if right.dotsPerMarker > 1 { Text("По оси Y до \(right.dotsPerMarker)").font(printLayout ? .custom("Helvetica", size: 11) : .caption) }
             }
         }
     }
@@ -265,7 +398,7 @@ struct MarginalPlotView: View {
     private func frequencyTables(_ axes: [(label: String, axis: MarginalPlot.Axis)]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(Array(axes.enumerated()), id: \.offset) { _, item in
-                Text("Частоты гистограммы · " + item.label).font(.subheadline)
+                Text("Частоты гистограммы · " + item.label).font(printLayout ? .custom("Helvetica", size: 13) : .subheadline)
                 AnalysisResultsTable(header: ["Нижняя граница", "Верхняя граница", "Частота"],
                                      rows: MarginalPlot.histogramRows(item.axis))
             }
@@ -281,30 +414,56 @@ struct MarginalPlotView: View {
     @ChartContentBuilder
     private var grid: some ChartContent {
         if plot.x.lowDisplay.line {
-            RuleMark(xStart: .value("Начало", 0), xEnd: .value("Конец", 1), y: .value("Y", 0)).foregroundStyle(.secondary)
+            if let xAxisColor {
+                RuleMark(xStart: .value("Начало", 0), xEnd: .value("Конец", 1), y: .value("Y", 0)).foregroundStyle(xAxisColor)
+            } else {
+                RuleMark(xStart: .value("Начало", 0), xEnd: .value("Конец", 1), y: .value("Y", 0)).foregroundStyle(.secondary)
+            }
         }
         if plot.y.lowDisplay.line {
-            RuleMark(x: .value("X", 0), yStart: .value("Начало", 0), yEnd: .value("Конец", 1)).foregroundStyle(.secondary)
+            if let yAxisColor {
+                RuleMark(x: .value("X", 0), yStart: .value("Начало", 0), yEnd: .value("Конец", 1)).foregroundStyle(yAxisColor)
+            } else {
+                RuleMark(x: .value("X", 0), yStart: .value("Начало", 0), yEnd: .value("Конец", 1)).foregroundStyle(.secondary)
+            }
         }
         if plot.x.grid {
-            ForEach(ticks(plot.x), id: \.self) { value in vertical(value).foregroundStyle(.secondary.opacity(0.17)) }
+            if let xGridColor {
+                ForEach(xTicks, id: \.self) { value in vertical(value).foregroundStyle(xGridColor) }
+            } else if colorScheme == .dark {
+                ForEach(xTicks, id: \.self) { value in vertical(value).foregroundStyle(.white.opacity(0.4)) }
+            } else {
+                ForEach(xTicks, id: \.self) { value in vertical(value).foregroundStyle(.secondary.opacity(0.17)) }
+            }
         }
         if plot.y.grid {
-            ForEach(ticks(plot.y), id: \.self) { value in horizontal(value).foregroundStyle(.secondary.opacity(0.17)) }
+            if let yGridColor {
+                ForEach(ticks(plot.y, scale: bubbles?.y), id: \.self) { value in horizontal(value).foregroundStyle(yGridColor) }
+            } else if colorScheme == .dark {
+                ForEach(ticks(plot.y, scale: bubbles?.y), id: \.self) { value in horizontal(value).foregroundStyle(.white.opacity(0.4)) }
+            } else {
+                ForEach(ticks(plot.y, scale: bubbles?.y), id: \.self) { value in horizontal(value).foregroundStyle(.secondary.opacity(0.17)) }
+            }
         }
         if plot.x.minorGrid {
-            ForEach(minorTicks(plot.x), id: \.self) { value in vertical(value).foregroundStyle(.secondary.opacity(0.1)) }
+            ForEach(xMinorTicks, id: \.self) { value in vertical(value).foregroundStyle(.secondary.opacity(0.1)) }
         }
         if plot.y.minorGrid {
-            ForEach(minorTicks(plot.y), id: \.self) { value in horizontal(value).foregroundStyle(.secondary.opacity(0.1)) }
+            ForEach(minorTicks(plot.y, scale: bubbles?.y), id: \.self) { value in horizontal(value).foregroundStyle(.secondary.opacity(0.1)) }
         }
         ForEach(plot.x.references.indices, id: \.self) { index in
             let value = bubbles?.x.position(plot.x.references[index]) ?? marginalCoordinate(plot.x.references[index], in: plot.x.domain)
-            if (0...1).contains(value) { vertical(value).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+            if (0...1).contains(value) {
+                vertical(value).foregroundStyle(index < xReferenceColors.count ? (xReferenceColors[index] ?? .red) : .red)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
         }
         ForEach(plot.y.references.indices, id: \.self) { index in
             let value = bubbles?.y.position(plot.y.references[index]) ?? marginalCoordinate(plot.y.references[index], in: plot.y.domain)
-            if (0...1).contains(value) { horizontal(value).foregroundStyle(.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3])) }
+            if (0...1).contains(value) {
+                horizontal(value).foregroundStyle(index < yReferenceColors.count ? (yReferenceColors[index] ?? .red) : .red)
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
         }
     }
 
@@ -345,10 +504,14 @@ struct MarginalPlotView: View {
 
     private func highAxes(in frame: CGRect, xPrecision: Int, yPrecision: Int,
                           xValues: [Double: Double], yValues: [Double: Double]) -> some View {
-        let xLabels = plot.x.highDisplay.majorLabels ? ticks(plot.x).map { label(plot.x, position: $0, scale: bubbles?.x, precision: xPrecision, manualValues: xValues) } : []
-        let yLabels = plot.y.highDisplay.majorLabels ? ticks(plot.y).map { label(plot.y, position: $0, scale: bubbles?.y, precision: yPrecision, manualValues: yValues) } : []
-        let description = [xLabels.isEmpty ? nil : "Верхняя шкала X: " + xLabels.joined(separator: ", "),
-                           yLabels.isEmpty ? nil : "Правая шкала Y: " + yLabels.joined(separator: ", ")].compactMap { $0 }.joined(separator: "; ")
+        let xLabels = plot.x.highDisplay.majorLabels ? xLabelPositions.map { label(plot.x, position: $0, scale: bubbles?.x, precision: xPrecision, manualValues: xValues) } : []
+        let yLabels = plot.y.highDisplay.majorLabels ? yLabelPositions.map { label(plot.y, position: $0, scale: bubbles?.y, precision: yPrecision, manualValues: yValues) } : []
+        var descriptions: [String] = []
+        if !xLabels.isEmpty { descriptions.append("Верхняя шкала X: " + xLabels.joined(separator: ", ")) }
+        if !yLabels.isEmpty { descriptions.append("Правая шкала Y: " + yLabels.joined(separator: ", ")) }
+        if !xReferenceLabels.isEmpty { descriptions.append("Опорные линии X: " + xReferenceLabels.map(\.text).joined(separator: ", ")) }
+        if !yReferenceLabels.isEmpty { descriptions.append("Опорные линии Y: " + yReferenceLabels.map(\.text).joined(separator: ", ")) }
+        let description = descriptions.joined(separator: "; ")
         return Canvas { context, size in
             var marks = Path()
             func xMarks(_ positions: [Double], length: CGFloat) {
@@ -365,14 +528,14 @@ struct MarginalPlotView: View {
                     marks.addLine(to: CGPoint(x: frame.maxX + length, y: y))
                 }
             }
-            if plot.x.highDisplay.majorTicks { xMarks(ticks(plot.x), length: 5) }
-            if plot.x.highDisplay.minorTicks { xMarks(minorTicks(plot.x), length: 3) }
-            if plot.y.highDisplay.majorTicks { yMarks(ticks(plot.y), length: 5) }
-            if plot.y.highDisplay.minorTicks { yMarks(minorTicks(plot.y), length: 3) }
+            if plot.x.highDisplay.majorTicks { xMarks(xTicks, length: 5) }
+            if plot.x.highDisplay.minorTicks { xMarks(xMinorTicks, length: 3) }
+            if plot.y.highDisplay.majorTicks { yMarks(ticks(plot.y, scale: bubbles?.y), length: 5) }
+            if plot.y.highDisplay.minorTicks { yMarks(minorTicks(plot.y, scale: bubbles?.y), length: 3) }
             context.stroke(marks, with: .color(.secondary), lineWidth: 1)
             if plot.x.highDisplay.majorLabels {
-                for value in ticks(plot.x) {
-                    let text = Text(label(plot.x, position: value, scale: bubbles?.x, precision: xPrecision, manualValues: xValues)).font(.caption2).foregroundStyle(.secondary)
+                for value in xLabelPositions {
+                    let text = Text(label(plot.x, position: value, scale: bubbles?.x, precision: xPrecision, manualValues: xValues)).font(printLayout ? .custom("Helvetica", size: 10) : .caption2).foregroundStyle(.secondary)
                     let resolved = context.resolve(text)
                     let width = resolved.measure(in: CGSize(width: size.width, height: size.height)).width
                     let x = min(max(frame.minX + frame.width * value, width / 2), size.width - width / 2)
@@ -380,10 +543,24 @@ struct MarginalPlotView: View {
                 }
             }
             if plot.y.highDisplay.majorLabels {
-                for value in ticks(plot.y) {
-                    let text = Text(label(plot.y, position: value, scale: bubbles?.y, precision: yPrecision, manualValues: yValues)).font(.caption2).foregroundStyle(.secondary)
+                for value in yLabelPositions {
+                    let text = Text(label(plot.y, position: value, scale: bubbles?.y, precision: yPrecision, manualValues: yValues)).font(printLayout ? .custom("Helvetica", size: 10) : .caption2).foregroundStyle(.secondary)
                     context.draw(text, at: CGPoint(x: frame.maxX + 7, y: frame.maxY - frame.height * value), anchor: .leading)
                 }
+            }
+            for item in inlineXReferenceLabels {
+                let text = context.resolve(Text(verbatim: item.text).font(printLayout ? .custom("Helvetica", size: 10) : .caption2).foregroundStyle(item.color))
+                let width = text.measure(in: size).width
+                let x = min(max(frame.minX + frame.width * item.position, width / 2), size.width - width / 2)
+                let y = frame.minY - (plot.x.highDisplay.majorLabels ? 24 : 7)
+                context.draw(text, at: CGPoint(x: x, y: y), anchor: .bottom)
+            }
+            for item in inlineYReferenceLabels {
+                let text = context.resolve(Text(verbatim: item.text).font(printLayout ? .custom("Helvetica", size: 10) : .caption2).foregroundStyle(item.color))
+                let height = text.measure(in: size).height
+                let y = min(max(frame.maxY - frame.height * item.position, height / 2), size.height - height / 2)
+                let x = frame.maxX + 7 + (plot.y.highDisplay.majorLabels ? rightLabelWidth + 4 : 0)
+                context.draw(text, at: CGPoint(x: x, y: y), anchor: .leading)
             }
         }.accessibilityLabel(description).accessibilityHidden(description.isEmpty).allowsHitTesting(false)
     }
@@ -459,7 +636,7 @@ struct MarginalPlotView: View {
                     let point = plot.points[index]
                     let center = position(point.x, point.y)
                     guard center.x.isFinite, center.y.isFinite else { continue }
-                    context.draw(Text(label).font(.caption2), at: center)
+                    context.draw(Text(label).font(printLayout ? .custom("Helvetica", size: 10) : .caption2), at: center)
                 }
                 drawBrush(context)
                 return
@@ -496,9 +673,11 @@ struct MarginalPlotView: View {
             }
             for (index, path) in marks.enumerated() {
                 let key = keys[index]
-                let color = key.style?.color.flatMap(GraphSessionColor.color) ?? seriesColor(key.group)
-                context.fill(path, with: .color(color.opacity(0.88)))
-                context.stroke(outlines[index], with: .color(color.opacity(0.88)), lineWidth: 1.2)
+                let savedColor = key.style?.color == nil ? symbolColor : nil
+                let color = key.style?.color.flatMap(GraphSessionColor.color) ?? savedColor ?? seriesColor(key.group)
+                let opacity = savedColor == nil ? 0.88 : 1.0
+                context.fill(path, with: .color(color.opacity(opacity)))
+                context.stroke(outlines[index], with: .color(color.opacity(opacity)), lineWidth: 1.2)
             }
             drawBrush(context)
         }
@@ -510,11 +689,18 @@ struct MarginalPlotView: View {
         let style: MarginalPlot.SymbolStyle?
     }
 
-    private func tickValues(_ axis: MarginalPlot.Axis) -> [Double: Double] {
-        guard bubbles == nil else { return [:] }
+    private func tickValues(_ axis: MarginalPlot.Axis, scale: BubblePlot.Axis? = nil) -> [Double: Double] {
+        if let scale, let count = axis.majorTickCount {
+            return Dictionary(uniqueKeysWithValues: (0..<count).map { index in
+                let position = Double(index) / Double(count - 1)
+                return (position, scale.value(at: position))
+            })
+        }
         guard axis.ticks != nil || axis.majorTickCount != nil || axis.dateDisplay == nil else { return [:] }
-        let values = axisTicks(axis)
-        return Dictionary(values.map { (marginalCoordinate($0, in: axis.domain), $0) }, uniquingKeysWith: { first, _ in first })
+        guard scale == nil || axis.ticks != nil || axis.majorTickCount != nil else { return [:] }
+        let values = axisTicks(axis, scale: scale)
+        let pairs = values.map { (scale?.position($0) ?? marginalCoordinate($0, in: axis.domain), $0) }.filter { $0.0.isFinite }
+        return Dictionary(pairs, uniquingKeysWith: { first, _ in first })
     }
 
     private func axisValue(_ axis: MarginalPlot.Axis, position: Double, scale: BubblePlot.Axis?, manualValues: [Double: Double]) -> Double {
@@ -523,7 +709,7 @@ struct MarginalPlotView: View {
 
     private func labelPrecision(_ axis: MarginalPlot.Axis, scale: BubblePlot.Axis?, manualValues: [Double: Double]) -> Int {
         guard axis.dateDisplay == nil else { return 6 }
-        let values = Set(ticks(axis).map { axisValue(axis, position: $0, scale: scale, manualValues: manualValues) })
+        let values = Set(ticks(axis, scale: scale).map { axisValue(axis, position: $0, scale: scale, manualValues: manualValues) })
         for digits in 6...17 {
             let format = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...digits))
             let labels = values.map { $0.formatted(format) }
@@ -547,9 +733,10 @@ private struct Margin: ChartContent {
     let style: MarginalPlot.Style
     let horizontal: Bool
     let accent: Color
+    let fill: Color?
     let showsLabels: Bool
     let offset: Double
-    var start: Double { 1.06 + offset }
+    var start: Double { (style == .histogram ? 1 : 1.06) + offset }
     var end: Double { 1.30 + offset }
 
     var visible: Bool { axis.box != nil || !axis.bins.isEmpty }
@@ -579,7 +766,7 @@ private struct Margin: ChartContent {
                 if high > 0 && low < 1 {
                     band(max(0, low), min(1, high),
                          start, elevation(Double(bin.count) / Double(largest)))
-                        .foregroundStyle(accent.opacity(0.5))
+                        .foregroundStyle(fill ?? accent.opacity(0.5))
                         .accessibilityLabel("Частота \(bin.count)")
                         .annotation(position: horizontal ? .top : .trailing, spacing: 1) {
                             if showsLabels && index.isMultiple(of: max(1, (axis.bins.count + 7) / 8)) {

@@ -3,6 +3,31 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class ExcelWorkbookTests: XCTestCase {
+    func testWSAVEWithXLSXIncludesInactiveWorksheetsInOrder() throws {
+        let first = Worksheet(id: 1, name: "A/B", rowCount: 1,
+                              columns: [Column(id: "C1", name: "Number", kind: .numeric, values: [.number(12.5)])])
+        let second = Worksheet(id: 2, name: "a:b", rowCount: 2,
+                               columns: [Column(id: "C1", name: "Label", kind: .text, values: [.text("А;Б"), .missing]),
+                                         Column(id: "C2", name: "Day", kind: .dateSerial,
+                                                values: [.number(45000), .number(45002)], dateDisplay: .date)])
+        let workbook = Workbook(name: "Two sheets", sheets: [first, second])
+        for headers in [true, false] {
+            let suffix = headers ? "." : ";\nNOVNAMES."
+            let output = try SessionCommands.execute("WSAVE \"two sheets\";\nFTYPE;\nXLSX" + suffix,
+                                                     workbook: workbook, sheetID: second.id,
+                                                     execDirectory: FileManager.default.temporaryDirectory)
+            XCTAssertNil(output.issue)
+            let excel = try ExcelWorkbook(data: XCTUnwrap(output.worksheetExports.first).data, name: workbook.name)
+            XCTAssertEqual(excel.sheets.map(\.name), ["A-B", "a-b (2)"])
+            var selections = excel.sheets.map(ExcelWorkbook.Selection.init)
+            for index in selections.indices { selections[index].hasHeaders = headers }
+            let restored = try excel.workbook(selections)
+            XCTAssertEqual(restored.sheets.map { $0.columns.map(\.values) }, workbook.sheets.map { $0.columns.map(\.values) })
+            XCTAssertEqual(restored.sheets.map { $0.columns.map(\.kind) }, workbook.sheets.map { $0.columns.map(\.kind) })
+            XCTAssertEqual(restored.sheets.last?.columns.last?.dateDisplay, .date)
+        }
+    }
+
     func testWSAVEWithXLSXPreservesWorksheetValuesAndTypes() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -97,6 +122,31 @@ final class ExcelWorkbookTests: XCTestCase {
         XCTAssertThrowsError(try WorkbookReading.openProject(file))
     }
 
+    func testInternalWorksheetAndUnrelatedExternalLink() throws {
+        let link = #"<Relationship Id="link" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.invalid/" TargetMode="External"/>"#
+        let data = try fixture(target: "../custom/worksheets/measurements.xml", mode: "Internal", extra: link)
+        let book = try ExcelWorkbook(data: data, name: "Links")
+        XCTAssertEqual(book.sheets.map(\.name), ["Measurements", "Empty"])
+        let first = try XCTUnwrap(book.sheets.first)
+        XCTAssertEqual(book.columnName(sheetID: first.id, row: 2, column: 3), "12.5")
+    }
+
+    func testRejectsUnknownModesAndExternalWorksheets() throws {
+        for mode in ["external", "Nested", "External"] {
+            let data = try fixture(mode: mode)
+            XCTAssertThrowsError(try ExcelWorkbook(data: data, name: "Mode"), mode)
+        }
+    }
+
+    func testRejectsRepeatedWorksheetEvenThroughDifferentRelationships() throws {
+        let repeated = try fixture(secondID: "data")
+        XCTAssertThrowsError(try ExcelWorkbook(data: repeated, name: "Repeated"))
+        let alias = try fixture(target: "worksheets/%65mpty.xml")
+        XCTAssertThrowsError(try ExcelWorkbook(data: alias, name: "Alias"))
+        let duplicate = try fixture(extra: #"<Relationship Id="data" Type="customXml" Target="item.xml"/>"#)
+        XCTAssertThrowsError(try ExcelWorkbook(data: duplicate, name: "Duplicate"))
+    }
+
     func testExternalDataTransfersRawExcelRangeWithAppendAndReplace() throws {
         let source = try ExcelWorkbook(data: fixture(), name: "Transfer")
         let worksheet = try XCTUnwrap(source.sheets.first)
@@ -128,7 +178,9 @@ final class ExcelWorkbookTests: XCTestCase {
         XCTAssertEqual(target.columns[2].values, [.number(12.5), .missing, .missing, .missing])
     }
 
-    private func fixture(target: String = "worksheets/measurements.xml") throws -> Data {
+    private func fixture(target: String = "worksheets/measurements.xml", mode: String? = nil,
+                         secondID: String = "empty", extra: String = "") throws -> Data {
+        let targetMode = mode.map { " TargetMode=\"\($0)\"" } ?? ""
         let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
         let package = "http://schemas.openxmlformats.org/package/2006/relationships"
         let document = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -138,14 +190,15 @@ final class ExcelWorkbookTests: XCTestCase {
             """,
             "custom/workbook.xml": """
             <workbook xmlns="\(main)" xmlns:r="\(document)"><workbookPr date1904="1"/><sheets>
-              <sheet name="Measurements" sheetId="42" r:id="data"/><sheet name="Empty" sheetId="17" r:id="empty"/>
+              <sheet name="Measurements" sheetId="42" r:id="data"/><sheet name="Empty" sheetId="17" r:id="\(secondID)"/>
             </sheets></workbook>
             """,
             "custom/_rels/workbook.xml.rels": """
             <Relationships xmlns="\(package)">
-              <Relationship Id="data" Type="\(document)/worksheet" Target="\(target)"/>
+              <Relationship Id="data" Type="\(document)/worksheet" Target="\(target)"\(targetMode)/>
               <Relationship Id="empty" Type="\(document)/worksheet" Target="/custom/worksheets/empty.xml"/>
               <Relationship Id="style" Type="\(document)/styles" Target="style.xml"/>
+              \(extra)
               <Relationship Id="strings" Type="\(document)/sharedStrings" Target="strings.xml"/>
             </Relationships>
             """,

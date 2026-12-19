@@ -49,7 +49,7 @@ public struct MarginalPlot {
         public let size: Double?
     }
 
-    public struct AxisDisplay: Equatable, Sendable {
+    public struct AxisDisplay: Codable, Equatable, Sendable {
         public let line: Bool
         public let majorTicks: Bool
         public let majorLabels: Bool
@@ -141,14 +141,15 @@ public struct MarginalPlot {
 
     public init?(importedGraph graph: MinitabProjectGraph) {
         guard graph.marginalHistogram == true, let xy = graph.xy, xy.series.count == 1,
-              !xy.connected, xy.referenceX == nil, xy.referenceY == nil,
+              !xy.connected, xy.referenceX == nil, xy.referenceY == nil, xy.marginalReferencesIncomplete != true,
               xy.equalityLine != true, xy.separatePanels != true,
               xy.xBounds?.isValid != false, xy.yBounds?.isValid != false,
               (xy.xBounds == nil) == (xy.yBounds == nil),
               let histograms = graph.histograms, histograms.count == 2,
               histograms[0].xAxis == xy.xAxis, histograms[1].xAxis == xy.yAxis,
               histograms.allSatisfy({ $0.panels.count == 1 && $0.panels[0].fit.isEmpty }) else { return nil }
-        let scatter = MinitabProjectTable(section: Section.scatter.rawValue, title: "1 0 - - 0 0",
+        let scatter = MinitabProjectTable(section: Section.scatter.rawValue,
+            title: "1 0 - - \(xy.xGrid == true ? 1 : 0) \(xy.yGrid == true ? 1 : 0)",
             headers: [xy.xAxis, xy.yAxis, "Частота"],
             rows: xy.series[0].points.map { [.number($0.x), .number($0.y), .number(1)] })
         func panel(_ section: Section, _ histogram: MinitabProjectGraph.Histogram) -> MinitabProjectTable {
@@ -156,10 +157,37 @@ public struct MarginalPlot {
                 rows: histogram.panels[0].bins.map { [.number($0.lower), .number($0.upper), .number(Double($0.count))] })
         }
         var tables = [scatter, panel(.x, histograms[0]), panel(.y, histograms[1])]
+        for (section, references) in [(Section.xReferences, xy.xReferenceValues), (.yReferences, xy.yReferenceValues)] {
+            if let references, !references.isEmpty {
+                tables.append(.init(section: section.rawValue, title: nil, headers: Self.referenceHeader,
+                                    rows: references.map { [.number($0)] }))
+            }
+        }
+        let captions = (xy.subtitles ?? []).map { [Cell.text("SUBTITLE"), .text($0)] }
+            + (xy.footnotes ?? []).map { [Cell.text("FOOTNOTE"), .text($0)] }
+        if !captions.isEmpty {
+            tables.append(.init(section: Section.decoration.rawValue, title: nil, headers: ["Тип", "Текст"], rows: captions))
+        }
+        for (section, x, y, fallback) in [
+            (Section.lowDisplay, xy.xLowDisplay, xy.yLowDisplay, AxisDisplay.lowDefault),
+            (.highDisplay, xy.xHighDisplay, xy.yHighDisplay, AxisDisplay.highDefault)
+        ] where x != nil || y != nil {
+            tables.append(.init(section: section.rawValue, title: nil, headers: Self.lowDisplayHeaders,
+                                rows: [(x ?? fallback).cells + (y ?? fallback).cells]))
+        }
+        if xy.markerType != nil || xy.markerSize != nil {
+            tables.append(.init(section: Section.symbol.rawValue, title: nil, headers: ["Тип", "Цвет", "Размер"],
+                                rows: [[xy.markerType.map { .number(Double($0)) } ?? .missing, .missing,
+                                        xy.markerSize.map(Cell.number) ?? .missing]]))
+        }
         if let x = xy.xBounds, let y = xy.yBounds, x.isValid, y.isValid {
             tables.append(.init(section: Section.scale.rawValue, title: nil,
                 headers: ["X от", "X до", "Y от", "Y до"],
                 rows: [[.number(x.lower), .number(x.upper), .number(y.lower), .number(y.upper)]]))
+        }
+        for (section, ticks) in [(Section.xTicks, xy.xTicks), (.yTicks, xy.yTicks)] {
+            if let ticks { tables.append(.init(section: section.rawValue, title: nil, headers: Self.referenceHeader,
+                                              rows: ticks.map { [.number($0)] })) }
         }
         self.init(tables: tables)
     }
@@ -464,12 +492,14 @@ public struct MarginalPlot {
     }
 
     static func tables(x: Column, y: Column, frequency: Column?, selectedRows: Set<Int>?, exclude: Bool,
-                       options: Options, cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
+                       options: Options, sourceRowIndices: [Int]? = nil,
+                       cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
         guard minorGridFits(options.xMinorTickCount, majorCount: options.xTicks?.count ?? options.xMajorTickCount ?? 16, enabled: options.xMinorGrid || options.xLowDisplay?.minorTicks == true || options.xHighDisplay?.minorTicks == true),
               minorGridFits(options.yMinorTickCount, majorCount: options.yTicks?.count ?? options.yMajorTickCount ?? 16, enabled: options.yMinorGrid || options.yLowDisplay?.minorTicks == true || options.yHighDisplay?.minorTicks == true) else {
             throw SigmaError.invalid("Слишком много дополнительных отметок или линий сетки. Уменьшите число основных или дополнительных делений.")
         }
         let length = x.dataRowCount
+        guard sourceRowIndices == nil || sourceRowIndices?.count == length else { throw Statistics.rangeError }
         guard x.kind != .text, y.kind != .text, length == y.dataRowCount,
               frequency == nil || (frequency?.kind == .numeric && frequency?.dataRowCount == length) else {
             throw SigmaError.invalid("Столбцы X, Y и частот должны содержать одинаковое число строк. Для осей выберите числовые столбцы или даты.")
@@ -519,7 +549,7 @@ public struct MarginalPlot {
                 }
             }
             points.append(.init(x: x, y: y, count: count, group: group))
-            sourceRows.append([.number(Double(row + 1))])
+            sourceRows.append([.number(Double((sourceRowIndices?[row] ?? row) + 1))])
         }
         guard !points.isEmpty else { throw SigmaError.invalid("Для графика нужна хотя бы одна полная пара X и Y.") }
         if grouping {

@@ -171,8 +171,8 @@ public enum SessionCommands {
     private typealias Token = SessionSyntax.Token
 
     private static func worksheetTextExportOptions(_ clauses: ArraySlice<SessionSyntax.Line>, separator: Character,
-                                                   utf16: Bool) throws -> DelimitedWorkbook.WriteOptions {
-        var options = DelimitedWorkbook.WriteOptions(separator: separator, utf16: utf16)
+                                                   encoding: String.Encoding) throws -> DelimitedWorkbook.WriteOptions {
+        var options = DelimitedWorkbook.WriteOptions(separator: separator, encoding: encoding, minitabWorksheet: true)
         let lines = Array(clauses)
         var position = 0
         var seen = Set<String>()
@@ -944,13 +944,18 @@ public enum SessionCommands {
                             throw SigmaError.invalid("Для XLSX доступен только NOVNAMES без аргументов.")
                         }
                         suffix = "xlsx"
-                    case "U8CSV", "UCSV", "U8TEXT", "UTEXT":
+                    case "CSV", "TEXT", "U8CSV", "UCSV", "U8TEXT", "UTEXT":
                         let csv = format[1].hasSuffix("CSV")
                         suffix = csv ? "csv" : "txt"
+                        let encoding: String.Encoding = switch format[1] {
+                        case "CSV", "TEXT": .windowsCP1251
+                        case "UCSV", "UTEXT": .utf16LittleEndian
+                        default: .utf8
+                        }
                         delimited = try worksheetTextExportOptions(clauses.dropFirst(2), separator: csv ? "," : "\t",
-                                                                  utf16: !format[1].hasPrefix("U8"))
+                                                                  encoding: encoding)
                     default:
-                        throw SigmaError.invalid("Для FTYPE доступны форматы XLSX, U8CSV, UCSV, U8TEXT и UTEXT.")
+                        throw SigmaError.invalid("Для FTYPE доступны форматы XLSX, CSV, TEXT, U8CSV, UCSV, U8TEXT и UTEXT.")
                     }
                 }
                 let path = name.value.replacingOccurrences(of: "\\", with: "/")
@@ -966,7 +971,8 @@ public enum SessionCommands {
                 if let delimited {
                     data = try DelimitedWorkbook.encode(sheet, options: delimited, cancellation: cancellation)
                 } else if suffix == "xlsx" {
-                    data = try ExcelWorksheetWriting.encode(sheet, includesHeaders: format.last != "NOVNAMES", cancellation: cancellation)
+                    data = try ExcelWorksheetWriting.encode(working.sheets, includesHeaders: format.last != "NOVNAMES",
+                                                            cancellation: cancellation)
                 } else {
                     data = try MinitabWorksheetWriting.encode(sheet, runs: availableModels + reports,
                                                                manualFormulas: working.usesManualFormulas)
@@ -4476,7 +4482,7 @@ public enum SessionCommands {
             case "NOFRAME":
                 guard tokens.isEmpty else { throw invalid }
                 noFrame = true
-            case "NOSEPSUBTITLE", "NODSUBTITLE":
+            case "NOSEPSUBTITLE", "NODSUBTITLE", "NODTITLE":
                 guard tokens.isEmpty else { throw invalid }
             case "SAME":
                 let axes = try tokens.map { try seriesInteger($0, sheet: sheet) }
@@ -4608,7 +4614,9 @@ public enum SessionCommands {
                                      scale: scale ?? .percent, fit: hasFit ? family ?? .normal : nil,
                                      parameters: parameters, omitMissing: omitMissing,
                                      selectedRows: rows, referenceRequests: referenceRequests,
-                                     graphTitle: customTitle, xAxisLabel: axisLabels[1], yAxisLabel: axisLabels[2],
+                                     graphTitle: customTitle ?? (!seen.contains("NODTITLE") && input.count == 1 && panelColumns == nil
+                                         ? "Эмпирическая функция распределения " + columns[0].name : nil),
+                                     xAxisLabel: axisLabels[1], yAxisLabel: axisLabels[2],
                                      subtitles: subtitles + (seen.isDisjoint(with: ["NOSEPSUBTITLE", "NODSUBTITLE"]) ? (groupSubtitle.map { [$0] } ?? []) : []), footnotes: footnotes,
                                      xReferenceLines: xReferenceLines, yReferenceLines: yReferenceLines, majorGrid: majorGrid, noFrame: noFrame,
                                      scaleLimits: localLimits, tickPositions: tickPositions, tickCounts: tickCounts,
@@ -4819,12 +4827,13 @@ public enum SessionCommands {
             guard let family else { throw SigmaError.invalid("После DISTRIBUTION укажите распределение и его параметры.") }
             var shade: ProbabilityDistributionPlot.Shade?
             if let region {
+                let usesX = byX ?? false
                 guard boundaries.count == (region == .middle ? 2 : 1),
-                      (byX == true || boundaries.allSatisfy({ $0 > 0 && $0 < 1 })),
-                      (region != .middle || boundaries[0] <= boundaries[1]) else {
+                      (usesX || boundaries.allSatisfy({ $0 > 0 && $0 < 1 })),
+                      (region != .middle || (usesX ? boundaries[0] <= boundaries[1] : boundaries[0] < 1 - boundaries[1])) else {
                     throw SigmaError.invalid("Проверьте границы области. Вероятности задаются числами между 0 и 1.")
                 }
-                shade = .init(region: region, byX: byX ?? false, values: boundaries)
+                shade = .init(region: region, byX: usesX, values: boundaries)
             }
             let first = parameters.first ?? family.defaults.first
             let second = parameters.dropFirst().first ?? family.defaults.second
@@ -5213,7 +5222,7 @@ public enum SessionCommands {
             let repeatable = ["AXLABEL", "REFERENCE", "MGRID", "NOMGRID", "NOGRID"].contains(clause.verb)
                 || (!isBubble && ["SUBTITLE", "FOOTNOTE"].contains(clause.verb))
                 || ["SCALE", "MIN", "MAX"].contains(clause.verb)
-                || (!isBubble && ["TICK", "NMAJOR", "NMINOR", "LDISPLAY", "HDISPLAY"].contains(clause.verb))
+                || ["TICK", "NMAJOR", "NMINOR", "LDISPLAY", "HDISPLAY"].contains(clause.verb)
                 || (isBubble && ["LOGS", "LOGE"].contains(clause.verb))
             guard repeatable || used.insert(clause.verb).inserted else { throw invalid }
             guard pendingExclusion == nil || ["ROWS", "WHERE"].contains(clause.verb) else { throw invalid }
@@ -5388,7 +5397,7 @@ public enum SessionCommands {
                 guard (1...2).contains(axis) else { throw invalid }
                 currentAxis = axis
             case "TICK":
-                guard !isBubble, let axis = currentAxis, !args.isEmpty,
+                guard let axis = currentAxis, !args.isEmpty,
                       (axis == 1 ? options.xTicks : options.yTicks) == nil,
                       (axis == 1 ? options.xMajorTickCount : options.yMajorTickCount) == nil else { throw invalid }
                 let values: [Double]
@@ -5407,7 +5416,7 @@ public enum SessionCommands {
                 guard (1...2048).contains(values.count), values.allSatisfy(\.isFinite) else { throw invalid }
                 if axis == 1 { options.xTicks = values } else { options.yTicks = values }
             case "NMAJOR":
-                guard !isBubble, let axis = currentAxis, args.count == 1,
+                guard let axis = currentAxis, args.count == 1,
                       (axis == 1 ? options.xTicks : options.yTicks) == nil,
                       (axis == 1 ? options.xMajorTickCount : options.yMajorTickCount) == nil else { throw invalid }
                 let count = try seriesInteger(args[0], sheet: sheet)
@@ -5415,14 +5424,14 @@ public enum SessionCommands {
                 guard (2...2048).contains(count) else { throw invalid }
                 if axis == 1 { options.xMajorTickCount = count } else { options.yMajorTickCount = count }
             case "NMINOR":
-                guard !isBubble, let axis = currentAxis, args.count == 1,
+                guard let axis = currentAxis, args.count == 1,
                       (axis == 1 ? options.xMinorTickCount : options.yMinorTickCount) == nil else { throw invalid }
                 let count = try seriesInteger(args[0], sheet: sheet)
                 guard (0...WorkbookReading.maxCells).contains(count) else { throw invalid }
                 if axis == 1 { options.xMinorTickCount = count } else { options.yMinorTickCount = count }
             case "LDISPLAY", "HDISPLAY":
                 let high = clause.verb == "HDISPLAY"
-                guard !isBubble, let axis = currentAxis, args.count == 4,
+                guard let axis = currentAxis, args.count == 4,
                       (high ? (axis == 1 ? options.xHighDisplay : options.yHighDisplay)
                             : (axis == 1 ? options.xLowDisplay : options.yLowDisplay)) == nil else { throw invalid }
                 let values = try args.map { try seriesInteger($0, sheet: sheet) }
@@ -5528,7 +5537,8 @@ public enum SessionCommands {
                                   worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
             run.minitabTables = try BubblePlot.tables(x: x, y: y, size: sizeColumn, selection: selection,
                                                      scatter: options, options: bubbles, cancellation: cancellation)
-            var sourceIDs = sources.map(\.id) + referenceSources.map(\.id).filter { id in !sources.contains(where: { $0.id == id }) }
+            var sourceIDs = sources.map(\.id)
+            for id in (tickSources + referenceSources).map(\.id) where !sourceIDs.contains(id) { sourceIDs.append(id) }
             for axis in [1, 2] {
                 if let id = labelSources[axis], !sourceIDs.contains(id) { sourceIDs.append(id) }
             }
@@ -6796,6 +6806,31 @@ public enum SessionCommands {
                                               recordSources: { sources = $0 })
         }
         return (options, selection.include ? rows : IndexSet(integersIn: 0..<sheet.rowCount).subtracting(rows), sources)
+    }
+
+    enum ArchivedECDFFrequency {
+        case none(grouped: Bool), column(Column, grouped: Bool), unresolved
+    }
+
+    static func archivedECDFFrequency(_ lines: [String], sheet: Worksheet, sourceColumns: [String]?) -> ArchivedECDFFrequency {
+        let lines = lines.joined(separator: "\n").split(whereSeparator: \.isNewline)
+        guard let first = lines.first, let main = try? SessionSyntax.read(first, number: 1),
+              main.verb == "ECDF", main.tokens.first?.quoted == false,
+              (lines.count == 1 ? main.ending != .subcommand : main.ending == .subcommand) else { return .unresolved }
+        var result: Column?
+        var grouped = false
+        for (index, text) in lines.dropFirst().enumerated() {
+            guard let line = try? SessionSyntax.read(text, number: index + 2), line.tokens.first?.quoted == false,
+                  line.ending == (index == lines.count - 2 ? .period : .subcommand) else { return .unresolved }
+            if ["CONNECT", "CONN", "DISTRIBUTION", "DIST", "PANEL", "PANE", "SEPARATE", "SEPA"].contains(line.verb),
+               line.tokens.count > 1 { grouped = true }
+            guard ["FREQUENCY", "FREQ"].contains(line.verb) else { continue }
+            guard result == nil, line.tokens.count == 2, let selected = try? column(line.tokens[1], in: sheet),
+                  selected.kind == .numeric, sourceColumns?.contains(selected.id) == true else { return .unresolved }
+            result = selected
+        }
+        if let result { return .column(result, grouped: grouped) }
+        return .none(grouped: grouped)
     }
 
     static func archivedECDFInputs(_ lines: [String], sheet: Worksheet, sourceColumns: [String]) -> [String]? {
@@ -15820,10 +15855,9 @@ public enum SessionCommands {
         let response: Column
         let fit: PredictionFit
         let design: OverlaidContour.Family?
-        if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])),
-               family != .responseSurface {
+        if parts.count == 2, let family = FactorialEffectsPlot.RegressionFamily(rawValue: String(parts[0])) {
             let candidates = models.compactMap { run in
-                let model = family == .definitiveScreening
+                let model = family.isResponseDesign
                     ? OverlaidContour.responseDesignModel(in: run, sheet: sheet, family: family) : family.model(in: run)
                 return model.map { (run, $0) }
             }
@@ -15831,7 +15865,11 @@ public enum SessionCommands {
             let (source, model) = candidates[index - 1]
             guard source.worksheetID == sheet.id, source.worksheetRevision == sheet.dataRevision else { throw invalidModel }
             fit = model
-            design = family == .definitiveScreening ? .definitiveScreening : nil
+            switch family {
+            case .responseSurface: design = .responseSurface
+            case .definitiveScreening: design = .definitiveScreening
+            default: design = nil
+            }
             response = try column(Token(value: model.responseIdentity.id ?? model.responseIdentity.name), in: sheet)
         } else {
             response = try column(selector, in: sheet)
@@ -17241,12 +17279,14 @@ public enum SessionCommands {
         var residualType = 1
         var saveModel = false, noReference = false, explicitGoal = false
         var seen = Set<String>()
-        var writes: [(String, [Token])] = []
+        var storageModel: TaguchiAnalysis.Characteristic?
+        var writes: [(key: String, targets: [Token], model: TaguchiAnalysis.Characteristic?)] = []
         let metrics: [(TaguchiAnalysis.Characteristic, String, String)] = [
             (.sn, "ASN", "GSN"), (.mean, "AMEANS", "GMEANS"), (.slope, "ASLOPES", "GSLOPES"), (.deviation, "ASTDS", "GSTDS")
         ]
-        let stored = ["SNRATIO", "MEANS", "SLOPES", "INTERCEPTS", "STDEVS", "LSTDEVS", "CV",
-                      "FITS", "RESIDUALS", "SRESIDUALS", "TRESIDUALS", "COEFFICIENTS", "HI", "COOKD", "DFITS", "XMATRIX"]
+        let observationStorage = ["SNRATIO", "MEANS", "SLOPES", "INTERCEPTS", "STDEVS", "LSTDEVS", "CV"]
+        let modelStorage = ["FITS", "RESIDUALS", "SRESIDUALS", "TRESIDUALS", "COEFFICIENTS", "HI", "COOKD", "DFITS"]
+        let stored = observationStorage + modelStorage + ["XMATRIX"]
         let keys = ["DESIGN", "DOE", "DYNAMIC", "SREF", "YREF", "NOREF", "EACHREF", "ADJUST", "LOGSTD", "INTSEP", "INTROWS", "INTCOLS"]
             + ["RTYPE", "NODGRAPHS", "GFOURPACK", "GVARIABLE", "GSCATTER"] + MovingAverage.ResidualPlot.allCases.map(\.rawValue)
             + TaguchiAnalysis.Goal.allCases.map(\.rawValue) + metrics.flatMap { [$0.0.tableOption, $0.1, $0.2] } + stored
@@ -17259,8 +17299,22 @@ public enum SessionCommands {
             }
             let error = AtLine(number: clause.number, detail: "Проверьте подкоманду \(clause.verb) для ROBUST.")
             guard !clause.tokens[0].quoted,
-                  let key = keys.first(where: { $0 == word || (word.count == 4 && $0.hasPrefix(word)) }),
-                  seen.insert(key).inserted else { throw error }
+                  let key = keys.first(where: { $0 == word || (word.count == 4 && $0.hasPrefix(word)) }) else { throw error }
+            let parentModel = storageModel
+            storageModel = nil
+            if stored.contains(key) {
+                let output = try expandColumns(args)
+                guard let first = output.first else { throw error }
+                var model = output.count == 1 && modelStorage.contains(key) ? parentModel : nil
+                // The Craft form uses a new name for its shared leverage column.
+                if model != nil, key == "HI", first.quoted, try find(first, in: sheet) == nil { model = nil }
+                guard !writes.contains(where: { $0.key == key && ($0.model == nil || model == nil || $0.model == model) })
+                else { throw error }
+                storageModel = model
+                writes.append((key, output, model))
+                continue
+            }
+            guard seen.insert(key).inserted else { throw error }
             func scalar() throws -> Double {
                 guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
                 return value
@@ -17268,16 +17322,15 @@ public enum SessionCommands {
             if let item = metrics.first(where: { [$0.0.tableOption, $0.1, $0.2].contains(key) }) {
                 guard args.isEmpty else { throw error }
                 if key == item.0.tableOption { tableChoices.insert(item.0) }
-                if key == item.1 { options.models.insert(item.0) }
+                if key == item.1 {
+                    options.models.insert(item.0)
+                    storageModel = item.0
+                }
                 if key == item.2 { options.graphs.insert(item.0) }
             } else if let goal = TaguchiAnalysis.Goal(rawValue: key) {
                 guard args.isEmpty, !explicitGoal else { throw error }
                 options.goal = goal
                 explicitGoal = true
-            } else if stored.contains(key) {
-                let output = try expandColumns(args)
-                guard !output.isEmpty else { throw error }
-                writes.append((key, output))
             } else {
                 switch key {
                 case "DESIGN":
@@ -17332,10 +17385,6 @@ public enum SessionCommands {
         let fourPack = seen.contains("GFOURPACK")
         guard !fourPack || MovingAverage.ResidualPlot.allCases.allSatisfy({ !seen.contains($0.rawValue) })
         else { throw invalid }
-        if !fourPack, let orderColumn {
-            plots.remove(.order)
-            if !graphVariables.contains(where: { $0.id == orderColumn.id }) { graphVariables.append(orderColumn) }
-        }
         let showResidualPlots = !plots.isEmpty || !graphVariables.isEmpty
         let hasFixed = signalReference != nil || responseReference != nil
         guard signalID == nil || !explicitGoal,
@@ -17345,18 +17394,20 @@ public enum SessionCommands {
               !(saveModel || showResidualPlots) || !options.models.isEmpty else { throw invalid }
         if noReference { options.reference = .free }
         else if let averageReference { options.reference = .average(signal: averageReference) }
+        else if let signalReference, responseReference == nil { options.reference = .average(signal: signalReference) }
         else { options.reference = .fixed(signal: signalReference ?? 0, response: responseReference ?? 0) }
         options.terms = terms
         options.tables = tableChoices
         let result = try TaguchiAnalysis.analyze(sheet, responseIDs: responseIDs, factorIDs: factorIDs, signalID: signalID,
                                                  options: options, cancellation: cancellation)
         // Output storage changes the draft revision before the workbook evaluates whether to preserve it.
-        let savedStorage = Set(writes.compactMap { key, _ in
+        let savedStorage = Set(writes.compactMap { key, _, _ in
             TaguchiAnalysis.Storage(rawValue: key == "COOKD" ? "COOK" : key)
         })
         sheet.rememberTaguchiAnalysis(responses: responseIDs, factors: factorIDs, signal: signalID, options: options,
                                       residuals: .init(type: residualType, fourPack: fourPack, plots: plots,
-                                                       variableIDs: graphVariables.map(\.id)), storage: savedStorage)
+                                                       variableIDs: graphVariables.map(\.id)), storage: savedStorage,
+                                      orderID: orderColumn?.id)
         var values: [Column] = [], destinations: [Token] = [], matrixID: Int?
         let fits = TaguchiAnalysis.Characteristic.allCases.compactMap { result.fits[$0] }
         func commonDesignFit() throws -> LinearRegressionResult {
@@ -17372,7 +17423,7 @@ public enum SessionCommands {
                   Double(degreesOfFreedom) > residual * residual else { return nil }
             return residual * sqrt(Double(degreesOfFreedom - 1) / (Double(degreesOfFreedom) - residual * residual))
         }
-        for (key, targets) in writes {
+        for (key, targets, model) in writes {
             try cancellation()
             if key == "XMATRIX" {
                 guard targets.count == 1,
@@ -17393,7 +17444,7 @@ public enum SessionCommands {
                 continue
             }
             let output: [[Cell]]
-            if ["SNRATIO", "MEANS", "SLOPES", "INTERCEPTS", "STDEVS", "LSTDEVS", "CV"].contains(key) {
+            if observationStorage.contains(key) {
                 guard signalID != nil || !["SLOPES", "INTERCEPTS"].contains(key),
                       signalID == nil || !["MEANS", "CV"].contains(key) else { throw invalid }
                 var data = Array(repeating: Cell.missing, count: sheet.rowCount)
@@ -17412,8 +17463,14 @@ public enum SessionCommands {
                 }
                 output = [data]
             } else {
-                guard !fits.isEmpty else { throw invalid }
-                let selectedFits = key == "HI" && targets.count == 1 ? [try commonDesignFit()] : fits
+                let selectedFits: [LinearRegressionResult]
+                if let model {
+                    guard let fit = result.fits[model] else { throw invalid }
+                    selectedFits = [fit]
+                } else {
+                    guard !fits.isEmpty else { throw invalid }
+                    selectedFits = key == "HI" && targets.count == 1 ? [try commonDesignFit()] : fits
+                }
                 output = selectedFits.map { fit in
                     if key == "COEFFICIENTS" { return fit.coefficients.map { .number($0.estimate) } }
                     var cells = Array(repeating: Cell.missing, count: sheet.rowCount)
@@ -17436,7 +17493,7 @@ public enum SessionCommands {
                 }
             }
             guard output.count == targets.count else { throw invalid }
-            values += output.map { Column(id: "", name: "", kind: .numeric, values: $0) }
+            values += output.map { Column(id: "", name: "", kind: .numeric, values: $0, storedRowCount: $0.count) }
             destinations += targets
         }
         var report = result.report(in: sheet)
@@ -17456,14 +17513,42 @@ public enum SessionCommands {
                     default: residuals[source] = row.residual
                     }
                 }
+                guard residuals.contains(where: { $0?.isFinite == true }) else {
+                    let note = "Графики остатков (\(characteristic.title)) недоступны: модель не дала остатков выбранного типа."
+                    report.minitabOutputText = (report.minitabOutputText ?? []) + [note]
+                    continue
+                }
+                let orderRanks = plots.contains(.order) ? taguchiResidualOrder(residuals, by: orderColumn) : nil
                 try BalancedANOVA.addResiduals(fits: fitted, residuals: residuals, response: characteristic.title,
                                                to: &report, plots: plots, variables: graphVariables,
-                                               fourPack: fourPack, orderAxis: fourPack ? orderColumn : nil)
+                                               fourPack: fourPack, orderRanks: orderRanks)
+            }
+        }
+        if writes.contains(where: { $0.model != nil }) {
+            // Grouped diagnostics can appear before lower-numbered worksheet outputs.
+            let numbers = destinations.compactMap { $0.quoted ? nil : columnNumber($0.value) }
+            for number in Set(numbers).sorted() {
+                _ = try destination(Token(value: "C\(number)"), in: &sheet)
             }
         }
         let last = try storeRectangularResults(values, in: &sheet, at: destinations)
         if saveModel { report.taguchiModels = result.savedModels }
         return ([report], last ?? matrixID.map { "M\($0)" })
+    }
+
+    private static func taguchiResidualOrder(_ residuals: [Double?], by column: Column?) -> [Cell] {
+        let rows = residuals.indices.filter { residuals[$0] != nil }
+        let sortedRows = column.map { column in
+            rows.map { row -> (value: Double, row: Int) in
+                guard column.values.indices.contains(row), let value = column.values[row].number, value.isFinite else {
+                    return (.infinity, row)
+                }
+                return (value, row)
+            }.sorted { ($0.value, $0.row) < ($1.value, $1.row) }.map(\.row)
+        } ?? rows
+        var ranks = Array(repeating: Cell.missing, count: residuals.count)
+        for (index, row) in sortedRows.enumerated() { ranks[row] = .number(Double(index + 1)) }
+        return ranks
     }
 
     private static func taguchiPrediction(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
@@ -22998,7 +23083,7 @@ public enum SessionCommands {
                 statistic = option
             }
         }
-        guard let rows, let columns, let statistic else {
+        guard let rows, let columns, let statistic = statistic ?? (response == nil ? .count : nil) else {
             throw SigmaError.invalid("Для HMAP задайте показатель, RVARIABLE и CVARIABLE.")
         }
         return try HeatmapAnalysis.report(in: sheet, rows: rows, columns: columns, response: response,

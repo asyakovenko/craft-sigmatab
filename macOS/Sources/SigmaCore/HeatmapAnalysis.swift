@@ -51,11 +51,13 @@ public enum HeatmapAnalysis {
                               worksheetRevision: sheet.dataRevision, inputs: sources.map(\.name), metrics: [])
         run.minitabGraphs = [.init(title: title, heatmap: heatmap)]
         run.minitabSourceColumns = sources.map(\.id)
-        run.minitabCommandLines = [
-            "HMAP" + (response.map { " " + $0.id } ?? "") + ";\n", statistic.rawValue + ";\n",
+        var command = ["HMAP" + (response.map { " " + $0.id } ?? "") + ";\n"]
+        if response != nil { command.append(statistic.rawValue + ";\n") }
+        command += [
             "RVARIABLE \(rows.id);\n", "CVARIABLE \(columns.id);\n", "GRADIENT;\n",
             "DIVERGING" + (center.map { " " + String($0) } ?? "") + ".\n"
         ]
+        run.minitabCommandLines = command
         return run
     }
 

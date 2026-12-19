@@ -10,6 +10,8 @@ struct WorksheetEditor: View {
     @Environment(\.openWindow) private var presentWindow
     @AppStorage(WorkspaceToolbar.visibilityKey) private var toolbarVisibility = WorkspaceToolbar.defaultVisibility
     @AppStorage(WorkspaceToolbarLayout.storageKey) private var toolbarData = Data()
+    @State private var findQuery = ""
+    @State private var findRequest: WorkspaceWorksheetToolbarRequest?
     @State private var showsDestination = false
     @State private var destinationRow = ""
     @State private var destinationColumn = ""
@@ -24,6 +26,9 @@ struct WorksheetEditor: View {
     @State private var highlightText = ""
     @State private var formatColumn: Column?
     @State private var orderColumn: Column?
+    @State private var beforeColumn: String?
+    @State private var movingColumns = Set<String>()
+    @State private var showsMoveColumns = false
     @State private var kind = Column.Kind.numeric
 
     private enum NameForm: Identifiable {
@@ -94,6 +99,11 @@ struct WorksheetEditor: View {
                !WorkspaceToolbarLayout.load(toolbarData).items(for: .worksheet).actions.isEmpty {
                 worksheetToolbar
             }
+            if findRequest != nil {
+                WorksheetFindBar(workspace: workspace, sheet: sheet, query: $findQuery, request: $findRequest) { position in
+                    revealCell = .init(sheetID: sheet.id, row: position.row, columnID: position.columnID, focusesCell: false)
+                }
+            }
             Divider()
             SheetTable(sheet: sheet, models: workspace.project?.runs ?? [], brushedRows: brushed,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
@@ -142,7 +152,8 @@ struct WorksheetEditor: View {
             }.padding(19).frame(width: 360)
         }
         .sheet(isPresented: $describesSheet) {
-            DescriptionForm(title: "Описание · " + sheet.name, description: sheet.sheetDescription) { description in
+            DescriptionForm.worksheet(sheet, projectURL: workspace.projectURL) { [projectID = workspace.projectID] description in
+                guard workspace.projectID == projectID else { return }
                 workspace.editSheet(sheet.id, action: "Описание листа") { $0.sheetDescription = description }
             }
         }
@@ -185,11 +196,42 @@ struct WorksheetEditor: View {
                 }
             }
         }
+        .sheet(isPresented: $showsMoveColumns) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Переместить столбцы").font(.headline)
+                Text("Выберите один или несколько столбцов. Номера и ссылки в формулах сохранятся.")
+                List(sheet.columns, selection: $movingColumns) { column in
+                    Text(columnTitle(column)).tag(column.id)
+                }
+                .accessibilityLabel("Перемещаемые столбцы")
+                .frame(height: 210)
+                .onChange(of: movingColumns) { _, ids in
+                    if let beforeColumn, ids.contains(beforeColumn) { self.beforeColumn = nil }
+                }
+                positionPicker(excluding: movingColumns)
+                HStack {
+                    Spacer()
+                    Button("Отменить") { showsMoveColumns = false }.keyboardShortcut(.cancelAction)
+                    Button("Переместить") {
+                        workspace.editSheet(sheet.id, action: "Переместить столбцы") {
+                            try $0.moveColumns(movingColumns, before: beforeColumn)
+                        }
+                        showsMoveColumns = false
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(movingColumns.isEmpty || movingColumns.count == sheet.columns.count
+                              || workspace.loading || workspace.sessionTask != nil)
+                }
+            }
+            .padding(19)
+            .frame(width: 420)
+        }
         .sheet(item: $form) { item in
             VStack(alignment: .leading, spacing: 14) {
                 Text(item.title).font(.headline)
                 TextField("Название", text: $name).textFieldStyle(.roundedBorder)
                 if case .addColumn = item {
+                    positionPicker(excluding: [])
                     Picker("Тип данных", selection: $kind) {
                         Text("Число").tag(Column.Kind.numeric)
                         Text("Текст").tag(Column.Kind.text)
@@ -206,6 +248,15 @@ struct WorksheetEditor: View {
             }
             .padding(19)
             .frame(width: 340)
+        }
+    }
+
+    private func positionPicker(excluding ids: Set<String>) -> some View {
+        Picker("Поместить перед", selection: $beforeColumn) {
+            ForEach(sheet.columns.filter { !ids.contains($0.id) }) { column in
+                Text(columnTitle(column)).tag(Optional(column.id))
+            }
+            Text("В конец листа").tag(nil as String?)
         }
     }
 
@@ -232,7 +283,8 @@ struct WorksheetEditor: View {
             HStack(spacing: 8) {
                 ForEach(items.actions) { action in
                     WorkspaceToolbarButton(action: action, showsLabels: items.showsLabels, router: router)
-                        .disabled((action == .command(.insertRows) || action == .command(.deleteRows))
+                        .disabled((action == .command(.insertRows) || action == .command(.deleteRows)
+                                   || action == .command(.insertCells) || action == .command(.clearCells))
                                   && validSelection.isEmpty)
                         .disabled(action == .command(.goToCell) && (sheet.rowCount == 0 || sheet.visibleColumns.isEmpty))
                 }
@@ -249,12 +301,28 @@ struct WorksheetEditor: View {
 
     private func performWorksheetToolbarCommand(_ command: WorkspaceToolbarCommand) {
         switch command {
+        case .find, .findNext:
+            findRequest = .init(projectID: workspace.projectID, sheetID: sheet.id, command: command)
+        case .previousBrushed, .nextBrushed:
+            guard let row = command.brushedRow(in: workspace.brushedRows(for: sheet), selection: validSelection),
+                  let first = sheet.visibleColumns.first else { return }
+            let column = workspace.worksheetLinkTable?.linkDestination
+            let target = sheet.visibleColumns.first { $0.id == column } ?? first
+            revealCell = .init(sheetID: sheet.id, row: row, columnID: target.id)
         case .goToCell: showDestination()
         case .appendRow: appendRow()
         case .insertRows: insertSelectedRows()
         case .deleteRows: deleteSelectedRows()
+        case .insertColumn:
+            show(.addColumn, name: "")
+            beforeColumn = workspace.worksheetLinkTable?.linkDestination ?? sheet.columns.first?.id
+        case .moveColumns:
+            movingColumns = Set(workspace.worksheetLinkTable?.selectedColumnIDs ?? [])
+            beforeColumn = nil
+            showsMoveColumns = true
         case .addColumn: show(.addColumn, name: "")
-        case .open, .save, .reopen, .analysis, .session: break
+        case .open, .save, .reopen, .analysis, .session, .printProject, .cut, .copy, .paste,
+             .undo, .redo, .stopSession, .help, .insertCells, .clearCells: break
         }
     }
 
@@ -305,6 +373,13 @@ struct WorksheetEditor: View {
             }.disabled(validSelection.isEmpty || sheet.columns.isEmpty)
 
             Divider()
+            Button("Вставить столбец…") {
+                if workspace.commitEditing() { performWorksheetToolbarCommand(.insertColumn) }
+            }
+            Button("Переместить столбцы…") {
+                if workspace.commitEditing() { performWorksheetToolbarCommand(.moveColumns) }
+            }
+                .disabled(sheet.columns.count < 2)
             Button("Добавить столбец…") { show(.addColumn, name: "") }
             Menu("Видимые столбцы") {
                 ForEach(sheet.columns) { column in
@@ -489,12 +564,14 @@ struct WorksheetEditor: View {
     private func editBlock(_ change: SheetTable.BlockEdit) {
         guard workspace.sessionTask == nil else { return }
         switch change {
+        case let .insert(rows, columns):
+            workspace.editSheet(sheet.id, action: "Вставить пустые ячейки") { try $0.insertCells(rows: rows, columns: columns) }
         case let .clear(rows, columns):
             workspace.editSheet(sheet.id, action: "Очистить ячейки") { try $0.clearCells(rows: rows, columns: columns) }
-        case let .cut(rows, columns):
-            workspace.editSheet(sheet.id, action: "Вырезать ячейки") { try $0.deleteRows(rows, in: columns) }
+        case let .delete(rows, columns, action):
+            workspace.editSheet(sheet.id, action: action) { try $0.deleteRows(rows, in: columns) }
         case let .paste(text, rows, columns, kinds, dates):
-            workspace.editSheet(sheet.id, action: "Вставить ячейки") {
+            workspace.editSheet(sheet.id, action: "Вставить из буфера") {
                 try $0.pasteCells(text, rows: rows, columns: columns, sourceKinds: kinds, dateClipboardData: dates)
             }
         }
@@ -512,6 +589,7 @@ struct WorksheetEditor: View {
 
     private func show(_ requestedForm: NameForm, name: String) {
         self.name = name
+        beforeColumn = nil
         kind = .numeric
         form = requestedForm
     }
@@ -522,6 +600,9 @@ struct WorksheetEditor: View {
         case .addColumn:
             workspace.editSheet(sheet.id, action: "Добавить столбец") {
                 try $0.addColumn(name: title, kind: kind)
+                if let beforeColumn, let id = $0.columns.last?.id {
+                    try $0.moveColumns([id], before: beforeColumn)
+                }
             }
         case .renameColumn(let column):
             workspace.editSheet(sheet.id, action: "Переименовать столбец") {
@@ -541,24 +622,52 @@ struct WorksheetEditor: View {
 
 struct DescriptionForm: View {
     let title: String
-    let save: (Worksheet.Description) -> Void
+    let projectLocation: String
+    private let helpSubject: String
+    private let save: (Worksheet.Description) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var description: Worksheet.Description
+    @State private var showsHelp = false
 
-    init(title: String, description: Worksheet.Description, save: @escaping (Worksheet.Description) -> Void) {
+    private init(title: String, description: Worksheet.Description, projectURL: URL?, helpSubject: String,
+                 save: @escaping (Worksheet.Description) -> Void) {
         self.title = title
+        self.projectLocation = projectURL?.deletingLastPathComponent().path ?? "Проект ещё не сохранён"
+        self.helpSubject = helpSubject
         self.save = save
         _description = State(initialValue: description)
+    }
+
+    static func project(_ book: Workbook, projectURL: URL?, save: @escaping (Worksheet.Description) -> Void) -> Self {
+        Self(title: "Описание проекта · " + book.name, description: book.projectDescription ?? .init(),
+             projectURL: projectURL, helpSubject: "проектом", save: save)
+    }
+
+    static func worksheet(_ sheet: Worksheet, projectURL: URL?, save: @escaping (Worksheet.Description) -> Void) -> Self {
+        Self(title: "Описание · " + sheet.name, description: sheet.sheetDescription,
+             projectURL: projectURL, helpSubject: "листом", save: save)
     }
 
     var body: some View {
         Form {
             Text(title).font(.headline)
+            LabeledContent("Расположение") {
+                Text(verbatim: projectLocation).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+            }
             TextField("Автор", text: $description.creator)
             TextField("Дата", text: $description.date)
             Text("Комментарии")
             TextEditor(text: $description.comments).accessibilityLabel("Комментарии").frame(height: 100)
             HStack {
+                Button("Справка") { showsHelp = true }
+                    .popover(isPresented: $showsHelp, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(title).font(.headline)
+                            Text("Автор, дата и комментарии сохраняются вместе с \(helpSubject). Например, дату можно ввести как 18.12.2026.")
+                            Text("В поле «Расположение» указана папка файла проекта.")
+                        }
+                        .padding().frame(width: 310)
+                    }
                 Spacer()
                 Button("Отменить") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Готово") { save(description); dismiss() }.keyboardShortcut(.defaultAction)

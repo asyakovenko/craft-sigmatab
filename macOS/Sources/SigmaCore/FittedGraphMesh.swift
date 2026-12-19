@@ -42,9 +42,15 @@ public struct FittedGraphMesh: Sendable {
 
     func resampled(x: Int?, y: Int?, cancellation: () throws -> Void) throws -> Self {
         guard x != nil || y != nil else { return self }
+        let columns = x ?? xs.count, rowCount = y ?? ys.count
+        guard columns >= 2, rowCount >= 2, rowCount <= WorkbookReading.maxCells / columns,
+              Self.validAxis(xs), Self.validAxis(ys),
+              values.count == ys.count, values.allSatisfy({ $0.count == xs.count }) else {
+            throw Statistics.rangeError
+        }
         let newX = x.map { Self.axis(from: xs[0], to: xs.last!, count: $0) } ?? xs
         let newY = y.map { Self.axis(from: ys[0], to: ys.last!, count: $0) } ?? ys
-        guard Self.validAxis(newX), Self.validAxis(newY), newY.count <= WorkbookReading.maxCells / newX.count else {
+        guard Self.validAxis(newX), Self.validAxis(newY) else {
             throw Statistics.rangeError
         }
         let rows = try newY.map { y in

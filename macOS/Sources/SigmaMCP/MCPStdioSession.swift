@@ -39,11 +39,13 @@ public actor MCPStdioSession {
     private var state = State.new
     private var pending: [ID: Pending] = [:]
     private var closed = false
+    private let serverVersion: String
     private let call: MCPToolHandler
     private let write: @Sendable (Data) throws -> Void
     private static let versions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 
-    public init(call: @escaping MCPToolHandler, write: @escaping @Sendable (Data) throws -> Void) {
+    public init(serverVersion: String? = nil, call: @escaping MCPToolHandler, write: @escaping @Sendable (Data) throws -> Void) {
+        self.serverVersion = serverVersion ?? "0.3.0"
         self.call = call
         self.write = write
     }
@@ -101,7 +103,7 @@ public actor MCPStdioSession {
             return Self.response(id.value, [
                 "protocolVersion": Self.versions.contains(version) ? version : Self.versions[0],
                 "capabilities": ["tools": [:] as [String: Any]],
-                "serverInfo": ["name": "craft-sigmatab", "version": "0.3.0"]
+                "serverInfo": ["name": "craft-sigmatab", "version": serverVersion]
             ])
         }
         guard state == .ready else { return Self.error(-32002, "Server not initialized", id: id.value) }

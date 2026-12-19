@@ -40,6 +40,7 @@ public struct EmpiricalCDF {
         public let fit: [Point]
         public let references: [Reference]
         public let summary: Summary?
+        public internal(set) var stepDomain: ClosedRange<Double>? = nil
 
         public func hasCompleteSourceRows(maxRow: Int? = nil) -> Bool {
             var seen = Set<Int>()
@@ -74,6 +75,7 @@ public struct EmpiricalCDF {
     private struct SeriesOrigin {
         let column: String
         let groups: [(id: String, value: Cell)]
+        let frequency: String?
     }
 
     private let seriesOrigins: [SeriesOrigin]?
@@ -123,10 +125,27 @@ public struct EmpiricalCDF {
     public func matchesSourceValues(run: AnalysisRun, sheet: Worksheet) -> Bool? {
         guard sourceMetadataValid else { return false }
         guard run.worksheetID == nil || run.worksheetID == sheet.id else { return false }
+        func includes(_ frequency: Column?, at index: Int) -> Bool {
+            guard let frequency else { return true }
+            guard frequency.values.indices.contains(index), let value = frequency.values[index].number,
+                  let integer = Int(exactly: value) else { return false }
+            return (1...9_007_199_254_740_991).contains(integer)
+        }
         if let origins = seriesOrigins {
+            var archivedFrequency: Column?
+            if origins.first?.frequency == nil {
+                guard let lines = run.minitabCommandLines else { return nil }
+                switch SessionCommands.archivedECDFFrequency(lines, sheet: sheet, sourceColumns: run.minitabSourceColumns) {
+                case .none: break
+                case .column(let column, _): archivedFrequency = column
+                case .unresolved: return nil
+                }
+            }
             var seen: [String: Set<Int>] = [:]
             for (series, origin) in zip(series, origins) {
                 guard let column = sheet.columns.first(where: { $0.id == origin.column }) else { return false }
+                let frequency = origin.frequency.flatMap { id in sheet.columns.first { $0.id == id } } ?? archivedFrequency
+                guard origin.frequency == nil || frequency != nil else { return false }
                 let groups = origin.groups.compactMap { group -> (Column, Cell)? in
                     sheet.columns.first(where: { $0.id == group.id }).map { ($0, group.value) }
                 }
@@ -136,6 +155,7 @@ public struct EmpiricalCDF {
                         let index = row - 1
                         guard seen[origin.column, default: []].insert(row).inserted,
                               column.values.indices.contains(index), column.values[index].number == point.x,
+                              includes(frequency, at: index),
                               groups.allSatisfy({ column, value in
                                   (column.values.indices.contains(index) ? column.values[index] : .missing) == value
                               }) else { return false }
@@ -147,16 +167,27 @@ public struct EmpiricalCDF {
         guard !run.inputs.isEmpty, let ids = run.minitabSourceColumns, ids.count >= run.inputs.count else { return nil }
         let columns = ids.prefix(run.inputs.count).compactMap { id in sheet.columns.first { $0.id == id } }
         guard columns.count == run.inputs.count else { return false }
-        return series.allSatisfy { series in
+        guard let lines = run.minitabCommandLines else { return nil }
+        let frequency: Column?
+        let grouped: Bool
+        switch SessionCommands.archivedECDFFrequency(lines, sheet: sheet, sourceColumns: ids) {
+        case .none(let value): frequency = nil; grouped = value
+        case .column(let column, let value): frequency = column; grouped = value
+        case .unresolved: return nil
+        }
+        let matches = series.allSatisfy { series in
             columns.contains { column in
                 series.points.allSatisfy { point in
                     point.sourceRows.allSatisfy { row in
                         let index = row - 1
                         return column.values.indices.contains(index) && column.values[index].number == point.x
+                            && includes(frequency, at: index)
                     }
                 }
             }
         }
+        guard matches else { return false }
+        return grouped ? nil : true
     }
 
     private static let pointColumns = ["Значение", "Накопленная вероятность"]
@@ -165,6 +196,7 @@ public struct EmpiricalCDF {
     private static let fitSection = "Теоретическая функция распределения"
     private static let referenceSection = "Процентильные линии ECDF"
     private static let summarySection = "Параметры нормальной кривой ECDF"
+    private static let stepDomainSection = "Границы ступеней ECDF"
     private static let axisLabelSection = "Подписи ECDF"
     private static let annotationSection = "Дополнительные подписи ECDF"
     private static let referenceLineSection = "Опорные линии ECDF"
@@ -185,7 +217,7 @@ public struct EmpiricalCDF {
     private static let referenceHeaders = pointColumns + ["Подписи"]
 
     public static func isPlotTable(_ table: MinitabProjectTable) -> Bool {
-        table.section == fitSection || table.section == referenceSection || table.section == summarySection || table.section == axisLabelSection || table.section == annotationSection || table.section == referenceLineSection || table.section == gridSection || table.section == frameSection || table.section == scaleSection || table.section == tickCountSection || table.section == minorSection || table.section == displaySection || table.section == originSection || table.section == dateSection || table.section == panelSection || tickSections.contains(table.section ?? "")
+        table.section == fitSection || table.section == referenceSection || table.section == summarySection || table.section == stepDomainSection || table.section == axisLabelSection || table.section == annotationSection || table.section == referenceLineSection || table.section == gridSection || table.section == frameSection || table.section == scaleSection || table.section == tickCountSection || table.section == minorSection || table.section == displaySection || table.section == originSection || table.section == dateSection || table.section == panelSection || tickSections.contains(table.section ?? "")
             || Scale.allSections.contains(table.section ?? "")
     }
 
@@ -239,12 +271,14 @@ public struct EmpiricalCDF {
     }
 
     private static func origins(_ table: MinitabProjectTable, count: Int) -> [SeriesOrigin]? {
-        guard table.title == nil, (table.headers == originHeaders || table.headers == panelOriginHeaders), table.rows.count == count else { return nil }
+        let hasFrequency = table.headers.last == "Частота"
+        let headers = hasFrequency ? Array(table.headers.dropLast()) : table.headers
+        guard table.title == nil, (headers == originHeaders || headers == panelOriginHeaders), table.rows.count == count else { return nil }
         var result: [SeriesOrigin] = [], combinations = Set<[Cell]>()
         for (index, row) in table.rows.enumerated() {
             guard row.count == table.headers.count, row[0].number == Double(index), case .text(let source) = row[1], !source.isEmpty else { return nil }
             var groups: [(id: String, value: Cell)] = [], ended = false
-            for offset in stride(from: 2, to: row.count, by: 2) {
+            for offset in stride(from: 2, to: headers.count, by: 2) {
                 if row[offset] == .missing {
                     guard row[offset + 1] == .missing else { return nil }
                     ended = true
@@ -254,9 +288,14 @@ public struct EmpiricalCDF {
                     groups.append((id, row[offset + 1]))
                 }
             }
-            guard result.first.map({ $0.groups.map(\.id) == groups.map(\.id) }) ?? true,
+            let frequency: String?
+            if hasFrequency {
+                guard case .text(let id) = row[row.count - 1], !id.isEmpty else { return nil }
+                frequency = id
+            } else { frequency = nil }
+            guard result.first.map({ $0.groups.map(\.id) == groups.map(\.id) && $0.frequency == frequency }) ?? true,
                   combinations.insert([.text(source)] + groups.map(\.value)).inserted else { return nil }
-            result.append(.init(column: source, groups: groups))
+            result.append(.init(column: source, groups: groups, frequency: frequency))
         }
         return result
     }
@@ -269,6 +308,8 @@ public struct EmpiricalCDF {
         let fitted = tables.filter { $0.section == Self.fitSection }
         let referenceTables = tables.filter { $0.section == Self.referenceSection }
         let summaryTables = tables.filter { $0.section == Self.summarySection }
+        let stepDomains = tables.filter { $0.section == Self.stepDomainSection }
+        guard stepDomains.count <= empirical.count else { return nil }
         let axisTables = tables.filter { $0.section == Self.axisLabelSection }
         let annotationTables = tables.filter { $0.section == Self.annotationSection }
         let lineTables = tables.filter { $0.section == Self.referenceLineSection }
@@ -453,14 +494,25 @@ public struct EmpiricalCDF {
                       }) else { return nil }
                 summary = .init(count: count, mean: mean, standardDeviation: deviation)
             }
-            result.append(.init(name: name, points: points, fit: fit ?? [], references: references, summary: summary))
+            let domains = stepDomains.filter { $0.title == String(index) }
+            var stepDomain: ClosedRange<Double>?
+            if !domains.isEmpty {
+                guard domains.count == 1, domains[0].headers == ["X от", "X до"],
+                      domains[0].rows.count == 1, let row = domains[0].rows.first, row.count == 2,
+                      let low = row[0].number, let high = row[1].number, low.isFinite, high.isFinite,
+                      let first = points.first, let last = points.last, low <= first.x, high >= last.x else { return nil }
+                stepDomain = low...high
+            }
+            result.append(.init(name: name, points: points, fit: fit ?? [], references: references, summary: summary,
+                                stepDomain: stepDomain))
         }
+        guard result.count(where: { $0.stepDomain != nil }) == stepDomains.count else { return nil }
         let automatic = Self.automaticXDomain(result)
         let xLow = limits[0] ?? automatic.lowerBound, xHigh = limits[1] ?? automatic.upperBound
         let yLow = limits[2] ?? 0, yHigh = limits[3] ?? (scale == .percent ? 100 : 1)
         guard xLow <= xHigh, yLow <= yHigh else { return nil }
         if !scaleTables.isEmpty {
-            guard xLow < xHigh, yLow < yHigh, (xHigh - xLow).isFinite, (yHigh - yLow).isFinite else { return nil }
+            guard xLow < xHigh, yLow < yHigh, (yHigh - yLow).isFinite else { return nil }
         }
         self.scale = scale
         series = result
@@ -544,6 +596,43 @@ public struct EmpiricalCDF {
 
     static func section(for scale: Scale) -> String { prefix + " " + scale.rawValue }
 
+    static func importedTables(series: [Series], title: String, xLabel: String, yLabel: String,
+                               xDomain: ClosedRange<Double>, yDomain: ClosedRange<Double>,
+                               xTicks: [Double], yTicks: [Double], subtitles: [String],
+                               footnotes: [String]) -> [MinitabProjectTable]? {
+        var tables: [MinitabProjectTable] = []
+        for (index, curve) in series.enumerated() {
+            let points = curve.points.map { point in
+                [Cell.number(point.x), .number(point.probability), .text(point.sourceRows.map(String.init).joined(separator: " "))]
+            }
+            tables.append(.init(section: section(for: .percent), title: curve.name, headers: linkedPointColumns, rows: points))
+            tables.append(.init(section: fitSection, title: String(index), headers: pointColumns,
+                                rows: curve.fit.map { [.number($0.x), .number($0.probability)] }))
+            if let summary = curve.summary {
+                tables.append(.init(section: summarySection, title: String(index), headers: summaryHeaders,
+                                    rows: [[.number(Double(summary.count)), .number(summary.mean), .number(summary.standardDeviation)]]))
+            }
+            if let domain = curve.stepDomain {
+                tables.append(.init(section: stepDomainSection, title: String(index), headers: ["X от", "X до"],
+                                    rows: [[.number(domain.lowerBound), .number(domain.upperBound)]]))
+            }
+        }
+        tables.append(.init(section: axisLabelSection, title: nil, headers: ["Заголовок", "X", "Y"],
+                            rows: [[.text(title), .text(xLabel), .text(yLabel)]]))
+        for (section, ticks) in zip(tickSections, [xTicks, yTicks]) {
+            tables.append(.init(section: section, title: nil, headers: ["Значение"], rows: ticks.map { [.number($0)] }))
+        }
+        let annotations = subtitles.map { [Cell.text("SUBTITLE"), .text($0)] }
+            + footnotes.map { [Cell.text("FOOTNOTE"), .text($0)] }
+        if !annotations.isEmpty {
+            tables.append(.init(section: annotationSection, title: nil, headers: ["Тип", "Текст"], rows: annotations))
+        }
+        tables.append(.init(section: scaleSection, title: nil, headers: ["X от", "X до", "Y от", "Y до"],
+                            rows: [[.number(xDomain.lowerBound), .number(xDomain.upperBound),
+                                    .number(yDomain.lowerBound), .number(yDomain.upperBound)]]))
+        return safeForExport(tables) ? tables : nil
+    }
+
     static func tables(columns: [Column], groups: [Column], frequency: Column?, scale: Scale, fit: Fit?,
                        parameters: [Double?]?, omitMissing: Bool, selectedRows: IndexSet?, referenceRequests: [ReferenceRequest] = [],
                        graphTitle: String? = nil, xAxisLabel: String? = nil, yAxisLabel: String? = nil,
@@ -607,6 +696,19 @@ public struct EmpiricalCDF {
         }
         guard !samples.isEmpty else { throw SigmaError.invalid("Для ECDF нет наблюдений.") }
 
+        var samplingProbabilities: [Double] = (1...99).map { Double($0) / 100 }
+        for value in 1...9 {
+            samplingProbabilities.append(Double(value) / 1000)
+            samplingProbabilities.append(1 - Double(value) / 1000)
+        }
+        for denominator in [10_000.0, 100_000, 1_000_000, 10_000_000, 100_000_000] {
+            for value in 1...9 {
+                let tail = Double(value) / denominator
+                samplingProbabilities.append(tail)
+                samplingProbabilities.append(1 - tail)
+            }
+        }
+        var extendedModels: [String: (model: (Double) throws -> Double, quantile: (Double) throws -> Double)] = [:]
         var series = try samples.enumerated().flatMap { index, sample -> [MinitabProjectTable] in
             try cancellation()
             let xs = sample.1.keys.sorted()
@@ -636,10 +738,16 @@ public struct EmpiricalCDF {
             var summary: Summary?
             switch fit {
             case .normal:
-                let center = parameters?[0] ?? (first + xs.reduce(0) { $0 + ($1 - first) * (Double(sample.1[$1]?.weight ?? 0) / total) })
-                let s = parameters?[1] ?? sqrt(xs.reduce(0) { sum, x in
-                    sum + pow((x - center) * sqrt(Double(sample.1[x]?.weight ?? 0) / (total - 1)), 2)
+                let anchored = first + xs.reduce(0) { $0 + ($1 - first) * (Double(sample.1[$1]?.weight ?? 0) / total) }
+                let center = parameters?[0] ?? (anchored.isFinite ? anchored : xs.reduce(0) {
+                    $0 + $1 * (Double(sample.1[$1]?.weight ?? 0) / total)
                 })
+                let s = parameters?[1] ?? xs.reduce(0) { sum, x in
+                    let weight = sqrt(Double(sample.1[x]?.weight ?? 0) / (total - 1))
+                    let difference = x - center
+                    let scaled = difference.isFinite ? difference * weight : x * weight - center * weight
+                    return hypot(sum, scaled)
+                }
                 guard center.isFinite, s.isFinite, s > 0 else { throw Statistics.rangeError }
                 summary = .init(count: cumulative, mean: center, standardDeviation: s)
                 model = { erfc(-ContinuousDistribution.standardize($0, location: center, scale: s) / sqrt(2)) / 2 }
@@ -657,8 +765,15 @@ public struct EmpiricalCDF {
                     full.historical = parameters?.compactMap { $0 }
                     options = full
                 }
-                let estimated = try family.fit(values, fixed: options.fixed, threshold: options.threshold,
+                var estimated = try family.fit(values, fixed: options.fixed, threshold: options.threshold,
                                                historical: options.historical, cancellation: cancellation)
+                if family == .lognormal, options.fixed == nil, options.historical == nil,
+                   let location = estimated[.location], let scale = estimated[.scale] {
+                    // ECDF uses the sample deviation of logs; the shared fit uses maximum likelihood.
+                    let adjusted = scale * sqrt(total / (total - 1))
+                    guard adjusted.isFinite, adjusted > 0 else { throw Statistics.rangeError }
+                    estimated = .init(family, [location, adjusted])
+                }
                 model = { try estimated.tails($0).lower }
                 quantile = { try estimated.quantile($0) }
             }
@@ -670,13 +785,26 @@ public struct EmpiricalCDF {
                     return .init(point: .init(x: x, probability: probability), labels: request.labels)
                 }
             }
-            let minimum = min(first, references.map(\.point.x).min() ?? first)
-            let maximum = max(last, references.map(\.point.x).max() ?? last)
+            var minimum = min(first, references.map(\.point.x).min() ?? first)
+            var maximum = max(last, references.map(\.point.x).max() ?? last)
+            if case .other(let family) = fit, family == .exponential || family == .weibull || family == .lognormal {
+                minimum = min(minimum, try quantile(0.01))
+                maximum = max(maximum, try quantile(0.99))
+                extendedModels[String(index)] = (model, quantile)
+            }
             let grid = (0...120).map { offset -> Double in
                 let part = Double(offset) / 120
                 return minimum * (1 - part) + maximum * part
             }
-            let fitted = try Set(grid + references.map(\.point.x)).sorted().map { x in
+            let additional: [Double]
+            if case .other = fit, extendedModels[String(index)] == nil {
+                // shortcut: skip unavailable sampling quantiles; improve extreme-tail inversion when supported.
+                additional = samplingProbabilities.compactMap { try? quantile($0) }
+                    .filter { $0.isFinite && (minimum...maximum).contains($0) }
+            } else {
+                additional = []
+            }
+            let fitted = try Set(grid + references.map(\.point.x) + additional).sorted().map { x in
                 [Cell.number(x), .number(try model(x))]
             }
             var tables = [empirical, .init(section: fitSection, title: String(index), headers: pointColumns, rows: fitted)]
@@ -690,16 +818,72 @@ public struct EmpiricalCDF {
             }
             return tables
         }
+        if !extendedModels.isEmpty {
+            let endpoints = series.filter { $0.section == fitSection || $0.section == section(for: scale) }
+                .flatMap { [$0.rows.first?.first?.number, $0.rows.last?.first?.number].compactMap { $0 } }
+            if let minimum = endpoints.min(), let maximum = endpoints.max() {
+                let grid = (0...120).map { offset in
+                    let part = Double(offset) / 120
+                    return minimum * (1 - part) + maximum * part
+                }
+                for index in series.indices where series[index].section == fitSection {
+                    try cancellation()
+                    let table = series[index]
+                    guard let title = table.title, let distribution = extendedModels[title] else { continue }
+                    let referenceX = series.first(where: { $0.section == referenceSection && $0.title == table.title })?
+                        .rows.compactMap { $0.first?.number } ?? []
+                    let quantiles = samplingProbabilities.compactMap { try? distribution.quantile($0) }
+                        .filter { $0.isFinite && (minimum...maximum).contains($0) }
+                    let points = try Set(grid + referenceX + quantiles).sorted().map { x in
+                        [Cell.number(x), .number(try distribution.model(x))]
+                    }
+                    series[index] = .init(section: table.section, title: table.title, headers: table.headers, rows: points)
+                }
+            }
+        }
+        if case .normal? = fit {
+            let summaries = series.filter { $0.section == summarySection }
+            let endpoints = series.filter { $0.section == fitSection || $0.section == section(for: scale) }
+                .flatMap { [$0.rows.first?.first?.number, $0.rows.last?.first?.number].compactMap { $0 } }
+            let quantiles = summaries.flatMap { table -> [Double] in
+                guard let row = table.rows.first, row.count >= 3,
+                      let mean = row[1].number, let deviation = row[2].number else { return [] }
+                return [0.01, 0.99].map { mean.addingProduct(deviation, Statistics.normalQuantile($0)) }
+                    .filter(\.isFinite)
+            }
+            if let minimum = (endpoints + quantiles).min(), let maximum = (endpoints + quantiles).max() {
+                let grid = (0...120).map { offset in
+                    let part = Double(offset) / 120
+                    return minimum * (1 - part) + maximum * part
+                }
+                for index in series.indices where series[index].section == fitSection {
+                    try cancellation()
+                    let table = series[index]
+                    guard let summary = summaries.first(where: { $0.title == table.title }),
+                          let row = summary.rows.first, row.count >= 3,
+                          let mean = row[1].number, let deviation = row[2].number else { continue }
+                    let referenceX = series.first(where: { $0.section == referenceSection && $0.title == table.title })?
+                        .rows.compactMap { $0.first?.number } ?? []
+                    let quantiles = samplingProbabilities.map { mean.addingProduct(deviation, Statistics.normalQuantile($0)) }
+                        .filter { $0.isFinite && (minimum...maximum).contains($0) }
+                    let points = Set(grid + referenceX + quantiles).sorted().map { x in
+                        [Cell.number(x), .number(erfc(-ContinuousDistribution.standardize(x, location: mean, scale: deviation) / sqrt(2)) / 2)]
+                    }
+                    series[index] = .init(section: table.section, title: table.title, headers: table.headers, rows: points)
+                }
+            }
+        }
         let originRows: [[Cell]] = samples.enumerated().map { index, sample in
             var row: [Cell] = [.number(Double(index)), .text(sample.2)]
             for (group, value) in zip(groups, sample.3) { row += [.text(group.id), value] }
             for (group, value) in panelSourceGroups { row += [.text(group.id), value] }
             let size = panelSourceGroups.isEmpty ? Self.originHeaders.count : Self.panelOriginHeaders.count
             while row.count < size { row.append(.missing) }
+            if let frequency { row.append(.text(frequency.id)) }
             return row
         }
         series.append(.init(section: originSection, title: nil,
-                            headers: panelSourceGroups.isEmpty ? originHeaders : panelOriginHeaders, rows: originRows))
+                            headers: (panelSourceGroups.isEmpty ? originHeaders : panelOriginHeaders) + (frequency == nil ? [] : ["Частота"]), rows: originRows))
         if let format = formats.first, !format.isEmpty {
             let words = dateWords
             guard words == nil || words?.count == 5 else { throw Statistics.rangeError }
@@ -767,6 +951,7 @@ public struct EmpiricalCDF {
         guard series.reduce(0, { $0 + $1.rows.count * $1.headers.count }) <= WorkbookReading.maxCells else {
             throw Statistics.rangeError
         }
+        guard EmpiricalCDF(tables: series) != nil else { throw Statistics.rangeError }
         return series
     }
 }

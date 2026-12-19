@@ -9,11 +9,23 @@ struct WorkspaceToolbarRouter {
     func canRun(_ action: WorkspaceToolbar.Action) -> Bool {
         guard !workspace.loading else { return false }
         switch action {
-        case .command(.open): return true
+        case .command(.open), .command(.help): return true
+        case .command(.printProject): return workspace.sessionTask == nil && !workspace.printTargets.isEmpty
+        case .command(.cut), .command(.paste): return workspace.project != nil && workspace.sessionTask == nil
+        case .command(.copy): return workspace.project != nil
+        case .command(.undo): return workspace.canUndo
+        case .command(.redo): return workspace.canRedo
+        case .command(.stopSession): return workspace.sessionTask != nil
         case .command(.save): return workspace.project != nil
         case .command(.reopen): return workspace.canReopenDialog
         case .command(.analysis), .command(.session): return workspace.activeSheet != nil
-        case .command(.goToCell), .command(.appendRow), .command(.insertRows), .command(.deleteRows), .command(.addColumn):
+        case .command(.previousBrushed), .command(.nextBrushed):
+            guard let sheet = workspace.activeSheet, workspace.paneMode != .outputOnly,
+                  workspace.sessionTask == nil, !sheet.visibleColumns.isEmpty else { return false }
+            return !workspace.brushedRows(for: sheet).isEmpty
+        case .command(.moveColumns):
+            return (workspace.activeSheet?.columns.count ?? 0) > 1 && workspace.paneMode != .outputOnly && workspace.sessionTask == nil
+        case .command(.find), .command(.findNext), .command(.insertColumn), .command(.insertCells), .command(.clearCells), .command(.goToCell), .command(.appendRow), .command(.insertRows), .command(.deleteRows), .command(.addColumn):
             return workspace.activeSheet != nil && workspace.paneMode != .outputOnly && workspace.sessionTask == nil
         case .analysis, .dialog: return workspace.activeSheet != nil && workspace.sessionTask == nil
         }
@@ -25,6 +37,21 @@ struct WorkspaceToolbarRouter {
         switch action {
         case .command(.open): workspace.chooseFile()
         case .command(.save): _ = workspace.save()
+        case .command(.printProject):
+            if workspace.commitEditing() { workspace.showsPrint = true }
+        case .command(.cut): NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil)
+        case .command(.copy): NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+        case .command(.paste): NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+        case .command(.undo): workspace.undo()
+        case .command(.redo): workspace.redo()
+        case .command(.stopSession): workspace.sessionTask?.cancel()
+        case .command(.help): openWindow(id: "craft-help")
+        case .command(.insertCells), .command(.clearCells):
+            guard workspace.commitEditing(), let owner = workspace.worksheetLinkTableOwner,
+                  owner.projectID == workspace.projectID, owner.sheetID == workspace.activeSheetID,
+                  let table = workspace.worksheetLinkTable, table.window?.isKeyWindow == true,
+                  !table.isHiddenOrHasHiddenAncestor else { return }
+            if action == .command(.insertCells) { table.insertCells(nil) } else { table.clearCells(nil) }
         case .command(.reopen): launcher.reopen()
         case .command(.analysis): workspace.analysisVisible.toggle()
         case .command(.session): workspace.sessionVisible.toggle()

@@ -20,7 +20,10 @@ struct MixedPredictionView: View {
     @State private var error: String?
     @State private var calculation: Task<Void, Never>?
 
-    private var scenarioSheet: Worksheet? { sheets.first { $0.id == scenarioSheetID } ?? sheets.first }
+    private var scenarioSheet: Worksheet? {
+        guard let scenarioSheetID else { return sheets.first }
+        return sheets.first { $0.id == scenarioSheetID }
+    }
     private var title: String { "Прогноз · \(model.response)" }
 
     var body: some View {
@@ -68,6 +71,16 @@ struct MixedPredictionView: View {
         .onChange(of: mode) { _, _ in clear() }
         .onChange(of: confidence) { _, _ in clear() }
         .onChange(of: scenarioSheetID) { _, _ in mappings.removeAll(); clear() }
+        .onChange(of: scenarioSheet?.dataRevision) { _, _ in
+            if mode == .columns {
+                calculation?.cancel()
+                clear()
+            }
+            if scenarioSheet == nil {
+                mappings.removeAll()
+                scenarioSheetID = sheets.first?.id
+            }
+        }
         .onDisappear { calculation?.cancel() }
     }
 

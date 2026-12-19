@@ -359,6 +359,112 @@ final class ResponseOptimizerTests: XCTestCase {
         XCTAssertEqual(reopened.runs.last?.responseOptimization, optimization)
     }
 
+    func testSavedResponseSurfaceModelUsesNaturalRangesInCodedAndNaturalUnits() throws {
+        for coded in [true, false] {
+            let fixture = try responseSurfaceFixture(coded: coded)
+            let project = try SigmaProject.decode(SigmaProject(workbook: fixture.workbook, runs: [fixture.run]).encode())
+            let sheet = try XCTUnwrap(project.workbook.sheets.first)
+            XCTAssertNotNil(project.runs.first?.storedResponseSurface)
+            let models = ResponseOptimizer.responseSurfaceModels(in: project.runs, sheet: sheet)
+            let model = try XCTUnwrap(models.first)
+            let settings = try ResponseOptimizer.factorialSettings(models: models, in: sheet, family: .responseSurface)
+            let domains = Dictionary(uniqueKeysWithValues: settings.factors.map { ($0.id, $0.domain) })
+            XCTAssertEqual(domains["C1"], .range(0, 10))
+            XCTAssertEqual(domains["C2"], .range(0, 10))
+            XCTAssertTrue(settings.covariates.isEmpty)
+            let result = try ResponseOptimizer.optimize(targets: [
+                .init(model: model, goal: .target, lower: 18, target: 20, upper: 22)
+            ], factors: settings.factors)
+            let midpoint = try result.evaluate([.number(5), .number(5)])
+            XCTAssertEqual(midpoint.responses[0].value, 20, accuracy: 1e-8)
+            XCTAssertEqual(result.optimum.settings.count, 2)
+        }
+    }
+
+    func testCodedSurfaceRequiresNaturalUnitsForEveryModel() throws {
+        let fixture = try responseSurfaceFixture(coded: true)
+        let sheet = try XCTUnwrap(fixture.workbook.sheets.first)
+        let current = try XCTUnwrap(ResponseOptimizer.responseSurfaceModels(
+            in: [fixture.run, fixture.run], sheet: sheet).first)
+        var incomplete = try XCTUnwrap(fixture.run.storedResponseSurface)
+        incomplete.surfaceCoding = nil
+        XCTAssertThrowsError(try ResponseOptimizer.factorialSettings(
+            models: [current, .linear(incomplete, errorDF: nil)], in: sheet, family: .responseSurface))
+        XCTAssertEqual(ResponseOptimizer.responseSurfaceModels(in: [fixture.run, fixture.run], sheet: sheet).count, 1)
+    }
+
+    func testResponseSurfaceSelectionExcludesScreeningFactorialAndStaleRuns() throws {
+        let fixture = try responseSurfaceFixture(coded: false)
+        let sheet = try XCTUnwrap(fixture.workbook.sheets.first)
+        let model = try XCTUnwrap(fixture.run.storedResponseSurface)
+        XCTAssertEqual(ResponseOptimizer.responseSurfaceModels(in: [fixture.run], sheet: sheet).count, 1)
+
+        var screeningSheet = sheet
+        screeningSheet.responseSurfacePlan = ResponseSurfaceAnalysis.Layout(
+            kind: .definitiveScreening, alpha: nil,
+            columns: try XCTUnwrap(sheet.responseSurfacePlan).columns, categorical: [])
+        XCTAssertTrue(ResponseOptimizer.responseSurfaceModels(in: [fixture.run], sheet: screeningSheet).isEmpty)
+
+        var factorialSheet = sheet
+        factorialSheet.factorialLayout = FactorialAnalysis.Layout(
+            factors: ["C1", "C2"], block: nil, center: nil, runOrder: nil, coded: false,
+            levels: ["C1": [.number(0), .number(10)], "C2": [.number(0), .number(10)]], standardOrder: nil)
+        XCTAssertTrue(ResponseOptimizer.responseSurfaceModels(in: [fixture.run], sheet: factorialSheet).isEmpty)
+        XCTAssertThrowsError(try ResponseOptimizer.factorialSettings(
+            models: [.linear(model, errorDF: nil)], in: factorialSheet, family: .responseSurface))
+
+        var screeningRun = fixture.run
+        screeningRun.definitiveScreening = true
+        XCTAssertTrue(ResponseOptimizer.responseSurfaceModels(in: [screeningRun], sheet: sheet).isEmpty)
+
+        var staleRun = fixture.run
+        staleRun.worksheetRevision = UUID()
+        XCTAssertTrue(ResponseOptimizer.responseSurfaceModels(in: [staleRun], sheet: sheet).isEmpty)
+
+        var foreignRun = fixture.run
+        foreignRun.worksheetID = sheet.id + 1
+        XCTAssertTrue(ResponseOptimizer.responseSurfaceModels(in: [foreignRun], sheet: sheet).isEmpty)
+    }
+
+    private struct ResponseSurfaceFixture {
+        let workbook: Workbook
+        let run: AnalysisRun
+    }
+
+    private func responseSurfaceFixture(coded: Bool) throws -> ResponseSurfaceFixture {
+        let axis = [-1.0, 0, 1]
+        var first: [Double] = []
+        var second: [Double] = []
+        var values: [Double] = []
+        for a in axis {
+            for b in axis {
+                first.append(coded ? a : 5 + 5 * a)
+                second.append(coded ? b : 5 + 5 * b)
+                values.append(20 + 2 * a - 3 * b - 1.5 * a * a - b * b + 2 * a * b)
+            }
+        }
+        let x1 = Column(id: "C1", name: "Temperature", kind: .numeric, values: first.map(Cell.number))
+        let x2 = Column(id: "C2", name: "Pressure", kind: .numeric, values: second.map(Cell.number))
+        let response = Column(id: "C3", name: "Yield", kind: .numeric, values: values.map(Cell.number))
+        let columns = FactorialAnalysis.Layout(
+            factors: ["C1", "C2"], block: nil, center: nil, runOrder: nil, coded: coded,
+            levels: ["C1": [.number(0), .number(10)], "C2": [.number(0), .number(10)]],
+            standardOrder: nil)
+        var sheet = Worksheet(id: 1, name: "Поверхность отклика", rowCount: values.count, columns: [x1, x2, response])
+        sheet.responseSurfacePlan = ResponseSurfaceAnalysis.Layout(
+            kind: .centralComposite, alpha: nil, columns: columns, categorical: [])
+        var options = ResponseSurfaceAnalysis.Options()
+        options.coded = coded
+        let fit = try ResponseSurfaceAnalysis.fit(response: response, factors: [x1, x2], options: options)
+        var run = AnalysisRun(
+            title: ResponseSurfaceAnalysis.title, worksheet: sheet.name, worksheetID: sheet.id,
+            worksheetRevision: sheet.dataRevision, inputs: [response.name] + fit.model.predictors.map(\.name),
+            metrics: [])
+        run.responseSurface = true
+        run.storedResponseSurface = fit.model
+        return ResponseSurfaceFixture(workbook: Workbook(name: "Ответная поверхность", sheets: [sheet]), run: run)
+    }
+
     private func project(_ file: String, fixture: String) throws -> SigmaProject {
         guard let folder = ProcessInfo.processInfo.environment[fixture] else { throw XCTSkip(fixture) }
         return try WorkbookReading.openProject(URL(fileURLWithPath: folder).appendingPathComponent(file))

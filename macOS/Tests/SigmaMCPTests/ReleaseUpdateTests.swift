@@ -39,12 +39,54 @@ final class ReleaseUpdateTests: XCTestCase {
         XCTAssertThrowsError(try ReleaseUpdate.available(in: feed, installed: "development"))
     }
 
-    private func release(_ tag: String, prerelease: Bool = true, draft: Bool = false, downloads: Bool = true) -> [String: Any] {
-        let asset = "Craft-SigmaTab-\(tag.dropFirst().split(separator: "+")[0])-macos-arm64.dmg"
+    func testTransitionsFromAlpha15ThroughBetaAndRCToStable() throws {
+        let sequence = ["0.3.0-alpha.15", "1.0.0-beta.1", "1.0.0-beta.2", "1.0.0-beta.10", "1.0.0-rc.1", "1.0.0"]
+        for (current, next) in zip(sequence, sequence.dropFirst()) {
+            let feed = try data([release("v" + next, prerelease: next != "1.0.0"), release("v" + current)])
+            let update = try XCTUnwrap(ReleaseUpdate.available(in: feed, installed: current))
+            XCTAssertEqual(update.version, next)
+            XCTAssertEqual(update.page.absoluteString, "https://github.com/asyakovenko/craft-sigmatab/releases/tag/v" + next)
+            XCTAssertNil(try ReleaseUpdate.available(in: feed, installed: next))
+        }
+    }
+
+    func testSelectsOnlyUploadedMacAssetsWithValidVersions() throws {
+        let incompatible = [
+            release("v1.0.0-beta.2", assetSuffix: "macos-x86_64.dmg"),
+            release("v1.0.0-beta.3", assetState: "starter"),
+            release("v1.0.0-beta.04"), release("v1.0.0-preview.1"),
+            release("v1.0.0-rc"), release("v1.0.0-alpha.1.2"), release("v01.0.0")
+        ]
+        let installed = "0.3.0-alpha.15"
+        XCTAssertThrowsError(try ReleaseUpdate.available(in: data(incompatible), installed: installed)) { error in
+            guard case ReleaseUpdate.CheckError.noCompatibleRelease = error else {
+                return XCTFail("Unexpected error: \(error)")
+            }
+        }
+        for suffix in ["macos-arm64.dmg", "macOS-AppleSilicon.dmg"] {
+            let feed = try data(incompatible + [release("v1.0.0-beta.1", assetSuffix: suffix)])
+            XCTAssertEqual(try ReleaseUpdate.available(in: feed, installed: installed)?.version, "1.0.0-beta.1", suffix)
+        }
+    }
+
+    private func release(
+        _ tag: String,
+        prerelease: Bool = true,
+        draft: Bool = false,
+        downloads: Bool = true,
+        assetSuffix: String = "macos-arm64.dmg",
+        assetState: String = "uploaded"
+    ) -> [String: Any] {
+        let normalized = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+        let version = normalized.split(separator: "+")[0]
+        let asset = "Craft-SigmaTab-\(version)-\(assetSuffix)"
         return [
             "tag_name": tag, "prerelease": prerelease, "draft": draft,
             "html_url": "https://example.invalid/untrusted",
-            "assets": [["name": downloads ? asset : "source.zip", "state": "uploaded"]]
+            "assets": [[
+                "name": downloads ? asset : "source.zip",
+                "state": assetState
+            ]]
         ]
     }
 

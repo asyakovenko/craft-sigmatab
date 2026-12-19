@@ -9,6 +9,77 @@ final class DateClipboardTests: XCTestCase {
         func numberOfRows(in tableView: NSTableView) -> Int { 1 }
     }
 
+    func testCutOnlyDeletesAfterLosslessTransferAndRejectsPartialTypeMetadata() throws {
+        _ = NSApplication.shared
+        let table = WorksheetTableView()
+        let rows = Rows()
+        table.dataSource = rows
+        for id in ["row", "C1", "C2"] { table.addTableColumn(NSTableColumn(identifier: .init(id))) }
+        table.reloadData()
+        table.selectCell(row: 0, column: 2)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("original", forType: .string)
+        var changes: [SheetTable.BlockEdit] = []
+        table.applyEdit = { changes.append($0) }
+        table.canChange = { _ in true }
+        table.selectionText = { _, _ in ("01.01.2025", ["dateSerial"], nil) }
+        XCTAssertFalse(table.cutSelection(to: board))
+        table.selectionText = { _, _ in (String(repeating: "a", count: WorkbookReading.maxFile + 1), ["text"], nil) }
+        XCTAssertFalse(table.cutSelection(to: board))
+        table.selectionText = { _, _ in ("value", ["text"], nil) }
+        table.canChange = { _ in false }
+        XCTAssertFalse(table.cutSelection(to: board))
+        XCTAssertEqual(board.string(forType: .string), "original")
+        XCTAssertTrue(changes.isEmpty)
+        table.canChange = { _ in true }
+        XCTAssertTrue(table.cutSelection(to: board))
+        XCTAssertEqual(board.string(forType: .tabularText), "value")
+        XCTAssertEqual(board.string(forType: .string), "value")
+        XCTAssertEqual(changes.count, 1)
+        guard case let .delete(selected, ids, _) = try XCTUnwrap(changes.first) else { return XCTFail("Expected cut") }
+        XCTAssertEqual(selected, [0])
+        XCTAssertEqual(ids, ["C2"])
+        board.clearContents()
+        board.setString("1\t2", forType: .string)
+        XCTAssertTrue(board.setPropertyList(["numeric", "unknown", "text"], forType: .init("com.craft.sigmatab.column-kinds")))
+        table.paste(from: board)
+        guard case let .paste(text, _, _, kinds, _) = try XCTUnwrap(changes.last) else { return XCTFail("Expected paste") }
+        XCTAssertEqual(text, "1\t2")
+        XCTAssertNil(kinds)
+    }
+
+    func testCutMovesOnlySelectedColumnAndPreservesItsStoredMissingRow() throws {
+        _ = NSApplication.shared
+        let untouched = Column(id: "C1", name: "A", kind: .numeric, values: [.number(1), .number(2), .number(3)])
+        let target = Column(id: "C2", name: "B", kind: .text, values: [.text("first"), .text("second"), .missing],
+                            storedRowCount: 3)
+        var sheet = Worksheet(id: 0, name: "Cut", rowCount: 3, columns: [untouched, target])
+        let table = WorksheetTableView()
+        let rows = Rows()
+        table.dataSource = rows
+        for id in ["row", "C1", "C2"] { table.addTableColumn(NSTableColumn(identifier: .init(id))) }
+        table.reloadData()
+        table.selectCell(row: 0, column: 2)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        table.canChange = { _ in true }
+        table.selectionText = { selected, ids in
+            guard let row = selected.first, let column = sheet.columns.first(where: { $0.id == ids.first }) else { return nil }
+            return (column.values[row].text, [column.kind.rawValue], nil)
+        }
+        table.applyEdit = { edit in
+            guard case let .delete(selected, ids, _) = edit else { return XCTFail("Expected cut") }
+            XCTAssertEqual(board.string(forType: .string), "first")
+            do { try sheet.deleteRows(selected, in: ids) } catch { XCTFail(String(describing: error)) }
+        }
+        XCTAssertTrue(table.cutSelection(to: board))
+        XCTAssertEqual(sheet.rowCount, 3)
+        XCTAssertEqual(sheet.columns[0], untouched)
+        XCTAssertEqual(sheet.columns[1].values, [.text("second"), .missing, .missing])
+        XCTAssertEqual(sheet.columns[1].storedRowCount, 2)
+    }
+
     func testCopyDistinguishesStoredMissingValuesFromUnusedRows() throws {
         let source = Worksheet(id: 0, name: "Source", rowCount: 3, columns: [
             Column(id: "C1", name: "Number", kind: .numeric, values: [.number(1), .missing, .missing], storedRowCount: 2),

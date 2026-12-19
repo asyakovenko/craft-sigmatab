@@ -29,6 +29,14 @@ enum AkimaMesh {
 
     static func interpolate(points: [Point], z: [Double], xs: [Double], ys: [Double], outside: Double,
                             cancellation: () throws -> Void) throws -> [[Double]] {
+        guard points.count >= 3, points.count == z.count,
+              FittedGraphMesh.validAxis(xs), FittedGraphMesh.validAxis(ys),
+              ys.count <= WorkbookReading.maxCells / xs.count,
+              outside.isFinite, outside != WorkbookReading.minitabMissingNumber,
+              points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }),
+              z.allSatisfy({ $0.isFinite && $0 != WorkbookReading.minitabMissingNumber }) else {
+            throw Statistics.rangeError
+        }
         let origin = Point(xs[0], ys[0])
         let scale = max(xs.last! - origin.x, ys.last! - origin.y)
         guard scale > 0, scale.isFinite else { throw Statistics.rangeError }

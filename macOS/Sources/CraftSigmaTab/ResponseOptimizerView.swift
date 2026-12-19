@@ -56,8 +56,9 @@ struct ResponseOptimizerForm: View {
                 }
             }
             if optimizeMixture == nil && !predictors.isEmpty {
-                let defaults = design == nil ? nil : try? ResponseOptimizer.factorialSettings(
-                    models: active, in: worksheet, screening: design == .definitiveScreening)
+                let defaults = design.flatMap { family in
+                    try? ResponseOptimizer.factorialSettings(models: active, in: worksheet, family: family)
+                }
                 Grid(alignment: .leading, horizontalSpacing: 9, verticalSpacing: 8) {
                     GridRow {
                         Text("Фактор").font(.caption)
@@ -199,8 +200,9 @@ struct ResponseOptimizerForm: View {
                 error = nil
                 return
             }
-            let defaults = design == nil ? nil : try ResponseOptimizer.factorialSettings(
-                models: active, in: worksheet, screening: design == .definitiveScreening)
+            let defaults = try design.map { family in
+                try ResponseOptimizer.factorialSettings(models: active, in: worksheet, family: family)
+            }
             let factors = try predictors.map { factor in
                 let original = defaults?.factors.first { $0.id == factor.id }?.domain
                 let row = limits[factor.id] ?? defaultLimits(factor.id, domain: original)
@@ -239,7 +241,7 @@ struct RegressionOptimizerWindow: View {
                 let available = candidates(sheet)
                 let continuous = available.filter { if case .linear = $0 { true } else { false } }
                 let probabilities = available.filter { if case .generalized(.binary) = $0 { true } else { false } }
-                let mixed = (family == nil || family == .definitiveScreening) && !continuous.isEmpty && !probabilities.isEmpty
+                let mixed = (family == nil || family?.isResponseDesign == true) && !continuous.isEmpty && !probabilities.isEmpty
                 let models = mixed ? (binary ? probabilities : continuous) : available
                 if let first = models.first {
                     if mixed {
@@ -249,7 +251,8 @@ struct RegressionOptimizerWindow: View {
                         }
                     }
                     let design: OverlaidContour.Family? = family == nil ? .factorial
-                        : family == .definitiveScreening ? .definitiveScreening : nil
+                        : family == .definitiveScreening ? .definitiveScreening
+                        : family == .responseSurface ? .responseSurface : nil
                     ResponseOptimizerForm(models: models, includeAll: true, selected: first.responseIdentity.name,
                                           worksheet: sheet, design: design) { report in
                         guard workspace.commitEditing(), workspace.activeSheet?.dataRevision == sheet.dataRevision else { return }
@@ -259,6 +262,7 @@ struct RegressionOptimizerWindow: View {
                     .id(binary)
                 } else {
                     Text(family == .generalLinear ? "Подгоните общую линейную модель без вложенных факторов на активном листе."
+                         : family == .responseSurface ? "Выполните анализ поверхности отклика на активном листе."
                          : family == nil ? "Выполните анализ факторного плана на активном листе."
                          : family == .definitiveScreening ? "Подгоните модель отсеивающего плана на активном листе."
                          : "Подгоните модель выбранного типа на активном листе.")
@@ -270,6 +274,9 @@ struct RegressionOptimizerWindow: View {
     }
 
     private func candidates(_ sheet: Worksheet) -> [PredictionFit] {
+        if family == .responseSurface {
+            return ResponseOptimizer.responseSurfaceModels(in: workspace.project?.runs ?? [], sheet: sheet)
+        }
         var seen = Set<String>()
         return (workspace.project?.runs ?? []).reversed().compactMap { run in
             let model = if family == .definitiveScreening {
@@ -279,6 +286,7 @@ struct RegressionOptimizerWindow: View {
             }
             guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
                   let fit = model,
+                  family != .linear || OverlaidContour.family(of: fit, from: run) == .linear,
                   seen.insert(fit.responseIdentity.id ?? fit.responseIdentity.name).inserted,
                   fit.predictors.allSatisfy({ $0.nested == nil }) else { return nil }
             return fit

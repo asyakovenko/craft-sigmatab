@@ -20,6 +20,29 @@ final class ExcelPasteLinkTests: XCTestCase {
         XCTAssertThrowsError(try ExcelPasteLink(link: link, source: moniker("https://example.invalid/Book.xlsx"), descriptor: descriptor))
     }
 
+    func testRejectsInvalidRangeShapes() throws {
+        let source = moniker("/tmp/Замеры 01.xlsx")
+        for range in ["C999999999999999999999999", "R2C1:C2", "C1:R2C2", "R3C1:R2C1", "R1C3:R1C2"] {
+            let link = Data("Excel\0/tmp/[Measurements.xlsx]Sheet\0\(range)\0\0".utf8)
+            XCTAssertThrowsError(try ExcelPasteLink(link: link, source: source,
+                                                    descriptor: objectDescriptor("Sheet!\(range)")), range)
+        }
+    }
+
+    func testRejectsSymlinkWhoseTargetIsNotXLSX() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = directory.appendingPathComponent("book.sigmatab")
+        try Data("not a workbook".utf8).write(to: target)
+        let alias = directory.appendingPathComponent("alias.xlsx")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: target)
+        let range = "R1C1"
+        let link = Data("Excel\0/tmp/[Book.xlsx]Sheet\0\(range)\0\0".utf8)
+        XCTAssertThrowsError(try ExcelPasteLink(link: link, source: moniker(alias.path),
+                                                descriptor: objectDescriptor("Sheet!\(range)")))
+    }
+
     private func objectDescriptor(_ name: String) -> Data {
         let encoded = Data((name + "\0").utf16.flatMap { [UInt8(truncatingIfNeeded: $0), UInt8($0 >> 8)] })
         return le(52 + encoded.count) + Data(repeating: 0, count: 44) + le(52) + encoded

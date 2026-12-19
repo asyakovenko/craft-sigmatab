@@ -8,17 +8,24 @@ struct MinitabImportedGraphView: View {
     var brushing: GraphBrushing? = nil
     var panelRange: Range<Int>? = nil
     var highlightedRows: IndexSet = []
+    var showMarginalReferenceList = true
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.workspacePrintLayout) private var printLayout
     @State private var individualBrushing = Set<Int>()
 
     var body: some View {
-        if showTitle, !graph.title.isEmpty { Text(graph.title).font(.headline).textSelection(.enabled) }
+        if showTitle, !graph.title.isEmpty, graph.ecdfTables == nil {
+            Text(graph.title).font(printLayout ? .custom("Helvetica", size: 13).weight(.semibold) : .headline).textSelection(.enabled)
+        }
         if let effects = graph.effectPareto { effectParetoChart(effects) }
         if let tables = graph.tables {
             ForEach(tables.indices, id: \.self) { index in
                 let table = tables[index]
-                if let title = table.title { Text(title).font(.headline) }
+                if let title = table.title {
+                    Text(title).font(printLayout ? .custom("Helvetica", size: 13).weight(.semibold) : .headline)
+                }
                 if table.rows.isEmpty {
-                    Text(table.headers.joined(separator: " ")).font(.headline)
+                    Text(table.headers.joined(separator: " ")).font(printLayout ? .custom("Helvetica", size: 13).weight(.semibold) : .headline)
                 } else {
                     DisplayedDataTable(table: table)
                 }
@@ -28,10 +35,33 @@ struct MinitabImportedGraphView: View {
         if let scale = graph.detectionScale { DetectionScaleView(scale: scale) }
         if let paired = graph.pairedDependence {
             TreeNetPairedDependenceView(plot: paired)
+        } else if let tables = graph.ecdfTables, let ecdf = EmpiricalCDF(tables: tables) {
+            EmpiricalCDFView(plot: ecdf, inputs: ecdf.xAxisLabel.map { [$0] } ?? [], brushing: nil)
+        } else if let distribution = graph.distributionPlot {
+            ForEach(distribution.subtitles.indices, id: \.self) { Text(distribution.subtitles[$0]).font(.subheadline) }
+            ProbabilityDistributionPlotView(plot: .init(imported: distribution), shadeLabels: distribution.shadeLabels)
+            ForEach(distribution.footnotes.indices, id: \.self) { Text(distribution.footnotes[$0]).font(.caption) }
         } else if let marginal = MarginalPlot(importedGraph: graph) {
-            MarginalPlotView(plot: marginal, accent: .accentColor, brushing: brushing)
+            MarginalPlotView(plot: marginal, accent: .accentColor, brushing: brushing,
+                             histogramFills: (graph.histograms ?? []).map { Self.importedColor($0.fillRGBA) },
+                             symbolColor: importedMarkerColor,
+                             xGridColor: colorScheme == .light ? Self.importedColor(graph.xy?.xGridRGBA) : nil,
+                             yGridColor: colorScheme == .light ? Self.importedColor(graph.xy?.yGridRGBA) : nil,
+                             xAxisColor: colorScheme == .light ? Self.importedColor(graph.xy?.xAxisRGBA) : nil,
+                             yAxisColor: colorScheme == .light ? Self.importedColor(graph.xy?.yAxisRGBA) : nil,
+                             xReferenceColors: (graph.xy?.xReferenceColors ?? []).map(Self.importedColor),
+                             yReferenceColors: (graph.xy?.yReferenceColors ?? []).map(Self.importedColor),
+                             importedXReferenceLabels: graph.xy?.xReferenceLabels,
+                             importedYReferenceLabels: graph.xy?.yReferenceLabels,
+                             importedXLabelColors: (graph.xy?.xReferenceLabels ?? []).map { Self.importedColor($0?.color) },
+                             importedYLabelColors: (graph.xy?.yReferenceLabels ?? []).map { Self.importedColor($0?.color) },
+                             showReferenceList: showMarginalReferenceList)
         } else if graph.marginalHistogram == true {
-            Text("Не удалось отобразить составной график: сохранённые данные несовместимы.")
+            if graph.xy?.marginalReferencesIncomplete == true {
+                Text("Не удалось отобразить график: неполные опорные линии или подписи.")
+            } else {
+                Text("Не удалось отобразить составной график: сохранённые данные несовместимы.")
+            }
         } else if let xy = graph.xy {
             if xy.separatePanels == true, xy.series.count > 1 {
                 diagnosticPanels(xy)
@@ -102,6 +132,8 @@ struct MinitabImportedGraphView: View {
                     }
                 }
             }
+        } else if let scatters = graph.residualScatters, scatters.count == 1, let scatter = scatters.first {
+            residualScatter(scatter, title: scatter.connected ? "Остатки по порядку" : "Остатки по переменной")
         } else if graph.histograms != nil || graph.boxplots != nil || graph.individualValuePlots != nil || graph.probabilityPlots != nil {
             if let histograms = graph.histograms {
                 ForEach(histograms.indices, id: \.self) { index in histogramCharts(histograms[index]) }
@@ -120,6 +152,35 @@ struct MinitabImportedGraphView: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    static func importedColor(_ rgba: String?) -> Color? {
+        guard let rgba, rgba.utf8.count == 8, let value = UInt32(rgba, radix: 16) else { return nil }
+        return Color(.sRGB, red: Double((value >> 24) & 255) / 255,
+                     green: Double((value >> 16) & 255) / 255, blue: Double((value >> 8) & 255) / 255,
+                     opacity: Double(value & 255) / 255)
+    }
+
+    static func marginalReferenceRows(_ graph: MinitabProjectGraph) -> [(text: String, color: Color)]? {
+        guard let plot = MarginalPlot(importedGraph: graph) else { return nil }
+        let view = MarginalPlotView(plot: plot, accent: .accentColor,
+            importedXReferenceLabels: graph.xy?.xReferenceLabels, importedYReferenceLabels: graph.xy?.yReferenceLabels,
+            importedXLabelColors: (graph.xy?.xReferenceLabels ?? []).map { importedColor($0?.color) },
+            importedYLabelColors: (graph.xy?.yReferenceLabels ?? []).map { importedColor($0?.color) })
+        return view.referenceListRows
+    }
+
+    private var importedMarkerColor: Color? {
+        let rgba = graph.xy?.markerRGBA
+        if colorScheme == .dark, let rgba, let value = UInt32(rgba, radix: 16) {
+            func linear(_ component: UInt32) -> Double {
+                let c = Double(component & 255) / 255
+                return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            let luminance = 0.2126 * linear(value >> 24) + 0.7152 * linear(value >> 16) + 0.0722 * linear(value >> 8)
+            if luminance < 0.1 { return nil }
+        }
+        return Self.importedColor(rgba)
     }
 
     private func diagnosticPanels(_ plot: MinitabProjectGraph.XY) -> some View {

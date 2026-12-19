@@ -1,6 +1,8 @@
 import Foundation
 
 public enum ResultOutputExport {
+    public static let tablesHeading = "Таблицы результата"
+
     public enum Source: Sendable { case current, changed, removed }
     public enum Part: Equatable, Sendable {
         case text(String)
@@ -45,6 +47,13 @@ public enum ResultOutputExport {
 
     public static func prepare(_ run: AnalysisRun, source: Source) throws -> [Part] {
         let verb = run.minitabCommandLines?.first?.prefix(while: { $0.isLetter }).uppercased() ?? ""
+        if run.title == DescriptiveStatistics.title, run.minitabCommandLines == nil, run.inputs.count == 1,
+           run.parameters.isEmpty, !run.metrics.isEmpty, run.metrics.allSatisfy({ $0.value.isFinite }) {
+            var displayed = AnalysisRun(title: run.title, worksheet: run.worksheet, worksheetID: run.worksheetID,
+                                        worksheetRevision: run.worksheetRevision, inputs: run.inputs, metrics: run.metrics)
+            displayed.id = run.id
+            if displayed == run { return header(run, source: source) + [.metrics(run.metrics)] }
+        }
         if run.title == TwoVariances.title, verb.count >= 4, "TWOVARIANCES".hasPrefix(verb) {
             return try twoVariances(run, source: source)
         }
@@ -130,8 +139,11 @@ public enum ResultOutputExport {
                 expected.boxplots = graph.boxplots
                 expected.individualValuePlots = graph.individualValuePlots
                 expected.timeSeries = graph.timeSeries
+                expected.ecdfTables = graph.ecdfTables
+                expected.distributionPlot = graph.distributionPlot
                 let shapes = [graph.bars != nil, graph.heatmap != nil, graph.histograms != nil,
-                              graph.boxplots != nil, graph.individualValuePlots != nil, graph.timeSeries != nil].filter { $0 }.count
+                              graph.boxplots != nil, graph.individualValuePlots != nil, graph.timeSeries != nil,
+                              graph.ecdfTables != nil, graph.distributionPlot != nil].filter { $0 }.count
                 let single = (graph.histograms?.count ?? 1) == 1 && (graph.boxplots?.count ?? 1) == 1
                     && (graph.individualValuePlots?.count ?? 1) == 1
                 return graph.isValid && expected == graph && shapes == 1 && single
@@ -146,19 +158,22 @@ public enum ResultOutputExport {
             supported.minitabTables = run.minitabTables
             supported.minitabGraphs = run.minitabGraphs
             supported.minitabGraphCommand = run.minitabGraphCommand
-            if graphs.allSatisfy({ $0.timeSeries != nil }) { supported.minitabOutputText = run.minitabOutputText }
+            if graphs.allSatisfy({ $0.timeSeries != nil || $0.ecdfTables != nil || $0.distributionPlot != nil }) {
+                supported.minitabOutputText = run.minitabOutputText
+            }
             guard supportedGraphs && supported == run else {
                 throw SigmaError.invalid("Экспорт этого результата пока не поддерживается.")
             }
             var parts = header(run, source: source)
             parts.append(contentsOf: graphs.map { graph in
+                if let tables = graph.ecdfTables { return .ecdf(tables) }
                 if graph.marginalHistogram == true { return .graph(graph) }
                 if graph.histograms != nil { return .histogramGraph(graph) }
                 if graph.boxplots != nil || graph.individualValuePlots != nil { return .categoryGraph(graph) }
                 return .graph(graph)
             })
             if metricTable {
-                parts.append(.text("Сохранённые результаты Minitab"))
+                parts.append(.text(tablesHeading))
                 parts.append(.table(standaloneTables[0]))
             }
             parts.append(contentsOf: (supported.minitabOutputText ?? []).map(Part.text))
@@ -468,7 +483,7 @@ public enum ResultOutputExport {
         if isFitted { parts.append(.fittedHistogram(tables[0])) }
         if isTTest, let plot = run.tTestPlots { parts.append(.tTestPlots(plot)) }
         if isCorrelation && !plotTables.isEmpty { parts.append(.correlationPlot(plotTables)) }
-        if !isOneProportion && !isTwoProportions && !isOneVariance && !isPrint && !isCovariance && !isCorrelation && !isDot && !isMarginal && !isBubble && !isBinned && !isCorrelogram && !isParallel && !isSymmetry && !isVariability && !isFishbone && !isECDF && !isFitted { parts.append(.text("Сохранённые результаты Minitab")) }
+        if !isOneProportion && !isTwoProportions && !isOneVariance && !isPrint && !isCovariance && !isCorrelation && !isDot && !isMarginal && !isBubble && !isBinned && !isCorrelogram && !isParallel && !isSymmetry && !isVariability && !isFishbone && !isECDF && !isFitted { parts.append(.text(tablesHeading)) }
         if isNormality {
             parts.append(contentsOf: tables.filter { $0.title != NormalityTest.pointsTitle }.map(Part.table))
         } else if isTTest {

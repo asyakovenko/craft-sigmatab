@@ -357,8 +357,8 @@ public enum GraphBuilder {
                 if !group.isEmpty { lines.append("GROUP " + group) }
             case .heatmap:
                 lines = [summary.isEmpty ? "HMAP" : "HMAP " + summary,
-                         "RVARIABLE " + list(.secondCategory), "CVARIABLE " + category,
-                         summary.isEmpty ? "N" : statistic.rawValue]
+                         "RVARIABLE " + list(.secondCategory), "CVARIABLE " + category]
+                if !summary.isEmpty { lines.append(statistic.rawValue) }
             case .tabulated:
                 let rows = ids(.secondCategory), cols = ids(.category)
                 guard !(rows + cols).isEmpty else { return nil }

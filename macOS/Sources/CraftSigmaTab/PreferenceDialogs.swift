@@ -7,14 +7,30 @@ struct ApplicationOptionsView: View {
     let initial: ApplicationPreferences
     let save: (ApplicationPreferences) throws -> Void
 
-    private enum Page: String, CaseIterable {
+    enum Page: String, CaseIterable {
         case general = "Общие", text = "Импорт текста", statistics = "Описательная статистика"
+
+        case formulas = "Формулы"
+
+        var help: String {
+            switch self {
+            case .formulas:
+                "Автоматический пересчёт задаёт режим нового проекта. Чтобы изменить режим открытого проекта, выберите «Вычисления → Пересчитывать формулы автоматически». Пересчёт перед сохранением обновляет все листы в файле .sigmatab и оставляет выбранный режим без изменений. Если формулу вычислить нельзя, файл не будет перезаписан."
+            case .general:
+                "Папка документов используется при открытии и сохранении файлов. Папка сценариев задаёт начальное расположение для Exec. Если папка сценариев пуста или недоступна, Craft предлагает папку сохранённого проекта."
+            case .text:
+                "Эти параметры применяются при открытии CSV, TSV, TXT и DAT. Для выгрузок WSAVE включите «Даты и кавычки Minitab». Если все значения столбца, кроме пропусков, имеют вид 15.03.2023, Craft распознает даты. Для CSV и TEXT из русской Windows дополнительно включите Windows-1251. Настройка действует на все файлы без метки в этом профиле. Для UTF-8 без метки снимите флажок. Укажите, содержит ли первая строка заголовки, какой разделитель используется между полями и как отмечены пропуски. Для CSV с десятичной запятой можно выбрать точку с запятой между полями и «Запятая» как десятичный разделитель."
+            case .statistics:
+                "Выберите, какие показатели будут отмечены при следующем открытии формы описательной статистики. Для отдельного расчёта выбор можно изменить в самой форме. Оставьте включённым хотя бы один показатель."
+            }
+        }
     }
 
     @Environment(\.dismiss) private var dismiss
     @State private var page = Page.general
     @State private var edits = ApplicationPreferences()
     @State private var issue: String?
+    @State private var showsHelp = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -34,6 +50,11 @@ struct ApplicationOptionsView: View {
                     textOptions
                 case .statistics:
                     metrics
+                case .formulas:
+                    checkbox("Пересчитывать формулы автоматически в новых проектах", option(\.automaticFormulas, true))
+                    checkbox("Пересчитывать все формулы перед сохранением .sigmatab", option(\.calculateBeforeSaving, false))
+                    Text("Режим открытого проекта можно изменить в меню «Вычисления».")
+                        .foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
@@ -41,6 +62,15 @@ struct ApplicationOptionsView: View {
 
             if let issue { Text(issue).foregroundStyle(.red) }
             HStack {
+                Button("Справка") { showsHelp = true }
+                    .popover(isPresented: $showsHelp, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(page.rawValue).font(.headline)
+                            Text(page.help)
+                            Text("«Применить» сохраняет настройки в верхнем активном профиле. При первом изменении без активного профиля Craft создаёт его.")
+                        }
+                        .padding().frame(width: 360)
+                    }
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Применить") {
@@ -54,10 +84,11 @@ struct ApplicationOptionsView: View {
         .frame(width: 595)
     }
 
-    private func option<Value>(_ key: WritableKeyPath<ApplicationPreferences, Value?>,
-                               _ fallback: Value) -> Binding<Value> {
-        Binding(get: { edits[keyPath: key] ?? initial[keyPath: key] ?? fallback },
-                set: { edits[keyPath: key] = $0 })
+    private func option<Value: Equatable>(_ key: WritableKeyPath<ApplicationPreferences, Value?>,
+                                          _ fallback: Value) -> Binding<Value> {
+        let original = initial[keyPath: key] ?? fallback
+        return Binding(get: { edits[keyPath: key] ?? original },
+                       set: { edits[keyPath: key] = $0 == original ? nil : $0 })
     }
 
     private func folder(_ label: String, path: Binding<String>) -> some View {
@@ -78,6 +109,8 @@ struct ApplicationOptionsView: View {
 
     private var textOptions: some View {
         Group {
+            checkbox("Даты и кавычки Minitab (WSAVE)", option(\.textImport.minitabText, false))
+            checkbox("Windows-1251 для файлов без метки кодировки", option(\.textImport.windows1251WithoutBOM, false))
             checkbox("Первая строка содержит заголовки", option(\.textImport.hasHeaders, true))
             checkbox("Пропускать пустые строки", option(\.textImport.skipBlankRows, false))
             checkbox("Дополнять короткие строки пропусками", option(\.textImport.padShortRows, false))
@@ -124,7 +157,7 @@ struct ApplicationOptionsView: View {
 }
 
 struct ManageProfilesView: View {
-    private static let profileType = UTType(filenameExtension: "sigmaprofile", conformingTo: .json) ?? .json
+    private static let profileType = UTType(filenameExtension: "sigmaprofile") ?? .json
     let save: (PreferenceProfiles) throws -> Void
 
     @Environment(\.dismiss) private var dismiss

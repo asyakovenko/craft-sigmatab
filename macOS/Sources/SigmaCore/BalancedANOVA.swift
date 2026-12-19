@@ -286,11 +286,13 @@ extension BalancedANOVA {
 
     public static let residualSection = "ANOVA · Графики остатков"
     private static let orderAxisPrefix = "ORDERAXIS="
+    private static let rankAxisMarker = "ORDERAXIS=rank"
 
     static func addResiduals(fits: [Double?], residuals: [Double?], response: String? = nil, to run: inout AnalysisRun,
                              plots: Set<MovingAverage.ResidualPlot>, variables: [Column], fourPack: Bool = false,
-                             orderAxis: Column? = nil) throws {
+                             orderRanks: [Cell]? = nil) throws {
         let count = fits.count
+        let orderAxis = orderRanks.map { Column(id: "", name: "Порядок наблюдений", kind: .numeric, values: $0) }
         let columns = variables + [orderAxis].compactMap { $0 }
         let width = columns.count + 2
         guard count > 0, count == residuals.count, width <= 2048, count <= WorkbookReading.maxCells / width else {
@@ -302,10 +304,7 @@ extension BalancedANOVA {
         }
         var options = plots.map(\.rawValue).sorted()
         if fourPack { options.append("GFOURPACK") }
-        if let orderAxis {
-            let format = orderAxis.kind == .dateSerial ? (orderAxis.dateDisplay ?? .dateTime).rawValue : "numeric"
-            options.append(orderAxisPrefix + format)
-        }
+        if orderAxis != nil { options.append(rankAxisMarker) }
         run.minitabTables?.append(.init(section: residualSection, title: options.joined(separator: " "),
                                         headers: [response ?? "Подогнанные значения", "Остатки"] + columns.map(\.name), rows: rows))
     }
@@ -316,6 +315,7 @@ extension BalancedANOVA {
         public let residuals: [Double?]
         public let fourPack: Bool
         public let orderAxis: Column?
+        public let connectsOrder: Bool
     }
 
     public static func residualPlots(_ table: MinitabProjectTable) -> (MovingAverage.Diagnostics, [Double?], [Double?])? {
@@ -330,16 +330,19 @@ extension BalancedANOVA {
         let plots = Set(options.compactMap { MovingAverage.ResidualPlot(rawValue: String($0)) })
         let fourPack = options.contains("GFOURPACK") && plots.count == MovingAverage.ResidualPlot.allCases.count
         var orderAxis: Column?
+        var connectsOrder = false
         var dataColumns = table.headers.indices.dropFirst(2)
-        if fourPack, let marker = options.first(where: { $0.hasPrefix(orderAxisPrefix) }),
+        if let marker = options.first(where: { $0.hasPrefix(orderAxisPrefix) }),
+           plots.contains(.order), (fourPack || marker == rankAxisMarker),
            let last = dataColumns.last {
             let format = Column.DateDisplay(rawValue: String(marker.dropFirst(orderAxisPrefix.count)))
-            if format != nil || marker == orderAxisPrefix + "numeric" {
+            if format != nil || marker == orderAxisPrefix + "numeric" || marker == rankAxisMarker {
                 let kind: Column.Kind = format == nil ? .numeric : .dateSerial
                 let values = table.rows.map { $0[last] }
                 guard values.allSatisfy({ $0 == .missing || $0.number?.isFinite == true }) else { return nil }
                 orderAxis = Column(id: "C\(last + 1)", name: table.headers[last], kind: kind,
                                    values: values, dateDisplay: format)
+                connectsOrder = marker == rankAxisMarker
                 dataColumns = dataColumns.dropLast()
             }
         }
@@ -347,6 +350,7 @@ extension BalancedANOVA {
             Column(id: "C\(j + 1)", name: table.headers[j], kind: .numeric, values: table.rows.map { $0[j] })
         }
         guard let diagnostics = try? MovingAverage.diagnostics(residuals, plots: plots, variables: variables, cancellation: {}) else { return nil }
-        return .init(diagnostics: diagnostics, fits: fits, residuals: residuals, fourPack: fourPack, orderAxis: orderAxis)
+        return .init(diagnostics: diagnostics, fits: fits, residuals: residuals, fourPack: fourPack,
+                     orderAxis: orderAxis, connectsOrder: connectsOrder)
     }
 }

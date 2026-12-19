@@ -1,4 +1,5 @@
 import XCTest
+import ZIPFoundation
 @testable import SigmaCore
 
 final class EmpiricalCDFTests: XCTestCase {
@@ -385,12 +386,19 @@ final class EmpiricalCDFTests: XCTestCase {
                 let separate = try SessionCommands.execute("ECDF C1 C2;\n\(layout)SAME 1;\n\(options).", workbook: book, sheetID: 0)
                 XCTAssertNil(separate.issue, layout + options)
                 XCTAssertFalse(separate.reports.isEmpty)
+                var ranges: [ClosedRange<Double>] = []
                 for run in separate.reports {
                     let tables = try XCTUnwrap(run.minitabTables)
                     let plots = tables.contains(where: EmpiricalCDF.isPanelTable)
                         ? EmpiricalCDF.panels(in: tables).map(\.plot) : [try XCTUnwrap(EmpiricalCDF(tables: tables))]
                     XCTAssertFalse(plots.isEmpty)
-                    XCTAssertTrue(plots.allSatisfy { $0.xDomain == expected.xDomain }, layout + options)
+                    ranges.append(contentsOf: plots.map(\.xDomain))
+                }
+                let common = try XCTUnwrap(ranges.first)
+                XCTAssertTrue(ranges.allSatisfy { $0 == common }, layout + options)
+                // Separate fits use each group's parameters; the pooled fit has different quantiles.
+                if layout.isEmpty || !options.contains("DISTRIBUTION") {
+                    XCTAssertEqual(common, expected.xDomain, layout + options)
                 }
             }
         }
@@ -466,6 +474,30 @@ final class EmpiricalCDFTests: XCTestCase {
             panel.plot.series[0].references.allSatisfy { panel.plot.xDomain.contains($0.point.x) }
         })
         XCTAssertGreaterThan(try XCTUnwrap(panels[1].plot.series[0].references.first?.point.x), 104)
+    }
+
+    func testSingleSeriesDefaultTitleAndSuppressionSurviveProjects() throws {
+        let book = try DelimitedWorkbook.read(Data("Strength\n1\n2\n3\n4\n".utf8), name: "Sample")
+        for (suffix, expected) in [("", "Эмпирическая функция распределения Strength"),
+                                   (";\nNODTITLE", nil),
+                                   (";\nNODTITLE;\nTITLE 'Custom'", "Custom")] {
+            let result = try SessionCommands.execute("ECDF C1" + suffix + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue, suffix)
+            let run = try XCTUnwrap(result.reports.first)
+            let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+            XCTAssertEqual(plot.graphTitle, expected)
+            let project = SigmaProject(workbook: result.workbook, runs: [run])
+            let saved = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(saved.runs.first?.minitabTables.flatMap(EmpiricalCDF.init(tables:))?.graphTitle, expected)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try MinitabProjectWriting.encode(project).write(to: file)
+            let reopened = try WorkbookReading.openProject(file)
+            XCTAssertEqual(reopened.runs.first?.minitabTables.flatMap(EmpiricalCDF.init(tables:))?.graphTitle, expected)
+        }
+        for suffix in ["NODTITLE 1", "NODTITLE;\nNODTITLE"] {
+            XCTAssertNotNil(try SessionCommands.execute("ECDF C1;\n" + suffix + ".", workbook: book, sheetID: 0).issue)
+        }
     }
 
     func testSeparateSubtitleControlsPreserveUserLabelsAndSourceRows() throws {
@@ -773,7 +805,7 @@ final class EmpiricalCDFTests: XCTestCase {
         XCTAssertFalse(duplicated.sourceMetadataValid)
         let legacy = try XCTUnwrap(EmpiricalCDF(tables: restoredTables.filter { $0 != metadata }))
         XCTAssertTrue(legacy.sourceMetadataValid)
-        XCTAssertEqual(legacy.matchesSourceValues(run: restoredRun, sheet: restored.workbook.sheets[0]), true)
+        XCTAssertNil(legacy.matchesSourceValues(run: restoredRun, sheet: restored.workbook.sheets[0]))
     }
 
     func testECDFSourceIDsSurviveRenamesAndSparseColumnNumbersInMPX() throws {
@@ -901,6 +933,134 @@ final class EmpiricalCDFTests: XCTestCase {
         XCTAssertEqual(run.inputs, ["X"])
         let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
         XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: reopened.workbook.sheets[0]), false)
+    }
+
+    func testLinkedFrequencyRowsBecomeUnsafeWhenExcluded() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Group,Frequency\n1,A,2\n2,A,1\n3,B,1\n".utf8), name: "Frequency")
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nFREQUENCY C3.", workbook: book, sheetID: 0)
+        let run = try XCTUnwrap(result.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+        XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: book.sheets[0]), true)
+        for invalid in [Cell.number(0), .missing, .number(-1), .number(1.5)] {
+            var changed = book.sheets[0]
+            changed.columns[2].values[0] = invalid
+            XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: changed), false, "\(invalid)")
+        }
+        var changed = book.sheets[0]
+        changed.columns[2].values[0] = .number(5)
+        XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: changed), true)
+        changed.columns.removeLast()
+        XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: changed), false)
+        var tables = try XCTUnwrap(run.minitabTables)
+        let index = try XCTUnwrap(tables.firstIndex { $0.section == "Источники рядов ECDF" })
+        let metadata = tables[index]
+        var rows = metadata.rows
+        rows[0][rows[0].count - 1] = .missing
+        tables[index] = .init(section: metadata.section, title: metadata.title, headers: metadata.headers, rows: rows)
+        XCTAssertFalse(try XCTUnwrap(EmpiricalCDF(tables: tables)).sourceMetadataValid)
+        tables[index] = .init(section: metadata.section, title: metadata.title,
+                              headers: Array(metadata.headers.dropLast()), rows: metadata.rows.map { Array($0.dropLast()) })
+        XCTAssertEqual(try XCTUnwrap(EmpiricalCDF(tables: tables)).matchesSourceValues(run: run, sheet: book.sheets[0]), true)
+    }
+
+    func testLegacyFrequencySourceIsRecoveredFromCommand() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Group,Frequency\n1,A,2\n2,A,1\n3,B,1\n".utf8), name: "Frequency")
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nFREQUENCY C3.", workbook: book, sheetID: 0)
+        let run = try XCTUnwrap(result.reports.first)
+        var tables = try XCTUnwrap(run.minitabTables)
+        let index = try XCTUnwrap(tables.firstIndex { $0.section == "Источники рядов ECDF" })
+        let metadata = tables[index]
+        tables[index] = .init(section: metadata.section, title: metadata.title,
+                              headers: Array(metadata.headers.dropLast()), rows: metadata.rows.map { Array($0.dropLast()) })
+        let plot = try XCTUnwrap(EmpiricalCDF(tables: tables))
+        XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: book.sheets[0]), true)
+        var changed = book.sheets[0]
+        changed.columns[2].values[0] = .number(0)
+        XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: changed), false)
+        changed.columns[2].values[0] = .missing
+        XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: changed), false)
+        try changed.renameColumn(id: "C3", name: "Renamed")
+        changed.columns[2].values[0] = .number(1)
+        XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: changed), true)
+        var unknown = run
+        unknown.minitabCommandLines = ["ECDF C1;", "CONNECT C2;", "FREQUENCY 'Missing'."]
+        XCTAssertNil(plot.matchesSourceValues(run: unknown, sheet: book.sheets[0]))
+        unknown = run
+        unknown.minitabSourceColumns = ["C1", "C2"]
+        XCTAssertNil(plot.matchesSourceValues(run: unknown, sheet: book.sheets[0]))
+        unknown = run
+        unknown.minitabCommandLines = nil
+        XCTAssertNil(plot.matchesSourceValues(run: unknown, sheet: book.sheets[0]))
+        unknown = run
+        unknown.minitabCommandLines = ["ECDF C1;", "CONNECT C2;", "FREQUENCY 'Frequency'."]
+        XCTAssertEqual(plot.matchesSourceValues(run: unknown, sheet: book.sheets[0]), true)
+        XCTAssertNil(plot.matchesSourceValues(run: unknown, sheet: changed))
+        unknown.minitabCommandLines = ["ECDF C1;", "FREQUENCY C3;", "FREQUENCY C3."]
+        XCTAssertNil(plot.matchesSourceValues(run: unknown, sheet: book.sheets[0]))
+        unknown.minitabCommandLines = ["ECDF C1;"]
+        XCTAssertNil(plot.matchesSourceValues(run: unknown, sheet: book.sheets[0]))
+        unknown.minitabCommandLines = ["ECDF C1;", "FREQUENCY C3;"]
+        XCTAssertNil(plot.matchesSourceValues(run: unknown, sheet: book.sheets[0]))
+        var legacy = run
+        legacy.minitabTables = tables
+        let project = SigmaProject(workbook: book, runs: [legacy])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        for restored in [try SigmaProject.decode(project.encode()), try WorkbookReading.openProject(url)] {
+            let restoredRun = try XCTUnwrap(restored.runs.first)
+            let restoredPlot = try XCTUnwrap(restoredRun.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+            var sheet = restored.workbook.sheets[0]
+            XCTAssertEqual(restoredPlot.matchesSourceValues(run: restoredRun, sheet: sheet), true)
+            sheet.columns[2].values[0] = .number(0)
+            XCTAssertEqual(restoredPlot.matchesSourceValues(run: restoredRun, sheet: sheet), false)
+        }
+    }
+
+    func testLegacyRowsWithoutOriginsDoNotInventGroupOrFrequency() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Group,Frequency\n1,A,2\n2,A,1\n3,B,1\n".utf8), name: "Frequency")
+        let ungrouped = try SessionCommands.execute("ECDF C1;\nFREQUENCY C3.", workbook: book, sheetID: 0)
+        let run = try XCTUnwrap(ungrouped.reports.first)
+        let tables = try XCTUnwrap(run.minitabTables).filter { $0.section != "Источники рядов ECDF" }
+        let plot = try XCTUnwrap(EmpiricalCDF(tables: tables))
+        XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: book.sheets[0]), true)
+        var changed = book.sheets[0]
+        changed.columns[2].values[0] = .number(0)
+        XCTAssertEqual(plot.matchesSourceValues(run: run, sheet: changed), false)
+        var missingCommand = run
+        missingCommand.minitabCommandLines = nil
+        XCTAssertNil(plot.matchesSourceValues(run: missingCommand, sheet: book.sheets[0]))
+        let grouped = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nFREQUENCY C3.", workbook: book, sheetID: 0)
+        let groupedRun = try XCTUnwrap(grouped.reports.first)
+        let groupedTables = try XCTUnwrap(groupedRun.minitabTables).filter { $0.section != "Источники рядов ECDF" }
+        let groupedPlot = try XCTUnwrap(EmpiricalCDF(tables: groupedTables))
+        XCTAssertNil(groupedPlot.matchesSourceValues(run: groupedRun, sheet: book.sheets[0]))
+        let implicit = try SessionCommands.execute("ECDF C1", workbook: book, sheetID: 0)
+        let implicitRun = try XCTUnwrap(implicit.reports.first)
+        let implicitTables = try XCTUnwrap(implicitRun.minitabTables).filter { $0.section != "Источники рядов ECDF" }
+        XCTAssertEqual(try XCTUnwrap(EmpiricalCDF(tables: implicitTables)).matchesSourceValues(run: implicitRun, sheet: book.sheets[0]), true)
+    }
+
+    func testFrequencyEligibilitySurvivesProjectFormatsAndPanels() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Group,Frequency\n1,A,2\n2,A,1\n3,B,1\n".utf8), name: "Frequency")
+        for command in ["ECDF C1;\nCONNECT C2;\nFREQUENCY C3.", "ECDF C1;\nPANEL C2;\nFREQUENCY C3."] {
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            let project = SigmaProject(workbook: book, runs: result.reports)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(project).write(to: url)
+            for restored in [try SigmaProject.decode(project.encode()), try WorkbookReading.openProject(url)] {
+                let run = try XCTUnwrap(restored.runs.first)
+                let tables = try XCTUnwrap(run.minitabTables)
+                let panels = EmpiricalCDF.panels(in: tables)
+                let plots = panels.isEmpty ? [try XCTUnwrap(EmpiricalCDF(tables: tables))] : panels.map(\.plot)
+                XCTAssertTrue(plots.allSatisfy { $0.matchesSourceValues(run: run, sheet: restored.workbook.sheets[0]) == true })
+                var changed = restored.workbook.sheets[0]
+                changed.columns[2].values[0] = .number(0)
+                XCTAssertTrue(plots.contains { $0.matchesSourceValues(run: run, sheet: changed) == false })
+            }
+        }
     }
 
     func testSourceValueValidationOnTenThousandRows() throws {
@@ -1487,6 +1647,459 @@ final class EmpiricalCDFTests: XCTestCase {
         let bad = try SessionCommands.execute("ECDF C1;\nFREQUENCY C2.", workbook: workbook, sheetID: 0)
         XCTAssertNotNil(bad.issue)
     }
+    func testNormalFitExtendsBothGroupsToCommonPercentileRange() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X,Group\n-1,A\n0,A\n1,A\n8,B\n9,B\n10,B\n".utf8), name: "ECDF")
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nNORMAL.", workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plot.series.count, 2)
+        for series in plot.series {
+            XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), -2.326347874, accuracy: 1e-8)
+            XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 11.326347874, accuracy: 1e-8)
+        }
+        XCTAssertEqual(plot.series[0].points.map(\.x), [-1, 0, 1])
+        XCTAssertEqual(plot.series[1].points.map(\.x), [8, 9, 10])
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        for restored in [try SigmaProject.decode(project.encode()), try WorkbookReading.openProject(url)] {
+            let restoredPlot = try XCTUnwrap(restored.runs.first?.minitabTables.flatMap(EmpiricalCDF.init))
+            XCTAssertEqual(restoredPlot.series.count, 2)
+            for series in restoredPlot.series {
+                XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), -2.326347874, accuracy: 1e-8)
+                XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 11.326347874, accuracy: 1e-8)
+            }
+        }
+        let withReference = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nNORMAL;\nPTILES 0.1.", workbook: workbook, sheetID: 0)
+        XCTAssertNil(withReference.issue)
+        let referenced = try XCTUnwrap(withReference.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        let left = try XCTUnwrap(referenced.series[0].references.first?.point.x)
+        XCTAssertLessThan(left, -2.326347874)
+        for series in referenced.series {
+            XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), left, accuracy: 1e-10)
+            let referenceX = try XCTUnwrap(series.references.first?.point.x)
+            XCTAssertTrue(series.fit.contains { $0.x == referenceX })
+        }
+    }
+
+    func testNormalFitKeepsObservationsOutsideHistoricalPercentiles() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X\n-1\n0\n1\n".utf8), name: "ECDF")
+        let result = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\nNORMAL;\nHPARAMETERS 100 2.", workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let series = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+        XCTAssertEqual(series.fit.first?.x, -1)
+        XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 104.652695748, accuracy: 1e-8)
+        XCTAssertEqual(series.points.map(\.x), [-1, 0, 1])
+    }
+
+    func testNormalFitRangeMatchesNativeMinitabSingleAndGrouped() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_GROUP_FIT"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_GROUP_FIT is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        for (options, minimum, maximum, count) in [
+            ("DISTRIBUTION;\nNORMAL", -1.282843015940192, 10.461819197333941, 1),
+            ("CONNECT C1;\nDISTRIBUTION C1;\nNORMAL", -1.4959031316508256, 10.57556171497911, 2)
+        ] {
+            let result = try SessionCommands.execute("ECDF C7;\n\(options).", workbook: project.workbook, sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+            XCTAssertEqual(plot.series.count, count)
+            for series in plot.series {
+                XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), minimum, accuracy: 1e-8)
+                XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), maximum, accuracy: 1e-8)
+            }
+        }
+    }
+
+    func testNormalFitRangeMatchesNativeMinitabWithExtremeObservation() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_OUTLIER"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_OUTLIER is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let result = try SessionCommands.execute("ECDF C7;\nDISTRIBUTION;\nNORMAL.", workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let series = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+        // The bounds come from the saved Minitab 22.6 graph model, not rounded axis labels.
+        XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), -31.905498040422316, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 100, accuracy: 1e-8)
+        XCTAssertEqual(series.points.last?.x, 100)
+    }
+
+    func testExponentialFitExtendsToPercentilesAndSurvivesProjects() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n".utf8), name: "ECDF")
+        let result = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\nEXPONENTIAL.", workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        for restored in [project, try SigmaProject.decode(project.encode()), try WorkbookReading.openProject(url)] {
+            let series = try XCTUnwrap(restored.runs.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+            XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), -2 * log(0.99), accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), -2 * log(0.01), accuracy: 1e-10)
+            XCTAssertEqual(series.points.map(\.x), [1, 2, 3])
+        }
+        let reference = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\nEXPONENTIAL;\nPTILES 99.9.", workbook: workbook, sheetID: 0)
+        XCTAssertNil(reference.issue)
+        let referenceSeries = try XCTUnwrap(reference.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+        XCTAssertEqual(try XCTUnwrap(referenceSeries.fit.last?.x), -2 * log(0.001), accuracy: 1e-10)
+        let historical = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\nEXPONENTIAL;\nHPARAMETERS 0.1.", workbook: workbook, sheetID: 0)
+        XCTAssertNil(historical.issue)
+        let historicalSeries = try XCTUnwrap(historical.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+        XCTAssertEqual(historicalSeries.fit.last?.x, 3)
+    }
+
+    func testExponentialFitRangeMatchesNativeMinitab() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_EXPONENTIAL"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_EXPONENTIAL is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let result = try SessionCommands.execute("ECDF C7;\nDISTRIBUTION;\nEXPONENTIAL.", workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let series = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+        XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), 0.046125896707148714, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 21.135373724224653, accuracy: 1e-8)
+    }
+
+    func testGroupedExponentialFitUsesCommonRangeAndRetainsReferences() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X,Group\n1,A\n2,A\n3,A\n4,B\n5,B\n6,B\n".utf8), name: "ECDF")
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nEXPONENTIAL;\nPTILES 99.9.", workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        for restored in [project, try SigmaProject.decode(project.encode()), try WorkbookReading.openProject(url)] {
+            let plot = try XCTUnwrap(restored.runs.first?.minitabTables.flatMap(EmpiricalCDF.init))
+            XCTAssertEqual(plot.series.count, 2)
+            for series in plot.series {
+                XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), -2 * log(0.99), accuracy: 1e-10)
+                XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), -5 * log(0.001), accuracy: 1e-10)
+                let referenceX = try XCTUnwrap(series.references.first?.point.x)
+                XCTAssertTrue(series.fit.contains { $0.x == referenceX })
+            }
+        }
+        let constant = try DelimitedWorkbook.read(Data("X,Group\n1,A\n2,A\n40,B\n40,B\n".utf8), name: "ECDF")
+        let mixed = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nEXPONENTIAL.", workbook: constant, sheetID: 0)
+        XCTAssertNil(mixed.issue)
+        let plots = try XCTUnwrap(mixed.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plots.series.count, 2)
+        XCTAssertEqual(plots.series[0].fit.last?.x, 40)
+        XCTAssertTrue(plots.series[1].fit.isEmpty)
+    }
+
+    func testGroupedExponentialFitRangeMatchesNativeMinitab() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_EXPONENTIAL_GROUP"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_EXPONENTIAL_GROUP is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let result = try SessionCommands.execute("ECDF C7;\nCONNECT C1;\nDISTRIBUTION C1;\nEXPONENTIAL.", workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plot.series.count, 2)
+        for series in plot.series {
+            XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), 0.04543414049252019, accuracy: 1e-7)
+            XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 21.452343663460372, accuracy: 1e-7)
+        }
+    }
+
+    func testGroupedWeibullFitRetainsSharedRangeAndReferencesInProjects() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X,Group\n1,A\n2,A\n3,B\n4,B\n".utf8), name: "ECDF")
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nWEIBULL;\nHPARAMETERS 2 2;\nPTILES 99.9.", workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        for restored in [project, try SigmaProject.decode(project.encode()), try WorkbookReading.openProject(url)] {
+            let plot = try XCTUnwrap(restored.runs.first?.minitabTables.flatMap(EmpiricalCDF.init))
+            XCTAssertEqual(plot.series.count, 2)
+            for series in plot.series {
+                XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), 2 * sqrt(-log(0.99)), accuracy: 1e-10)
+                XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 2 * sqrt(-log(0.001)), accuracy: 1e-10)
+                let referenceX = try XCTUnwrap(series.references.first?.point.x)
+                XCTAssertTrue(series.fit.contains { $0.x == referenceX })
+            }
+        }
+    }
+
+    func testGroupedWeibullFitRangeMatchesNativeMinitab() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_WEIBULL_GROUP"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_WEIBULL_GROUP is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let result = try SessionCommands.execute("ECDF C7;\nCONNECT C1;\nDISTRIBUTION C1;\nWEIBULL.", workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plot.series.count, 2)
+        for series in plot.series {
+            XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), 0.45435532396378875, accuracy: 1e-6)
+            XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 11.408510059704186, accuracy: 1e-6)
+        }
+    }
+
+    func testGroupedLognormalFitRangeMatchesNativeMinitab() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_LOGNORMAL_GROUP"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_LOGNORMAL_GROUP is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let result = try SessionCommands.execute("ECDF C7;\nCONNECT C1;\nDISTRIBUTION C1;\nLNORMAL.", workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plot.series.count, 2)
+        let nativeParameters = [(1.3285105908272916, 0.6610053023736535), (1.3642004007642357, 0.6569522672719068)]
+        for (series, parameters) in zip(plot.series, nativeParameters) {
+            XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), 0.8112186230051334, accuracy: 1e-6)
+            XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 18.038347547105097, accuracy: 1e-6)
+            let point = try XCTUnwrap(series.fit.dropFirst(60).first)
+            let expected = erfc(-(log(point.x) - parameters.0) / parameters.1 / sqrt(2)) / 2
+            XCTAssertEqual(point.probability, expected, accuracy: 1e-8)
+        }
+    }
+
+    func testNativeGroupedFitsMatchAllComputedCurvePoints() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_LOGNORMAL_FIXED_SCALE"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_LOGNORMAL_FIXED_SCALE is not set")
+        }
+        let url = URL(fileURLWithPath: path)
+        let project = try WorkbookReading.openProject(url)
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let archive = try Archive(data: Data(contentsOf: url), accessMode: .read)
+        let cases = [("NORMAL", "/commands/3/figures/4/figure.json", "", "normal"),
+                     ("EXPONENTIAL", "/commands/11/figures/12/figure.json", "", "exponential"),
+                     ("WEIBULL", "/commands/15/figures/16/figure.json", "", "weibull"),
+                     ("LNORMAL", "/commands/19/figures/20/figure.json", "", "lognormal"),
+                     ("LNORMAL", "/commands/23/figures/24/figure.json", ";\nHPARAMETERS 1 1", "lognormal-historical"),
+                     ("LNORMAL", "/commands/27/figures/28/figure.json", ";\nHPARAMETERS '*' 2", "lognormal-fixed-scale")]
+        for (family, member, options, label) in cases {
+            var data = Data()
+            _ = try archive.extract(XCTUnwrap(archive[member])) { data.append($0) }
+            let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            let figure = try XCTUnwrap(root["Figure"] as? [String: Any])
+            let model = try XCTUnwrap((figure["GraphModels"] as? [[String: Any]])?.first)
+            XCTAssertEqual(model["ClassId"] as? Int, 228, family)
+            let parameters = try XCTUnwrap(model["Parameters"] as? [[Double]], family)
+            XCTAssertEqual(parameters.count, 2, family)
+            let result = try SessionCommands.execute("ECDF C7;\nCONNECT C1;\nDISTRIBUTION C1;\n\(family)\(options).", workbook: project.workbook, sheetID: sheet.id)
+            XCTAssertNil(result.issue, family)
+            let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+            XCTAssertEqual(plot.series.count, 2, family)
+            var nodeCount = 0, midpointCount = 0
+            var maximumNodeError = 0.0, maximumMidpointError = 0.0
+            for (series, p) in zip(plot.series, parameters) {
+                let required = family == "EXPONENTIAL" ? 1 : 2
+                XCTAssertEqual(p.count, required, family)
+                guard p.count == required else { continue }
+                XCTAssertGreaterThan(series.fit.count, 100, family)
+                func nativeCDF(_ x: Double) -> Double {
+                    switch family {
+                    case "NORMAL": return erfc(-(x - p[0]) / p[1] / sqrt(2)) / 2
+                    case "EXPONENTIAL": return x <= 0 ? 0 : -expm1(-x / p[0])
+                    case "WEIBULL": return x <= 0 ? 0 : -expm1(-pow(x / p[1], p[0]))
+                    default: return x <= 0 ? 0 : erfc(-(log(x) - p[0]) / p[1] / sqrt(2)) / 2
+                    }
+                }
+                for point in series.fit {
+                    let error = abs(point.probability - nativeCDF(point.x))
+                    maximumNodeError = max(maximumNodeError, error)
+                    nodeCount += 1
+                    XCTAssertLessThanOrEqual(error, 1e-6, "\(family), x=\(point.x)")
+                }
+                for (left, right) in zip(series.fit, series.fit.dropFirst()) {
+                    let midpoint = left.x / 2 + right.x / 2
+                    let error = abs((left.probability + right.probability) / 2 - nativeCDF(midpoint))
+                    maximumMidpointError = max(maximumMidpointError, error)
+                    midpointCount += 1
+                    XCTAssertLessThanOrEqual(error, 0.002, "\(family), midpoint=\(midpoint)")
+                }
+            }
+            print("\(label): nodes=\(nodeCount), max node error=\(maximumNodeError), midpoints=\(midpointCount), max midpoint error=\(maximumMidpointError)")
+        }
+    }
+
+    func testGroupedHistoricalLognormalFitMatchesNativeMinitab() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_LOGNORMAL_HISTORICAL"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_LOGNORMAL_HISTORICAL is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let command = "ECDF C7;\nCONNECT C1;\nDISTRIBUTION C1;\nLNORMAL;\nHPARAMETERS 1 1."
+        let result = try SessionCommands.execute(command, workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plot.series.count, 2)
+        for series in plot.series {
+            XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), 0.26544493153231125, accuracy: 1e-6)
+            XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 27.83649345375131, accuracy: 1e-6)
+            let point = try XCTUnwrap(series.fit.dropFirst(60).first)
+            XCTAssertEqual(point.probability, erfc(-(log(point.x) - 1) / sqrt(2)) / 2, accuracy: 1e-8)
+        }
+    }
+
+    func testGroupedLognormalFixedScaleMatchesNativeMinitab() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_LOGNORMAL_FIXED_SCALE"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_LOGNORMAL_FIXED_SCALE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let command = "ECDF C7;\nCONNECT C1;\nDISTRIBUTION C1;\nLNORMAL;\nHPARAMETERS '*' 2."
+        let result = try SessionCommands.execute(command, workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plot.series.count, 2)
+        for (series, location) in zip(plot.series, [1.3285105908272916, 1.3642004007642357]) {
+            XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), 0.0360018426475616, accuracy: 1e-6)
+            XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), 410.303097499663, accuracy: 1e-5)
+            let point = try XCTUnwrap(series.fit.dropFirst(60).first)
+            XCTAssertEqual(point.probability, erfc(-(log(point.x) - location) / 2 / sqrt(2)) / 2, accuracy: 1e-8)
+        }
+    }
+
+    func testLognormalFitResolvesSteepPartOfWideRange() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X,Group\n1,A\n2,A\n3,B\n4,B\n".utf8), name: "ECDF")
+        let command = "ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nLNORMAL;\nHPARAMETERS 0 2."
+        let result = try SessionCommands.execute(command, workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(plot.series.count, 2)
+        for series in plot.series {
+            for x in [0.25, 0.5, 1.0, 2.0, 5.0, 10.0] {
+                let pair = try XCTUnwrap(zip(series.fit, series.fit.dropFirst()).first { $0.x <= x && x <= $1.x })
+                let probability = pair.0.probability + (pair.1.probability - pair.0.probability) * (x - pair.0.x) / (pair.1.x - pair.0.x)
+                XCTAssertEqual(probability, erfc(-log(x) / 2 / sqrt(2)) / 2, accuracy: 0.002, "x=\(x)")
+            }
+        }
+    }
+
+    func testOtherFitsResolveSteepPartWithDistantObservation() throws {
+        let cases: [(String, String, String, [Double], (Double) -> Double)] = [
+            ("NORMAL", "-10\n10000", "0 1", [-1, 0, 1], { erfc(-$0 / sqrt(2)) / 2 }),
+            ("LOGISTIC", "-10\n10000", "0 1", [-1, 0, 1], { 1 / (1 + exp(-$0)) }),
+            ("GAMMA", "0.1\n10000", "1 1", [0.25, 0.5, 1], { -expm1(-$0) }),
+            ("GAMMA", "0.1\n10000", "2 1", [0.5, 1, 2], { 1 - exp(-$0) * (1 + $0) })
+        ]
+        for (family, values, parameters, xs, cdf) in cases {
+            let workbook = try DelimitedWorkbook.read(Data("X\n\(values)\n".utf8), name: "ECDF")
+            let run = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\n\(family);\nHPARAMETERS \(parameters).", workbook: workbook, sheetID: 0)
+            XCTAssertNil(run.issue, family)
+            let series = try XCTUnwrap(run.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+            for x in xs {
+                let pair = try XCTUnwrap(zip(series.fit, series.fit.dropFirst()).first { $0.x <= x && x <= $1.x })
+                let probability = pair.0.probability + (pair.1.probability - pair.0.probability) * (x - pair.0.x) / (pair.1.x - pair.0.x)
+                XCTAssertEqual(probability, cdf(x), accuracy: 0.002, "\(family), x=\(x)")
+            }
+        }
+    }
+
+    func testFittedTailsRemainAccurateWithDistantObservations() throws {
+        let cases: [(String, String, String, [Double], (Double) -> Double)] = [
+            ("NORMAL", "-10\n10000", "0 1", [-3, 3], { erfc(-$0 / sqrt(2)) / 2 }),
+            ("LOGISTIC", "-10\n10000", "0 1", [-7, 7], { 1 / (1 + exp(-$0)) }),
+            ("LNORMAL", "0.00001\n10000", "0 1", [exp(-3.0), exp(3.0)], { erfc(-log($0) / sqrt(2)) / 2 })
+        ]
+        for (family, values, parameters, xs, cdf) in cases {
+            let workbook = try DelimitedWorkbook.read(Data("X\n\(values)\n".utf8), name: "ECDF")
+            let run = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\n\(family);\nHPARAMETERS \(parameters).", workbook: workbook, sheetID: 0)
+            XCTAssertNil(run.issue, family)
+            let series = try XCTUnwrap(run.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+            for x in xs {
+                let pair = try XCTUnwrap(zip(series.fit, series.fit.dropFirst()).first { $0.x <= x && x <= $1.x })
+                let probability = pair.0.probability + (pair.1.probability - pair.0.probability) * (x - pair.0.x) / (pair.1.x - pair.0.x)
+                XCTAssertEqual(probability, cdf(x), accuracy: 0.0005, "\(family), x=\(x)")
+            }
+        }
+    }
+
+    func testNormalFitPreservesRepresentableExtremeStandardDeviations() throws {
+        for magnitude in [1e-200, 1e155, 1e308] {
+            for weighted in [false, true] {
+                let column = Column(id: "C1", name: "X", kind: .numeric, values: [.number(-magnitude), .number(magnitude)])
+                let frequency = Column(id: "C2", name: "Frequency", kind: .numeric, values: [.number(2), .number(1)])
+                let sheet = Worksheet(id: 0, name: "X", rowCount: 2, columns: [column, frequency])
+                let book = Workbook(name: "X", sheets: [sheet])
+                let command = "ECDF C1;\n" + (weighted ? "FREQUENCY C2;\n" : "") + "DISTRIBUTION;\nNORMAL."
+                let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+                XCTAssertNil(result.issue, "magnitude=\(magnitude), weighted=\(weighted)")
+                guard let tables = result.reports.first?.minitabTables,
+                      let series = EmpiricalCDF(tables: tables)?.series.first,
+                      let summary = series.summary else {
+                    XCTFail("Missing normal summary for magnitude=\(magnitude), weighted=\(weighted)")
+                    continue
+                }
+                XCTAssertEqual(summary.mean / magnitude, weighted ? -1.0 / 3.0 : 0, accuracy: 1e-12)
+                XCTAssertEqual(summary.standardDeviation / magnitude, weighted ? sqrt(4.0 / 3.0) : sqrt(2), accuracy: 1e-12)
+                XCTAssertTrue(series.fit.contains { $0.x == summary.mean && abs($0.probability - 0.5) < 1e-12 })
+                let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+                let restored = try SigmaProject.decode(project.encode())
+                let saved = try XCTUnwrap(restored.runs.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first?.summary)
+                XCTAssertEqual(saved.mean, summary.mean)
+                XCTAssertEqual(saved.standardDeviation, summary.standardDeviation)
+            }
+        }
+        let base = 1e155, step = 1e155.ulp
+        let values = [base, base + 2 * step, base + 4 * step].map(Cell.number)
+        let sheet = Worksheet(id: 0, name: "Offset", rowCount: 3,
+                              columns: [Column(id: "C1", name: "X", kind: .numeric, values: values)])
+        let result = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\nNORMAL.",
+                                                 workbook: Workbook(name: "Offset", sheets: [sheet]), sheetID: 0)
+        XCTAssertNil(result.issue)
+        let summary = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first?.summary)
+        XCTAssertEqual(summary.mean, base + 2 * step)
+        XCTAssertEqual(summary.standardDeviation / step, 2, accuracy: 1e-12)
+        let oldTables = try XCTUnwrap(result.reports.first?.minitabTables).map { table in
+            guard table.section == EmpiricalCDF.section(for: .percent) else { return table }
+            var rows = table.rows
+            rows[0][0] = .number(-1e308)
+            rows[rows.count - 1][0] = .number(1e308)
+            return MinitabProjectTable(section: table.section, title: table.title, headers: table.headers, rows: rows)
+        }
+        XCTAssertNotNil(EmpiricalCDF(tables: oldTables))
+        let extreme = Worksheet(id: 0, name: "Unsafe domain", rowCount: 2,
+            columns: [Column(id: "C1", name: "X", kind: .numeric, values: [.number(-1e308), .number(1e308)])])
+        for command in ["ECDF C1.", "ECDF C1;\nDISTRIBUTION;\nNORMAL."] {
+            let output = try SessionCommands.execute(command, workbook: Workbook(name: "X", sheets: [extreme]), sheetID: 0)
+            XCTAssertNil(output.issue, command)
+            XCTAssertNotNil(output.reports.first, command)
+        }
+    }
+
+    func testFittedExtremeTailsRemainAccurateWithDistantObservations() throws {
+        let cases: [(String, String, String, [Double], (Double) -> Double)] = [
+            ("NORMAL", "-10\n10000", "0 1", [-5, -4, 4, 5], { erfc(-$0 / sqrt(2)) / 2 }),
+            ("LOGISTIC", "-20\n10000", "0 1", [-15, -11, 11, 15], { 1 / (1 + exp(-$0)) }),
+            ("LNORMAL", "0.00001\n10000", "0 1", [exp(-5.0), exp(-4.0), exp(4.0), exp(5.0)], { erfc(-log($0) / sqrt(2)) / 2 }),
+            ("GAMMA", "0.00000001\n10000", "1 1", [0.0000003, 0.00003, 10.4, 15], { -expm1(-$0) }),
+            ("WEIBULL", "0.00000001\n10000", "1 1", [0.0000003, 0.00003, 10.4, 15], { -expm1(-$0) }),
+            ("EXPONENTIAL", "0.00000001\n10000", "1", [0.0000003, 0.00003, 10.4, 15], { -expm1(-$0) })
+        ]
+        for (family, values, parameters, xs, cdf) in cases {
+            let workbook = try DelimitedWorkbook.read(Data("X\n\(values)\n".utf8), name: "Extreme tails")
+            let run = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\n\(family);\nHPARAMETERS \(parameters).", workbook: workbook, sheetID: 0)
+            XCTAssertNil(run.issue, family)
+            let series = try XCTUnwrap(run.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+            for x in xs {
+                let pair = try XCTUnwrap(zip(series.fit, series.fit.dropFirst()).first { $0.x <= x && x <= $1.x })
+                let probability = pair.0.probability + (pair.1.probability - pair.0.probability) * (x - pair.0.x) / (pair.1.x - pair.0.x)
+                XCTAssertEqual(probability, cdf(x), accuracy: 0.000001, "\(family), x=\(x)")
+            }
+            if family == "NORMAL" {
+                let saved = SigmaProject(workbook: run.workbook, runs: run.reports)
+                let restored = try SigmaProject.decode(saved.encode())
+                let restoredSeries = try XCTUnwrap(restored.runs.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+                XCTAssertEqual(restoredSeries.fit.map(\.x), series.fit.map(\.x))
+                XCTAssertEqual(restoredSeries.fit.map(\.probability), series.fit.map(\.probability))
+            }
+        }
+    }
+
     func testHistoricalLognormalPercentileExtendsFitOutsideObservedRange() throws {
         let workbook = try DelimitedWorkbook.read(Data("X\n5\n6".utf8), name: "ECDF")
         let command = "ECDF C1;\nDISTRIBUTION;\nLNORMAL;\nHPARAMETERS 0 1;\nPTILES 50."
@@ -1494,10 +2107,32 @@ final class EmpiricalCDFTests: XCTestCase {
         XCTAssertNil(result.issue)
         let series = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
         XCTAssertEqual(series.points.first?.x, 5)
-        XCTAssertEqual(series.fit.first?.x, 1)
+        XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), exp(Statistics.normalQuantile(0.01)), accuracy: 1e-10)
         XCTAssertEqual(series.references.first?.point.probability, 0.5)
         let invalid = try SessionCommands.execute("ECDF C1;\nPTILES 50.", workbook: workbook, sheetID: 0)
         XCTAssertNotNil(invalid.issue)
+    }
+
+    func testLognormalSampleScaleAndHistoricalParametersSurviveProjects() throws {
+        let csv = "X,Frequency\n1,1\n\(exp(1.0)),2\n\(exp(2.0)),1\n"
+        let workbook = try DelimitedWorkbook.read(Data(csv.utf8), name: "ECDF")
+        for (options, deviation) in [("", sqrt(2.0 / 3.0)), ("HPARAMETERS '*' 2;\n", 2.0)] {
+            let command = "ECDF C1;\nFREQUENCY C2;\nDISTRIBUTION;\nLNORMAL;\n\(options)PTILES 50."
+            let result = try SessionCommands.execute(command, workbook: workbook, sheetID: 0)
+            XCTAssertNil(result.issue)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(project).write(to: url)
+            for restored in [project, try SigmaProject.decode(project.encode()), try WorkbookReading.openProject(url)] {
+                let series = try XCTUnwrap(restored.runs.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+                XCTAssertEqual(try XCTUnwrap(series.fit.first?.x), exp(1 + deviation * Statistics.normalQuantile(0.01)), accuracy: 1e-9)
+                XCTAssertEqual(try XCTUnwrap(series.fit.last?.x), exp(1 + deviation * Statistics.normalQuantile(0.99)), accuracy: 1e-9)
+                let reference = try XCTUnwrap(series.references.first?.point)
+                XCTAssertEqual(reference.x, exp(1), accuracy: 1e-10)
+                XCTAssertTrue(series.fit.contains { $0.x == reference.x && abs($0.probability - 0.5) < 1e-10 })
+            }
+        }
     }
 
 }

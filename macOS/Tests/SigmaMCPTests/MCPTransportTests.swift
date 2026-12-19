@@ -13,7 +13,7 @@ final class MCPTransportTests: XCTestCase {
         defer { server.stop() }
 
         let (output, write) = AsyncStream<Data>.makeStream()
-        let protocolSession = MCPStdioSession(call: server.client.call) { write.yield($0) }
+        let protocolSession = MCPStdioSession(serverVersion: "1.0.0-beta.1", call: server.client.call) { write.yield($0) }
         var messages = output.makeAsyncIterator()
         await protocolSession.receive(Data("""
             {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
@@ -22,6 +22,8 @@ final class MCPTransportTests: XCTestCase {
         let initialize = try XCTUnwrap(try object(initializedResponse))
         let capabilities = try XCTUnwrap(initialize["result"] as? [String: Any])
         XCTAssertEqual(capabilities["protocolVersion"] as? String, "2025-11-25")
+        XCTAssertEqual(capabilities["serverInfo"] as? [String: String],
+                       ["name": "craft-sigmatab", "version": "1.0.0-beta.1"])
 
         await protocolSession.receive(Data(#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.utf8))
         await protocolSession.receive(Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.utf8))

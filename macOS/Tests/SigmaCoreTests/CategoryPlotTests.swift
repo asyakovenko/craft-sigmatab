@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import ZIPFoundation
 @testable import SigmaCore
 
 final class CategoryPlotTests: XCTestCase {
@@ -123,6 +124,68 @@ final class CategoryPlotTests: XCTestCase {
         let recovered = try XCTUnwrap(reopened.runs.first?.minitabGraphs?.first?.individualValuePlots?.first)
         XCTAssertEqual(recovered.panels.first?.groups.map(\.sourceRows), [[1, 1], [4]])
         XCTAssertEqual(recovered.panels.first?.groups.map(\.values), groups.map(\.values))
+    }
+
+    func testDamagedIndividualPlotRowSnapshotCannotBeSilentlyExported() throws {
+        let book = try DelimitedWorkbook.read(Data("Yield,Shift\n5,A\n6,A\n8,B\n9,B\n".utf8), name: "Points")
+        let sheet = book.sheets[0]
+        let selected = SessionCommands.BrushedSelection(revision: sheet.dataRevision, rows: IndexSet([1, 3]))
+        let result = try SessionCommands.execute("INDPLOT C1 * C2;\nINCLUDE;\nBRUSHED.", workbook: book,
+                                                 sheetID: sheet.id, brushedSelections: [sheet.id: selected])
+        XCTAssertNil(result.issue)
+        let original = try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook, runs: result.reports))
+        let archive = try Archive(data: original, accessMode: .read)
+        var changed = false
+        let members = try archive.filter { $0.type == .file }.map { entry -> (String, Data) in
+            var data = Data()
+            _ = try archive.extract(entry) { data.append($0) }
+            if entry.path.hasSuffix("/group.json"),
+               var group = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               var extra = group["ExtraInformation"] as? [String: Any],
+               extra["CraftSigmaTab.IndividualPlotRows.v1"] != nil {
+                extra["CraftSigmaTab.IndividualPlotRows.v1"] = "{"
+                group["ExtraInformation"] = extra
+                data = try JSONSerialization.data(withJSONObject: group)
+                changed = true
+            }
+            return (entry.path, data)
+        }
+        XCTAssertTrue(changed)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabWorksheetWriting.archive([], preserving: members).write(to: url, options: .withoutOverwriting)
+        let imported = try WorkbookReading.openProject(url)
+        XCTAssertFalse(imported.workbook.mpxExportLosses?.isEmpty ?? true)
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(imported))
+    }
+
+    func testImportedIndividualPlotAfterSourceEditPreservesHistoricalResult() throws {
+        let book = try DelimitedWorkbook.read(Data("Yield,Shift\n5,A\n6,A\n8,B\n9,B\n".utf8), name: "Points")
+        let result = try SessionCommands.execute("INDPLOT C1 * C2.", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let initial = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(initial).write(to: file)
+        var imported = try WorkbookReading.openProject(file)
+        let run = try XCTUnwrap(imported.runs.first)
+        XCTAssertNotNil(run.minitabGraphCommand)
+        let graph = try XCTUnwrap(run.minitabGraphs?.first?.individualValuePlots?.first)
+        let sheetID = try XCTUnwrap(run.worksheetID)
+        let sheetIndex = try XCTUnwrap(imported.workbook.sheets.firstIndex { $0.id == sheetID })
+        try imported.workbook.sheets[sheetIndex].editCell(row: 0, columnID: "C1", text: "99")
+        XCTAssertTrue(imported.isOutdated(run))
+        let saved = try SigmaProject.decode(imported.encode())
+        XCTAssertTrue(saved.isOutdated(try XCTUnwrap(saved.runs.first)))
+        XCTAssertEqual(saved.runs.first?.minitabGraphs?.first?.individualValuePlots?.first, graph)
+        for export in [{ try MinitabProjectWriting.validateExport(saved) },
+                       { _ = try MinitabProjectWriting.encode(saved) }] {
+            XCTAssertThrowsError(try export()) { error in
+                XCTAssertTrue(error.localizedDescription.contains("формате Craft SigmaTab"))
+            }
+        }
+        XCTAssertEqual(saved.workbook.sheets[sheetIndex].columns.first?.values.first?.number, 99)
+        XCTAssertEqual(saved.runs.first?.minitabGraphs?.first?.individualValuePlots?.first, graph)
     }
 
     func testFrequencyColumnsMatchExpandedObservations() throws {

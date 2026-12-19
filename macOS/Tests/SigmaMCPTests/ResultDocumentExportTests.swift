@@ -6,6 +6,156 @@ import XCTest
 
 @MainActor
 final class ResultDocumentExportTests: XCTestCase {
+    func testImportedDistributionPlotRendersPrintsAndExportsDocuments() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D65_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D65_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let run = try XCTUnwrap(project.runs.first { $0.minitabGraphs?.first?.distributionPlot?.shadeLabels.contains { $0.text == "0,7" } == true })
+        let graph = try XCTUnwrap(run.minitabGraphs?.first)
+        let view = MinitabImportedGraphView(graph: graph).frame(width: 720)
+        let pdf = try WorkspacePrinting.report(view)
+        let words = try XCTUnwrap(pdf.string)
+        for label in ["Distribution Plot", "Normal", "0,7", "0,8416", "-1,282"] {
+            XCTAssertTrue(words.contains(label), words)
+        }
+        let image = try ResultGraphExport.png(graph)
+        XCTAssertNotNil(NSImage(data: image))
+        let folder = ProcessInfo.processInfo.environment["SIGMATAB_D65_DOCUMENT_OUTPUT"].map { URL(fileURLWithPath: $0) }
+        try folder.map { try image.write(to: $0.appendingPathComponent("d65-middle-craft.png")) }
+        if let folder, let bytes = pdf.dataRepresentation() {
+            try bytes.write(to: folder.appendingPathComponent("d65-middle-craft.pdf"))
+        }
+        let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+        XCTAssertEqual(blocks.count(where: { if case .image = $0 { return true }; return false }), 1)
+        for format in [ResultDocumentFormat.html, .rtf] {
+            let bytes = try format.encode(blocks)
+            let text = try XCTUnwrap(String(data: bytes, encoding: .utf8))
+            XCTAssertTrue(text.contains(format == .html ? "data:image/png;base64," : "\\pngblip"))
+        }
+    }
+
+    func testImportedECDFRendersPrintsAndExportsDocuments() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D64_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D64_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let run = try XCTUnwrap(project.runs.first { $0.title.hasPrefix("Empirical CDF") })
+        let graph = try XCTUnwrap(run.minitabGraphs?.first)
+        let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+        let words = try XCTUnwrap(pdf.string)
+        for label in ["Empirical CDF of C1", "Normal", "Percent", "12.25", "1; 3"] {
+            XCTAssertTrue(words.replacingOccurrences(of: ",", with: ".").contains(label), words)
+        }
+        XCTAssertFalse(words.contains("Нормальное распределение"))
+        let image = try ResultGraphExport.png(graph)
+        XCTAssertNotNil(NSImage(data: image))
+        let folder = ProcessInfo.processInfo.environment["SIGMATAB_D64_DOCUMENT_OUTPUT"].map { URL(fileURLWithPath: $0) }
+        try folder.map { try image.write(to: $0.appendingPathComponent("d64-import-craft.png")) }
+        let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+        XCTAssertEqual(blocks.count(where: { if case .image = $0 { return true }; return false }), 1)
+        for format in [ResultDocumentFormat.html, .rtf] {
+            let bytes = try format.encode(blocks)
+            let text = try XCTUnwrap(String(data: bytes, encoding: .utf8))
+            XCTAssertTrue(text.contains(format == .html ? "data:image/png;base64," : "\\pngblip"))
+            try folder.map { try bytes.write(to: $0.appendingPathComponent("d64-import-craft.\(format.rawValue)")) }
+        }
+    }
+
+    func testExtremeECDFCoordinateMappingPreservesRows() throws {
+        let transform = ECDFXAxisTransform(domain: -1.1e308...1.1e308)
+        XCTAssertTrue(transform.isScaled)
+        for value in [-1e308, 0, 1e308.nextDown, 1e308] {
+            XCTAssertEqual(transform.value(transform.coordinate(value)) / 1e308, value / 1e308, accuracy: 1e-15)
+            XCTAssertEqual(transform.value(transform.coordinate(value)), value)
+        }
+        let ordinary = ECDFXAxisTransform(domain: -10...10)
+        XCTAssertFalse(ordinary.isScaled)
+        XCTAssertEqual(ordinary.value(ordinary.coordinate(3)), 3)
+        let values = [Cell.number(-1e308), .number(1e308)]
+        let sheet = Worksheet(id: 0, name: "X", rowCount: 2,
+                              columns: [Column(id: "C1", name: "X", kind: .numeric, values: values)])
+        let output = try SessionCommands.execute("ECDF C1.", workbook: Workbook(name: "X", sheets: [sheet]), sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        let x = transform.value(transform.coordinate(1e308))
+        let hit = EmpiricalCDFView.nearestObservation(series: plot.series, xRange: x...x,
+            pointer: CGPoint(x: 95, y: 50), frame: CGRect(x: 0, y: 0, width: 100, height: 100)) { point in
+                let low = transform.coordinate(transform.domain.lowerBound)
+                let high = transform.coordinate(transform.domain.upperBound)
+                return CGPoint(x: (transform.coordinate(point.x) - low) / (high - low) * 100, y: 50)
+            }
+        XCTAssertEqual(hit?.point.sourceRows, [2])
+    }
+
+    func testExtremeNormalECDFExportsImage() throws {
+        _ = NSApplication.shared
+        for magnitude in [1e-200, 1e155, 1e308] {
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: [.number(-magnitude), .number(magnitude)])
+            let sheet = Worksheet(id: 0, name: "X", rowCount: 2, columns: [column])
+            let run = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\nNORMAL.",
+                workbook: Workbook(name: "X", sheets: [sheet]), sheetID: 0)
+            XCTAssertNil(run.issue, "magnitude=\(magnitude)")
+            let report = try XCTUnwrap(run.reports.first)
+            let tables = try XCTUnwrap(report.minitabTables)
+            let images = try ResultGraphExport.ecdf(tables, inputs: report.inputs)
+            XCTAssertNotNil(images.first.flatMap(NSImage.init(data:)), "magnitude=\(magnitude)")
+            let plot = try XCTUnwrap(EmpiricalCDF(tables: tables))
+            let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: report.inputs, brushing: nil))
+            XCTAssertTrue((pdf.string ?? "").contains(magnitude < 1 ? "E-200" : magnitude > 1e200 ? "E308" : "E155"))
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_RANGE_IMAGES"], let image = images.first {
+                try image.write(to: URL(fileURLWithPath: folder).appendingPathComponent("ecdf-\(magnitude).png"))
+            }
+        }
+        let maximum = Double.greatestFiniteMagnitude
+        let sheet = Worksheet(id: 0, name: "X", rowCount: 2,
+            columns: [Column(id: "C1", name: "X", kind: .numeric, values: [.number(-maximum), .number(maximum)])])
+        let run = try SessionCommands.execute("ECDF C1.", workbook: Workbook(name: "X", sheets: [sheet]), sheetID: 0)
+        XCTAssertNil(run.issue)
+        let report = try XCTUnwrap(run.reports.first)
+        let image = try XCTUnwrap(ResultGraphExport.ecdf(XCTUnwrap(report.minitabTables), inputs: report.inputs).first)
+        XCTAssertNotNil(NSImage(data: image))
+    }
+
+    func testExtremeECDFManualTicksAndReferenceLinesExport() throws {
+        _ = NSApplication.shared
+        let sheet = Worksheet(id: 0, name: "X", rowCount: 2,
+            columns: [Column(id: "C1", name: "X", kind: .numeric, values: [.number(-1e308), .number(1e308)])])
+        let command = "ECDF C1;\nSCALE 1;\nMIN -1.1e308;\nMAX 1.1e308;\nTICK -1e308 0 1e308;\nNMINOR 1;\nHDISPLAY 1 1 1 1;\nMGRID 1;\nREFERENCE 1 -5e307 5e307."
+        let run = try SessionCommands.execute(command, workbook: Workbook(name: "X", sheets: [sheet]), sheetID: 0)
+        XCTAssertNil(run.issue)
+        let report = try XCTUnwrap(run.reports.first)
+        let tables = try XCTUnwrap(report.minitabTables)
+        let plot = try XCTUnwrap(EmpiricalCDF(tables: tables))
+        XCTAssertEqual(plot.xTicks, [-1e308, 0, 1e308])
+        XCTAssertEqual(plot.xReferenceLines, [-5e307, 5e307])
+        XCTAssertEqual(plot.xDomain, -1.1e308...1.1e308)
+        let image = try XCTUnwrap(ResultGraphExport.ecdf(tables, inputs: report.inputs).first)
+        XCTAssertNotNil(NSImage(data: image))
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_RANGE_IMAGES"] {
+            try image.write(to: URL(fileURLWithPath: folder).appendingPathComponent("manual-axis.png"))
+        }
+        let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: report.inputs, brushing: nil))
+        let text = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(text.contains("E308"))
+        XCTAssertTrue(text.contains("E307"))
+        let project = SigmaProject(workbook: run.workbook, runs: run.reports)
+        let restored = try SigmaProject.decode(project.encode())
+        let copied = try XCTUnwrap(restored.runs.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(copied.xTicks, plot.xTicks)
+        XCTAssertEqual(copied.xReferenceLines, plot.xReferenceLines)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: path) }
+        try MinitabProjectWriting.encode(project).write(to: path)
+        let reopened = try WorkbookReading.openProject(path)
+        let exchange = try XCTUnwrap(reopened.runs.first?.minitabTables.flatMap(EmpiricalCDF.init))
+        XCTAssertEqual(exchange.xTicks, plot.xTicks)
+        XCTAssertEqual(exchange.xReferenceLines, plot.xReferenceLines)
+        XCTAssertEqual(exchange.xDomain, plot.xDomain)
+    }
+
     func testImportedMarginalPlotExportsHTMLAndRTF() throws {
         guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
             throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
@@ -42,6 +192,18 @@ final class ResultDocumentExportTests: XCTestCase {
         let plot = try XCTUnwrap(MarginalPlot(importedGraph: graph))
         XCTAssertEqual(MarginalPlotView.automaticTicks(in: plot.x.domain), [0, 5, 10, 15, 20, 25])
         XCTAssertEqual(MarginalPlotView.automaticTicks(in: plot.y.domain), [11, 11.5, 12, 12.5])
+        var custom = graph
+        custom.xy?.xTicks = [1, 4, 9, 15, 22, 25]
+        let customPlot = try XCTUnwrap(MarginalPlot(importedGraph: custom))
+        let customPDF = try WorkspacePrinting.report(MarginalPlotView(plot: customPlot, accent: .blue, isDocumentImage: true))
+        let words = Set(try XCTUnwrap(customPDF.string).components(separatedBy: .whitespacesAndNewlines))
+        for value in ["1", "4", "9", "15", "22", "25"] { XCTAssertTrue(words.contains(value), value) }
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_TICK_SAMPLE"] {
+            let page = try XCTUnwrap(customPDF.page(at: 0))
+            let image = page.thumbnail(of: NSSize(width: 842, height: 595), for: .mediaBox)
+            let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent("custom-ticks.png"))
+        }
         let view = MinitabImportedGraphView(graph: graph).frame(width: 720)
         let pdf = try WorkspacePrinting.report(view)
         XCTAssertEqual(pdf.pageCount, 1)
@@ -66,6 +228,325 @@ final class ResultDocumentExportTests: XCTestCase {
                 to: URL(fileURLWithPath: folder).appendingPathComponent("D59-import-dark.png"), options: .withoutOverwriting)
             XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent("D59-import-print.pdf")))
         }
+    }
+
+    func testImportedMarginalReferenceColorsAppearInExport() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        var run = try XCTUnwrap(project.runs.first)
+        run.minitabGraphs?[0].xy?.xReferenceValues = [7]
+        run.minitabGraphs?[0].xy?.xReferenceColors = ["ff0000ff"]
+        run.minitabGraphs?[0].xy?.xReferenceLabels = [.init(text: "Optimal = 89.92", color: "515151ff")]
+        run.minitabGraphs?[0].xy?.yReferenceValues = [11.5]
+        run.minitabGraphs?[0].xy?.yReferenceColors = ["00a000ff"]
+        run.minitabGraphs?[0].xy?.yReferenceLabels = [.init(text: "2.228", color: "931313ff")]
+        let labeledGraph = try XCTUnwrap(run.minitabGraphs?.first)
+        let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: labeledGraph))
+        let printedText = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(printedText.contains("Optimal = 89.92"))
+        XCTAssertTrue(printedText.contains("2.228"))
+        let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+        let image = try XCTUnwrap(blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }.first)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(data: image))
+        var red = 0, green = 0
+        for y in 0..<bitmap.pixelsHigh {
+            for x in 0..<bitmap.pixelsWide {
+                var pixel = [Int](repeating: 0, count: 5)
+                bitmap.getPixel(&pixel, atX: x, y: y)
+                if pixel[0] > 180 && pixel[1] < 120 && pixel[2] < 120 { red += 1 }
+                if pixel[1] > 80 && pixel[1] > pixel[0] + 40 && pixel[1] > pixel[2] + 40 { green += 1 }
+            }
+        }
+        XCTAssertGreaterThan(red, 10)
+        XCTAssertGreaterThan(green, 10)
+        let graph = try XCTUnwrap(run.minitabGraphs?.first)
+        let dark = ImageRenderer(content: MinitabImportedGraphView(graph: graph).frame(width: 720)
+            .fixedSize(horizontal: false, vertical: true).background(.black).environment(\.colorScheme, .dark))
+        dark.scale = 1
+        let darkBitmap = try XCTUnwrap(dark.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        var darkGreen = 0
+        for y in 0..<darkBitmap.pixelsHigh {
+            for x in 0..<darkBitmap.pixelsWide {
+                var pixel = [Int](repeating: 0, count: 5)
+                darkBitmap.getPixel(&pixel, atX: x, y: y)
+                if pixel[1] > 80 && pixel[1] > pixel[0] + 40 && pixel[1] > pixel[2] + 40 { darkGreen += 1 }
+            }
+        }
+        XCTAssertGreaterThan(darkGreen, 10)
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_REFERENCE_OUTPUT"] {
+            try image.write(to: URL(fileURLWithPath: folder).appendingPathComponent("reference-colors.png"))
+        }
+        run.minitabGraphs?[0].xy?.marginalReferencesIncomplete = true
+        XCTAssertThrowsError(try ResultDocumentExport.blocks(for: run, source: .current))
+        let invalid = try XCTUnwrap(run.minitabGraphs?.first)
+        let warning = try WorkspacePrinting.report(MinitabImportedGraphView(graph: invalid).frame(width: 720))
+        XCTAssertTrue(try XCTUnwrap(warning.string).contains("неполные опорные линии или подписи"))
+    }
+
+    func testImportedMarginalLongReferenceLabelsAreNotTruncatedInPDF() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        var graph = try XCTUnwrap(project.runs.first?.minitabGraphs?.first)
+        let text = String(repeating: "ReferenceLabel", count: 20)
+        graph.xy?.xReferenceValues = [7]
+        graph.xy?.xReferenceLabels = [.init(text: text, color: "515151ff")]
+        let yText = String(repeating: "SecondReference", count: 20)
+        graph.xy?.yReferenceValues = [11.5]
+        graph.xy?.yReferenceLabels = [.init(text: yText, color: "931313ff")]
+        let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+        let printed = (pdf.string ?? "").filter { !$0.isWhitespace }
+        XCTAssertTrue(printed.contains(text), pdf.string ?? "")
+        XCTAssertTrue(printed.contains(yText), pdf.string ?? "")
+        XCTAssertTrue(printed.contains("X·7:") && (printed.contains("Y·11,5:") || printed.contains("Y·11.5:")), printed)
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        let selection = try XCTUnwrap(pdf.findString("ReferenceLabel", withOptions: []).first)
+        XCTAssertTrue(page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(selection.bounds(for: page)), "\(selection.bounds(for: page))")
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_LONG_LABEL_OUTPUT"] {
+            try XCTUnwrap(pdf.dataRepresentation()).write(to: URL(fileURLWithPath: folder).appendingPathComponent("long-label.pdf"))
+        }
+    }
+
+    func testImportedMarginalNearbyReferenceLabelsDoNotOverlapInPDF() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        var graph = try XCTUnwrap(project.runs.first?.minitabGraphs?.first)
+        graph.xy?.xReferenceValues = [7, 7.05]
+        graph.xy?.xReferenceLabels = [.init(text: "First X label", color: "515151ff"), .init(text: "Second X label", color: "515151ff")]
+        graph.xy?.yReferenceValues = [11.5, 11.51]
+        graph.xy?.yReferenceLabels = [.init(text: "First Y label", color: "931313ff"), .init(text: "Second Y label", color: "931313ff")]
+        let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        for (first, second) in [("First X label", "Second X label"), ("First Y label", "Second Y label")] {
+            let a = try XCTUnwrap(pdf.findString(first, withOptions: []).first).bounds(for: page)
+            let b = try XCTUnwrap(pdf.findString(second, withOptions: []).first).bounds(for: page)
+            XCTAssertFalse(a.intersects(b), "\(first): \(a); \(second): \(b)")
+        }
+        graph.xy?.xReferenceValues = [7, 17]
+        graph.xy?.yReferenceValues = nil
+        graph.xy?.yReferenceLabels = nil
+        let separated = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+        let text = try XCTUnwrap(separated.string)
+        XCTAssertTrue(text.contains("First X label") && text.contains("Second X label"), text)
+        XCTAssertFalse(text.contains("X · 7:"), text)
+        graph.xy?.yReferenceValues = [11.5]
+        graph.xy?.yReferenceLabels = [.init(text: String(repeating: "W", count: 38), color: "931313ff")]
+        let compressed = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+        let compressedPage = try XCTUnwrap(compressed.page(at: 0))
+        let first = try XCTUnwrap(compressed.findString("First X label", withOptions: []).first).bounds(for: compressedPage)
+        let second = try XCTUnwrap(compressed.findString("Second X label", withOptions: []).first).bounds(for: compressedPage)
+        XCTAssertFalse(first.intersects(second), "Compressed X labels: \(first); \(second)")
+        let compressedText = try XCTUnwrap(compressed.string)
+        XCTAssertTrue(compressedText.contains("Y · 11,5:") || compressedText.contains("Y · 11.5:"), compressedText)
+        XCTAssertFalse(compressedText.contains("X · 7:"), compressedText)
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_COMPRESSED_OUTPUT"] {
+            try XCTUnwrap(compressed.dataRepresentation()).write(to: URL(fileURLWithPath: folder).appendingPathComponent("compressed.pdf"))
+        }
+    }
+
+    func testImportedMarginalManyReferenceLabelsSurvivePrint() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        var graph = try XCTUnwrap(project.runs.first?.minitabGraphs?.first)
+        let labels = (0..<50).map { index in
+            String(format: "Reference item %03d", index) + ([10, 44].contains(index) ? String(repeating: "LongLabel", count: 20) : "")
+        }
+        graph.xy?.xReferenceValues = (0..<50).map { 7 + Double($0) / 100 }
+        graph.xy?.xReferenceLabels = labels.map { .init(text: $0, color: "515151ff") }
+        let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+        let text = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n").filter { !$0.isWhitespace }
+        for label in labels { XCTAssertTrue(text.contains(label.filter { !$0.isWhitespace }), label) }
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_LABEL_PAGES_OUTPUT"] {
+            try XCTUnwrap(pdf.dataRepresentation()).write(to: URL(fileURLWithPath: folder).appendingPathComponent("fifty-labels.pdf"))
+            print("D59 reference labels: \(labels.count), PDF pages: \(pdf.pageCount)")
+        }
+    }
+
+    func testGenericPrintKeepsMarginalLabelsAcrossPageBoundaries() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else { throw XCTSkip("SIGMATAB_D59_NATIVE is not set") }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let original = try XCTUnwrap(project.runs.first?.minitabGraphs?.first)
+        for longIndex in 0..<50 {
+            var graph = original
+            let labels = (0..<50).map { index in
+                String(format: "RawReference%03d", index) + (index == longIndex ? String(repeating: "LongLabel", count: 20) : "")
+            }
+            graph.xy?.xReferenceValues = (0..<50).map { 7 + Double($0) / 100 }
+            graph.xy?.xReferenceLabels = labels.map { .init(text: $0, color: "931313ff") }
+            let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+            let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            XCTAssertTrue(text.contains(labels[longIndex]), "Long row \(longIndex)")
+            for index in labels.indices {
+                let name = String(format: "RawReference%03d", index)
+                XCTAssertEqual(text.components(separatedBy: name).count - 1, 1, "\(longIndex): \(name)")
+            }
+        }
+    }
+
+    func testImportedMarginalAnnotationsAppearInPrintedAndExportedGraph() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        var run = try XCTUnwrap(project.runs.first)
+        run.minitabGraphs?[0].xy?.subtitles = ["Подзаголовок проверки"]
+        run.minitabGraphs?[0].xy?.footnotes = ["Сноска результата"]
+        let graph = try XCTUnwrap(run.minitabGraphs?.first)
+        let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+        let text = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(text.contains("Подзаголовок проверки"))
+        XCTAssertTrue(text.contains("Сноска результата"))
+        let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+        let images = blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }
+        XCTAssertEqual(images.count, 1)
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_ANNOTATION_OUTPUT"] {
+            let directory = URL(fileURLWithPath: folder)
+            try XCTUnwrap(images.first).write(to: directory.appendingPathComponent("annotated.png"))
+            XCTAssertTrue(pdf.write(to: directory.appendingPathComponent("annotated.pdf")))
+        }
+        for format in [ResultDocumentFormat.html, .rtf] {
+            let data = try format.encode(blocks)
+            let document = try XCTUnwrap(String(data: data, encoding: .utf8))
+            XCTAssertTrue(document.contains(format == .html ? "data:image/png;base64," : "\\pngblip"))
+        }
+    }
+
+    func testImportedMarginalAxisFlagsAffectPrintedLabels() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        var graph = try XCTUnwrap(project.runs.first?.minitabGraphs?.first)
+        graph.xy?.xTicks = [1, 4, 9, 15, 22, 25]
+        graph.xy?.xLowDisplay = .init(line: true, majorTicks: true, majorLabels: false, minorTicks: false)
+        graph.xy?.xHighDisplay = .init(line: true, majorTicks: true, majorLabels: true, minorTicks: false)
+        let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+        let words = try XCTUnwrap(pdf.string).components(separatedBy: .whitespacesAndNewlines)
+        XCTAssertEqual(words.filter { $0 == "22" }.count, 1)
+        graph.xy?.xHighDisplay = .init(line: true, majorTicks: true, majorLabels: false, minorTicks: false)
+        let hidden = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
+        let hiddenWords = try XCTUnwrap(hidden.string).components(separatedBy: .whitespacesAndNewlines)
+        XCTAssertFalse(hiddenWords.contains("22"))
+    }
+
+    func testImportedMarginalHistogramsMeetPlotFrame() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let graph = try XCTUnwrap(project.runs.flatMap { $0.minitabGraphs ?? [] }.first)
+        let view = MinitabImportedGraphView(graph: graph).frame(width: 720)
+        let renderer = ImageRenderer(content: view.fixedSize(horizontal: false, vertical: true)
+            .background(.white).environment(\.colorScheme, .light))
+        renderer.scale = 1
+        let bitmap = try XCTUnwrap(renderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]).flatMap(NSBitmapImageRep.init(data:)))
+        for (x, y) in [(140, 84), (570, 120)] {
+            let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+            XCTAssertGreaterThan(color.blueComponent - color.redComponent, 0.1, "Gap near \(x), \(y)")
+            // The two native histogram fills are both 7da7d9ff in the saved D59 figure.
+            var components = [Int](repeating: 0, count: 5)
+            png.getPixel(&components, atX: x, y: y)
+            XCTAssertEqual(Array(components.prefix(3)), [125, 167, 217])
+        }
+        // The original D59 saves neutral gray scale lines on both axes.
+        for (x, y) in [(240, 303), (52, 180)] {
+            var pixel = [Int](repeating: 0, count: 5)
+            png.getPixel(&pixel, atX: x, y: y)
+            XCTAssertLessThan(pixel[0], 230, "Missing axis at \(x), \(y)")
+            XCTAssertLessThanOrEqual(abs(pixel[0] - pixel[1]), 2, "Non-gray axis at \(x), \(y)")
+            XCTAssertLessThanOrEqual(abs(pixel[1] - pixel[2]), 2, "Non-gray axis at \(x), \(y)")
+        }
+        var customAxes = graph
+        customAxes.xy?.xAxisRGBA = "ff0000ff"
+        let axisRenderer = ImageRenderer(content: MinitabImportedGraphView(graph: customAxes).frame(width: 720)
+            .fixedSize(horizontal: false, vertical: true).background(.white).environment(\.colorScheme, .light))
+        axisRenderer.scale = 1
+        let axisBitmap = try XCTUnwrap(axisRenderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let axisPNG = try XCTUnwrap(axisBitmap.representation(using: .png, properties: [:]).flatMap(NSBitmapImageRep.init(data:)))
+        var xAxis = [Int](repeating: 0, count: 5)
+        var yAxis = [Int](repeating: 0, count: 5)
+        axisPNG.getPixel(&xAxis, atX: 240, y: 303)
+        axisPNG.getPixel(&yAxis, atX: 52, y: 180)
+        XCTAssertGreaterThan(xAxis[0] - xAxis[1], 100)
+        XCTAssertLessThanOrEqual(abs(yAxis[0] - yAxis[1]), 2)
+        // The original D59 saves a neutral gray grid on both axes.
+        for (x, y) in [(97, 150), (90, 230)] {
+            var pixel = [Int](repeating: 0, count: 5)
+            png.getPixel(&pixel, atX: x, y: y)
+            XCTAssertTrue((227...232).contains(pixel[0]), "Unexpected grid color at \(x), \(y): \(pixel)")
+            XCTAssertLessThanOrEqual(abs(pixel[0] - pixel[1]), 2, "Non-gray grid at \(x), \(y)")
+            XCTAssertLessThanOrEqual(abs(pixel[1] - pixel[2]), 2, "Non-gray grid at \(x), \(y)")
+        }
+        var customGrid = graph
+        customGrid.xy?.xGridRGBA = "ff0000ff"
+        let customRenderer = ImageRenderer(content: MinitabImportedGraphView(graph: customGrid).frame(width: 720)
+            .fixedSize(horizontal: false, vertical: true).background(.white).environment(\.colorScheme, .light))
+        customRenderer.scale = 1
+        let customBitmap = try XCTUnwrap(customRenderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let customPNG = try XCTUnwrap(customBitmap.representation(using: .png, properties: [:]).flatMap(NSBitmapImageRep.init(data:)))
+        var xGrid = [Int](repeating: 0, count: 5)
+        var yGrid = [Int](repeating: 0, count: 5)
+        customPNG.getPixel(&xGrid, atX: 97, y: 150)
+        customPNG.getPixel(&yGrid, atX: 90, y: 230)
+        XCTAssertGreaterThan(xGrid[0] - xGrid[1], 100)
+        XCTAssertTrue((227...232).contains(yGrid[0]))
+        XCTAssertLessThanOrEqual(abs(yGrid[0] - yGrid[1]), 2)
+        // The single symbol layer in native D59 records MarkerRGBA 0054a6ff.
+        var marker = [Int](repeating: 0, count: 5)
+        png.getPixel(&marker, atX: 185, y: 99)
+        XCTAssertEqual(Array(marker.prefix(3)), [0, 84, 166])
+        let dark = ImageRenderer(content: view.fixedSize(horizontal: false, vertical: true)
+            .background(.black).environment(\.colorScheme, .dark))
+        dark.scale = 1
+        let darkBitmap = try XCTUnwrap(dark.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let darkPNG = try XCTUnwrap(darkBitmap.representation(using: .png, properties: [:]).flatMap(NSBitmapImageRep.init(data:)))
+        func relativeLuminance(_ pixel: [Int]) -> Double {
+            func linear(_ value: Int) -> Double {
+                let c = Double(value) / 255
+                return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * linear(pixel[0]) + 0.7152 * linear(pixel[1]) + 0.0722 * linear(pixel[2])
+        }
+        var background = [Int](repeating: 0, count: 5)
+        darkPNG.getPixel(&background, atX: 90, y: 150)
+        for (x, y) in [(97, 150), (90, 230)] {
+            var pixel = [Int](repeating: 0, count: 5)
+            darkPNG.getPixel(&pixel, atX: x, y: y)
+            let contrast = (relativeLuminance(pixel) + 0.05) / (relativeLuminance(background) + 0.05)
+            XCTAssertGreaterThanOrEqual(contrast, 3, "Dark grid at \(x), \(y)")
+        }
+        darkPNG.getPixel(&marker, atX: 185, y: 99)
+        XCTAssertGreaterThan(marker[2], 220)
+        var custom = graph
+        custom.xy?.markerRGBA = "ff0000ff"
+        custom.xy?.markerType = 12
+        custom.xy?.markerSize = 2
+        let bright = ImageRenderer(content: MinitabImportedGraphView(graph: custom).frame(width: 720)
+            .fixedSize(horizontal: false, vertical: true).background(.black).environment(\.colorScheme, .dark))
+        bright.scale = 1
+        let brightBitmap = try XCTUnwrap(bright.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        let brightPNG = try XCTUnwrap(brightBitmap.representation(using: .png, properties: [:]).flatMap(NSBitmapImageRep.init(data:)))
+        brightPNG.getPixel(&marker, atX: 185, y: 99)
+        XCTAssertEqual(Array(marker.prefix(3)), [255, 0, 0])
+        brightPNG.getPixel(&marker, atX: 189, y: 99)
+        XCTAssertEqual(Array(marker.prefix(3)), [255, 0, 0])
     }
 
     func testECDFPreservesImportedMinitabDateFormatInPrint() throws {
@@ -224,6 +705,19 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertNotEqual(symbolPNG, png)
         if let folder = ProcessInfo.processInfo.environment["SIGMATAB_GRAPH_HELP_SAMPLE"] {
             try symbolPNG.write(to: URL(fileURLWithPath: folder).appendingPathComponent("help-symbols.png"), options: .atomic)
+        }
+        for (query, name) in [("Options", "help-options"), ("CONTOURPLOT", "help-contour")] {
+            field.stringValue = query
+            field.delegate?.controlTextDidChange?(Notification(name: NSControl.textDidChangeNotification, object: field))
+            try await Task.sleep(for: .milliseconds(100))
+            view.displayIfNeeded()
+            let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: image)
+            let rendered = try XCTUnwrap(image.representation(using: .png, properties: [:]))
+            XCTAssertNotEqual(rendered, symbolPNG)
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_GRAPH_HELP_SAMPLE"] {
+                try rendered.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"), options: .atomic)
+            }
         }
     }
 
@@ -580,6 +1074,159 @@ final class ResultDocumentExportTests: XCTestCase {
         }
     }
 
+    func testReferenceLabelsOnScatterAndBubbleButNotMarginal() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y,Size\n0,0,1\n5,5,2\n10,10,3".utf8), name: "Reference labels")
+        for main in ["PLOT C2 * C1", "BUBBLEPLOT C2 * C1;\nBSIZE C3", "MARGPLOT C2 * C1", "MARGPLOT C2 * C1;\nMARGIN 1"] {
+            let command = main + ";\nSCALE 1;\nMIN 0;\nMAX 10;\nSCALE 2;\nMIN 0;\nMAX 10;\nREFERENCE 1 3.14159;\nREFERENCE 2 2.71828."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue, main)
+            let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+            let bubble = BubblePlot.panels(in: tables).first?.plot
+            let plot = try XCTUnwrap(bubble?.scatter ?? MarginalPlot(tables: tables))
+            let pdf = try WorkspacePrinting.report(MarginalPlotView(plot: plot, accent: .blue, bubbles: bubble, isDocumentImage: true))
+            let text = try XCTUnwrap(pdf.string)
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_REFERENCE_LABEL_SAMPLE"] {
+                let renderer = ImageRenderer(content: MarginalPlotView(plot: plot, accent: .blue, bubbles: bubble, isDocumentImage: true)
+                    .frame(width: 720).fixedSize(horizontal: false, vertical: true).background(.white).environment(\.colorScheme, .light))
+                let bitmap = try XCTUnwrap(renderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+                let name = main.hasPrefix("BUBBLEPLOT") ? "bubble.png" : (main.hasPrefix("PLOT") ? "scatter.png" : "marginal.png")
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent(name))
+            }
+            for label in [Cell.number(3.14159).text, Cell.number(2.71828).text] {
+                if main.hasPrefix("MARGPLOT") { XCTAssertFalse(text.contains(label), main + ": " + text) }
+                else { XCTAssertTrue(text.contains(label), main + ": " + text) }
+            }
+        }
+    }
+
+    func testReferenceLabelsKeepDatesAndHighAxesWithinPrintedPage() throws {
+        _ = NSApplication.shared
+        let dates = Column(id: "C1", name: "Date", kind: .dateSerial,
+                           values: [.number(46000), .number(46001), .number(46002)], dateDisplay: .dateTime)
+        let values = Column(id: "C2", name: "Value", kind: .numeric, values: [.number(0), .number(5), .number(10)])
+        let sheet = Worksheet(id: 0, name: "Dates", rowCount: 3, columns: [dates, values])
+        let book = Workbook(name: "Dates", sheets: [sheet])
+        let command = "PLOT C2 * C1;\nSCALE 1;\nMIN 46000;\nMAX 46002;\nHDISPLAY 1 1 1 1;\nSCALE 2;\nMIN 0;\nMAX 10;\nHDISPLAY 1 1 1 1;\nREFERENCE 1 46001.5 99999;\nREFERENCE 2 3.14159 999."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        let pdf = try WorkspacePrinting.report(MarginalPlotView(plot: plot, accent: .blue, isDocumentImage: true))
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        let text = try XCTUnwrap(page.string)
+        for label in [dates.displayText(for: .number(46001.5)), Cell.number(3.14159).text] {
+            let found = try XCTUnwrap(pdf.findString(label, withOptions: []).first)
+            XCTAssertTrue(page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(found.bounds(for: page)), label)
+        }
+        XCTAssertFalse(text.contains("99999"))
+        XCTAssertFalse(text.contains("999"))
+        let tickLabels = [46000.0, 46001, 46002].map { dates.displayText(for: .number($0)) }
+        for label in tickLabels {
+            XCTAssertEqual(pdf.findString(label, withOptions: []).count, 2, label)
+        }
+        let bounds = tickLabels.flatMap { pdf.findString($0, withOptions: []).map { $0.bounds(for: page) } }
+        for (index, first) in bounds.enumerated() {
+            for second in bounds.dropFirst(index + 1) {
+                XCTAssertFalse(first.intersects(second), "Overlapping date labels: \(first), \(second)")
+            }
+        }
+        for main in ["PLOT C2 * C1", "MARGPLOT C2 * C1"] {
+            let manual = main + ";\nSCALE 1;\nMIN 46000;\nMAX 46002;\nTICK 46000 46000.5 46001 46001.5 46002."
+            let run = try SessionCommands.execute(manual, workbook: book, sheetID: 0)
+            let manualPlot = try XCTUnwrap(run.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+            let manualPDF = try WorkspacePrinting.report(MarginalPlotView(plot: manualPlot, accent: .blue, isDocumentImage: true))
+            for value in [46000.0, 46000.5, 46001, 46001.5, 46002] {
+                XCTAssertFalse(manualPDF.findString(dates.displayText(for: .number(value)), withOptions: []).isEmpty, main)
+            }
+        }
+        let bubbleRun = try SessionCommands.execute("BUBBLEPLOT C2 * C1;\nBSIZE C2;\nSCALE 1;\nMIN 46000;\nMAX 46002.", workbook: book, sheetID: 0)
+        let bubble = try XCTUnwrap(bubbleRun.reports.first?.minitabTables.flatMap { BubblePlot.panels(in: $0).first?.plot })
+        let bubblePDF = try WorkspacePrinting.report(MarginalPlotView(plot: bubble.scatter, accent: .blue, bubbles: bubble, isDocumentImage: true))
+        for label in tickLabels { XCTAssertFalse(bubblePDF.findString(label, withOptions: []).isEmpty) }
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_REFERENCE_LABEL_SAMPLE"] {
+            let image = page.thumbnail(of: NSSize(width: 842, height: 595), for: .mediaBox)
+            let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent("dates-high.pdf.png"))
+            let plainCommand = "PLOT C2 * C1;\nSCALE 1;\nMIN 46000;\nMAX 46002;\nHDISPLAY 1 1 1 1;\nSCALE 2;\nMIN 0;\nMAX 10;\nHDISPLAY 1 1 1 1."
+            let plainRun = try SessionCommands.execute(plainCommand, workbook: book, sheetID: 0)
+            let plainPlot = try XCTUnwrap(plainRun.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+            let plainPDF = try WorkspacePrinting.report(MarginalPlotView(plot: plainPlot, accent: .blue, isDocumentImage: true))
+            let plainPage = try XCTUnwrap(plainPDF.page(at: 0))
+            let plainImage = plainPage.thumbnail(of: NSSize(width: 842, height: 595), for: .mediaBox)
+            let plainBitmap = try XCTUnwrap(plainImage.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            try XCTUnwrap(plainBitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent("dates-no-reference.pdf.png"))
+        }
+    }
+
+    func testAutomaticDateTicksDoNotRepeatSameDisplayedDay() throws {
+        _ = NSApplication.shared
+        let dates = Column(id: "C1", name: "Date", kind: .dateSerial,
+                           values: [.number(46000.1), .number(46000.2), .number(46000.3)], dateDisplay: .date)
+        let values = Column(id: "C2", name: "Value", kind: .numeric, values: [.number(1), .number(2), .number(3)])
+        let sheet = Worksheet(id: 0, name: "Dates", rowCount: 3, columns: [dates, values])
+        let book = Workbook(name: "Dates", sheets: [sheet])
+        let day = dates.displayText(for: .number(46000.2))
+        for (main, axis) in [("MARGPLOT C2 * C1", 1), ("MARGPLOT C1 * C2", 2),
+                             ("PLOT C2 * C1", 1), ("PLOT C1 * C2", 2),
+                             ("BUBBLEPLOT C2 * C1;\nBSIZE C2", 1)] {
+            for manual in [false, true] {
+                let tick = manual ? ";\nTICK 46000.1 46000.2 46000.3" : ""
+                let command = "\(main);\nSCALE \(axis);\nHDISPLAY 1 1 1 1\(tick)."
+                let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+                XCTAssertNil(result.issue, command)
+                let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+                let bubble = BubblePlot.panels(in: tables).first?.plot
+                let plot = try XCTUnwrap(bubble?.scatter ?? MarginalPlot(tables: tables))
+                let pdf = try WorkspacePrinting.report(MarginalPlotView(plot: plot, accent: .blue, bubbles: bubble, isDocumentImage: true))
+                XCTAssertEqual(pdf.findString(day, withOptions: []).count, manual ? 6 : 2, command)
+                if !manual, let folder = ProcessInfo.processInfo.environment["SIGMATAB_DATE_TICKS_SAMPLE"], main.hasPrefix("MARGPLOT") {
+                    XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent("axis-\(axis).pdf")))
+                }
+            }
+        }
+    }
+
+    func testMarginalReferenceLinesUseRedOnBothAxes() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y\n0,10\n10,20\n20,30".utf8), name: "Reference color")
+        func run(_ suffix: String) throws -> AnalysisRun {
+            let command = "MARGPLOT C2 * C1;\nSCALE 1;\nMIN 0;\nMAX 20;\nSCALE 2;\nMIN 10;\nMAX 30" + suffix + "."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.reports.first)
+        }
+        func redPixels(_ data: Data) throws -> Int {
+            let image = try XCTUnwrap(NSBitmapImageRep(data: data))
+            var count = 0
+            for y in 0..<image.pixelsHigh {
+                for x in 0..<image.pixelsWide {
+                    guard let color = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    if color.redComponent > 0.65 && color.redComponent - color.greenComponent > 0.1 && color.redComponent - color.blueComponent > 0.1 { count += 1 }
+                }
+            }
+            return count
+        }
+        for suffix in [";\nREFERENCE 1 5", ";\nREFERENCE 2 25"] {
+            let result = try run(suffix)
+            let plot = try XCTUnwrap(result.minitabTables.flatMap(MarginalPlot.init(tables:)))
+            let images = try ResultGraphExport.marginal(XCTUnwrap(result.minitabTables))
+            XCTAssertGreaterThan(try redPixels(XCTUnwrap(images.first)), 10, suffix)
+            let pdf = try WorkspacePrinting.report(MarginalPlotView(plot: plot, accent: .blue, isDocumentImage: true))
+            let page = try XCTUnwrap(pdf.page(at: 0))
+            let thumbnail = page.thumbnail(of: NSSize(width: 842, height: 595), for: .mediaBox)
+            XCTAssertGreaterThan(try redPixels(XCTUnwrap(thumbnail.tiffRepresentation)), 10, suffix)
+            for scheme in [ColorScheme.light, .dark] {
+                let image = ImageRenderer(content: MarginalPlotView(plot: plot, accent: .blue)
+                    .frame(width: 720).fixedSize(horizontal: false, vertical: true)
+                    .background(scheme == .light ? Color.white : Color.black).environment(\.colorScheme, scheme))
+                XCTAssertGreaterThan(try redPixels(XCTUnwrap(image.nsImage?.tiffRepresentation)), 10, suffix)
+            }
+        }
+        let outside = try run(";\nREFERENCE 1 100;\nREFERENCE 2 100")
+        let images = try ResultGraphExport.marginal(XCTUnwrap(outside.minitabTables))
+        XCTAssertEqual(try redPixels(XCTUnwrap(images.first)), 0)
+    }
+
     func testMarginalReferenceLinesAppearInExportAfterMPX() throws {
         _ = NSApplication.shared
         let book = try DelimitedWorkbook.read(Data("X,Y\n0,10\n10,20\n20,30".utf8), name: "Reference")
@@ -693,7 +1340,7 @@ final class ResultDocumentExportTests: XCTestCase {
 
     func testLinePlotExportOnFiberStrengthReference() throws {
         struct Reference: Decodable { let `operator`: Int; let machine: Int; let mean: Double }
-        guard let sampleDir = ProcessInfo.processInfo.environment["MINITAB_LINEPLOT_SAMPLES"] else { throw XCTSkip("MINITAB_LINEPLOT_SAMPLES is not set") }
+        guard let sampleDir = ProcessInfo.processInfo.environment["MINITAB_LINE_PLOT_SAMPLES"] else { throw XCTSkip("MINITAB_LINE_PLOT_SAMPLES is not set") }
         let folder = URL(fileURLWithPath: sampleDir)
         guard FileManager.default.fileExists(atPath: folder.appendingPathComponent("FiberStrength-Line.sigmatab").path) else { throw XCTSkip("FiberStrength reference unavailable") }
         let project = try WorkbookReading.openProject(folder.appendingPathComponent("FiberStrength-Line.sigmatab"))
@@ -1398,6 +2045,37 @@ final class ResultDocumentExportTests: XCTestCase {
         }
     }
 
+    func testBubbleLogarithmicManualTicksPrintAtTheirPositions() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y,Size\n2,111,1\n20,222,2\n200,333,3".utf8), name: "Bubble scales")
+        let command = "BUBBLEPLOT C2*C1;\nBSIZE C3;\nSCALE 1;\nMIN 2;\nMAX 200;\nLOGS 10;\nTICK 5.25 20 100;\nHDISPLAY 1 1 1 0."
+        let output = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap { BubblePlot.panels(in: $0).first?.plot })
+        let pdf = try WorkspacePrinting.report(MarginalPlotView(plot: plot.scatter, accent: .blue, bubbles: plot, isDocumentImage: true))
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_BUBBLE_SCALE_SAMPLE"] {
+            let image = page.thumbnail(of: NSSize(width: 842, height: 595), for: .mediaBox)
+            let bitmap = try XCTUnwrap(image.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+            try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: folder).appendingPathComponent("log-ticks.png"))
+        }
+        let positions = try [5.25, 20.0, 100.0].map { value -> CGFloat in
+            let label = Cell.number(value).text
+            let selections = pdf.findString(label, withOptions: [])
+            XCTAssertGreaterThanOrEqual(selections.count, 2, label)
+            return try XCTUnwrap(selections.map { $0.bounds(for: page) }.min { $0.midY < $1.midY }).midX
+        }
+        XCTAssertEqual((positions[1] - positions[0]) / (positions[2] - positions[1]), log(20 / 5.25) / log(100 / 20), accuracy: 0.05)
+        let blocks = try ResultDocumentExport.blocks(for: XCTUnwrap(output.reports.first), source: .current)
+        XCTAssertTrue(blocks.contains { if case .image = $0 { return true }; return false })
+        let countCommand = "BUBBLEPLOT C2*C1;\nBSIZE C3;\nSCALE 1;\nMIN 2;\nMAX 200;\nLOGS 10;\nNMAJOR 3."
+        let counted = try SessionCommands.execute(countCommand, workbook: book, sheetID: 0)
+        let countPlot = try XCTUnwrap(counted.reports.first?.minitabTables.flatMap { BubblePlot.panels(in: $0).first?.plot })
+        let countPDF = try WorkspacePrinting.report(MarginalPlotView(plot: countPlot.scatter, accent: .blue, bubbles: countPlot, isDocumentImage: true))
+        let words = Set(try XCTUnwrap(countPDF.string).components(separatedBy: .whitespacesAndNewlines))
+        for label in ["2", "20", "200"] { XCTAssertTrue(words.contains(label), label) }
+    }
+
     func testBubbleExportKeepsPanelsLegendsAndLabels() throws {
         _ = NSApplication.shared
         let rows = (1...2).flatMap { panel in (1...12).map { group in
@@ -1623,6 +2301,323 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertTrue(printed.contains("523611390460717.4"), printed)
     }
 
+    func testECDFDefaultTitleAppearsInPrintAndImage() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("Strength\n1\n2\n3\n4\n".utf8), name: "Sample")
+        let result = try SessionCommands.execute("ECDF C1.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let tables = try XCTUnwrap(run.minitabTables)
+        let plot = try XCTUnwrap(EmpiricalCDF(tables: tables))
+        let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil))
+        let text = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+        XCTAssertTrue(text.contains("Эмпирическая функция распределения Strength"), text)
+        XCTAssertTrue(text.contains("Накопленный процент"), text)
+        let image = try XCTUnwrap(ResultGraphExport.ecdf(tables, inputs: run.inputs).first)
+        if let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_DEFAULT_TITLE_IMAGE"] {
+            try image.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        }
+    }
+
+    func testGroupedECDFTitleAndTicksOnMinitabCalciumExample() throws {
+        guard let folder = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_CALCIUM"] else {
+            throw XCTSkip("SIGMATAB_ECDF_CALCIUM is not set")
+        }
+        _ = NSApplication.shared
+        let book = try WorkbookReading.read(URL(fileURLWithPath: folder).appendingPathComponent("CalciumIntake.MWX"))
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nNORMAL;\nPERCENT.",
+                                                 workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let tables = try XCTUnwrap(run.minitabTables)
+        let plot = try XCTUnwrap(EmpiricalCDF(tables: tables))
+        XCTAssertEqual(plot.series.count, 2)
+        XCTAssertEqual(plot.graphTitle, "Эмпирическая функция распределения Calcium")
+        let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil))
+        let text = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+        for value in ["20", "40", "60", "80", "100"] {
+            XCTAssertTrue(text.split(whereSeparator: \.isWhitespace).contains(Substring(value)), text)
+        }
+        XCTAssertTrue(text.contains("Среднее"), text)
+        XCTAssertTrue(text.contains("Ст. откл."), text)
+        let page = try XCTUnwrap(pdf.page(at: 0))
+        let group = try XCTUnwrap(pdf.findString("Group = Control", withOptions: []).first)
+        XCTAssertGreaterThan(group.bounds(for: page).midX, page.bounds(for: .mediaBox).midX)
+        let narrow = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil).frame(width: 260))
+        let narrowPage = try XCTUnwrap(narrow.page(at: 0))
+        let narrowGroup = try XCTUnwrap(narrow.findString("Group = Control", withOptions: []).first)
+        let axisLabel = try XCTUnwrap(narrow.findString("Calcium", withOptions: []).last)
+        XCTAssertLessThan(narrowGroup.bounds(for: narrowPage).midY, axisLabel.bounds(for: narrowPage).midY)
+        let narrowText = (0..<narrow.pageCount).compactMap { narrow.page(at: $0)?.string }.joined(separator: "\n")
+        XCTAssertTrue(narrowText.contains("Education"), narrowText)
+        let compact = text.filter { !$0.isWhitespace }
+        for value in ["808", "1113"] { XCTAssertTrue(compact.contains(value), text) }
+        for (suffix, title) in [("NODTITLE", nil), ("NODTITLE;\nTITLE 'Custom'", "Custom")] {
+            let alternate = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\n" + suffix + ".",
+                                                        workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(alternate.issue)
+            let alternateRun = try XCTUnwrap(alternate.reports.first)
+            let alternatePlot = try XCTUnwrap(alternateRun.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+            XCTAssertEqual(alternatePlot.graphTitle, title)
+        }
+        let manual = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nSCALE 2;\nTICK 0 25 50 75 100.",
+                                                  workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(manual.issue)
+        let manualRun = try XCTUnwrap(manual.reports.first)
+        let manualPlot = try XCTUnwrap(manualRun.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+        let manualPDF = try WorkspacePrinting.report(EmpiricalCDFView(plot: manualPlot, inputs: manualRun.inputs, brushing: nil))
+        let manualText = (0..<manualPDF.pageCount).compactMap { manualPDF.page(at: $0)?.string }.joined(separator: "\n")
+        XCTAssertTrue(manualText.split(whereSeparator: \.isWhitespace).contains("25"), manualText)
+        XCTAssertFalse(manualText.split(whereSeparator: \.isWhitespace).contains("20"), manualText)
+        let image = try XCTUnwrap(ResultGraphExport.ecdf(tables, inputs: run.inputs).first)
+        let legend = try XCTUnwrap(NSBitmapImageRep(data: image))
+        func swatch(red: Bool) -> [Bool] {
+            (67..<98).map { y in
+                (430..<462).map { x in
+                    guard let color = legend.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return false }
+                    return red ? color.redComponent > 0.7 && color.greenComponent < 0.6 && color.blueComponent < 0.6
+                        : color.blueComponent > 0.7 && color.redComponent < 0.4 && color.greenComponent > 0.2
+                }
+            }.max { $0.filter { $0 }.count < $1.filter { $0 }.count } ?? []
+        }
+        let blue = swatch(red: false), red = swatch(red: true)
+        XCTAssertGreaterThanOrEqual(blue.filter { $0 }.count, 20)
+        XCTAssertGreaterThanOrEqual(red.filter { $0 }.count, 10)
+        let first = try XCTUnwrap(red.firstIndex(of: true)), last = try XCTUnwrap(red.lastIndex(of: true))
+        XCTAssertTrue(red[first...last].contains(false), "Red legend line must have visible gaps")
+        let dark = ImageRenderer(content: EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil)
+            .frame(width: 720).fixedSize(horizontal: false, vertical: true).background(.black).environment(\.colorScheme, .dark))
+        let darkBitmap = try XCTUnwrap(dark.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+        if let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_GROUPED_DARK_IMAGE"] {
+            try XCTUnwrap(darkBitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        }
+        var darkBlue = 0, darkRed = 0
+        for y in 60..<100 {
+            for x in 448..<480 {
+                guard let color = darkBitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                if color.blueComponent > 0.7 && color.redComponent < 0.4 && color.greenComponent > 0.2 { darkBlue += 1 }
+                if color.redComponent > 0.7 && color.greenComponent < 0.6 && color.blueComponent < 0.6 { darkRed += 1 }
+            }
+        }
+        XCTAssertGreaterThan(darkBlue, 20)
+        XCTAssertGreaterThan(darkRed, 10)
+        let screen = ImageRenderer(content: EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil)
+            .frame(width: 720).fixedSize(horizontal: false, vertical: true).background(.white).environment(\.colorScheme, .light))
+        let screenData = try XCTUnwrap(screen.nsImage?.tiffRepresentation)
+        for data in [image, screenData] {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: data))
+            var red = 0
+            for y in stride(from: 50, to: min(310, bitmap.pixelsHigh), by: 2) {
+                for x in stride(from: 40, to: min(430, bitmap.pixelsWide), by: 2) {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    if color.redComponent > 0.65 && color.greenComponent < 0.4 && color.blueComponent < 0.4 { red += 1 }
+                }
+            }
+            XCTAssertGreaterThan(red, 20)
+        }
+        if let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_GROUPED_IMAGE"] {
+            try image.write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+        }
+        let project = SigmaProject(workbook: result.workbook, runs: [run])
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.minitabTables.flatMap(EmpiricalCDF.init(tables:))?.graphTitle, plot.graphTitle)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        XCTAssertEqual(try WorkbookReading.openProject(file).runs.first?.minitabTables.flatMap(EmpiricalCDF.init(tables:))?.graphTitle, plot.graphTitle)
+    }
+
+    func testECDFGroupedShortLabelsRemainOnOneLine() throws {
+        _ = NSApplication.shared
+        let rows = "X,Variety\n1,1\n2,1\n3,2\n4,2\n"
+        let book = try DelimitedWorkbook.read(Data(rows.utf8), name: "Groups")
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nNORMAL.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+        let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil).frame(width: 720))
+        for label in ["Variety = 1", "Variety = 2"] {
+            let selection = try XCTUnwrap(pdf.findString(label, withOptions: []).first, label)
+            XCTAssertEqual(selection.selectionsByLine().count, 1, label)
+        }
+    }
+
+    func testECDFNarrowGroupedSummaryKeepsLongLabelsAndValues() throws {
+        _ = NSApplication.shared
+        let longName = "Very long group label with multiple descriptive words ending Finish"
+        let rows = "X,Group\n1,\(longName)\n2,\(longName)\n3,Other\n4,Other\n"
+        let book = try DelimitedWorkbook.read(Data(rows.utf8), name: "Groups")
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+        let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil).frame(width: 260))
+        let text = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+        for word in ["Very", "descriptive", "Finish", "Other", "Среднее", "Ст. откл."] {
+            XCTAssertTrue(text.contains(word), text)
+        }
+        for word in ["Very", "Finish", "Other"] {
+            let selection = try XCTUnwrap(pdf.findString(word, withOptions: []).first, word)
+            let page = try XCTUnwrap(selection.pages.first)
+            let bounds = selection.bounds(for: page)
+            let pageBounds = page.bounds(for: .mediaBox)
+            XCTAssertGreaterThan(bounds.width, 0, word)
+            XCTAssertGreaterThanOrEqual(bounds.minX, pageBounds.minX, word)
+            XCTAssertLessThanOrEqual(bounds.maxX, pageBounds.maxX, word)
+        }
+    }
+
+    func testECDFDefaultPercentTicksMatchSavedSingleSeriesExample() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4\n".utf8), name: "Ticks")
+        func printed(_ options: String) throws -> String {
+            let result = try SessionCommands.execute("ECDF C1" + options + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            let run = try XCTUnwrap(result.reports.first)
+            let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+            let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil))
+            return (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+        }
+        let standard = try printed("")
+        for value in ["20", "40", "60", "80", "100"] {
+            XCTAssertTrue(standard.split(whereSeparator: \.isWhitespace).contains(Substring(value)), standard)
+        }
+        let manual = try printed(";\nSCALE 2;\nTICK 0 25 50 75 100")
+        XCTAssertTrue(manual.split(whereSeparator: \.isWhitespace).contains("25"), manual)
+        XCTAssertFalse(manual.split(whereSeparator: \.isWhitespace).contains("20"), manual)
+        let counted = try printed(";\nSCALE 2;\nNMAJOR 3")
+        XCTAssertTrue(counted.split(whereSeparator: \.isWhitespace).contains("50"), counted)
+        XCTAssertFalse(counted.split(whereSeparator: \.isWhitespace).contains("20"), counted)
+        let minor = try printed(";\nSCALE 2;\nNMINOR 1;\nMGRID 2")
+        XCTAssertTrue(minor.split(whereSeparator: \.isWhitespace).contains("20"), minor)
+    }
+
+    func testECDFPercentileLabelsPreserveSmallNonzeroValuesInPDF() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X\n-0.001\n0\n0.001\n".utf8), name: "Small")
+        func printed(_ scale: String, value: String, show: Int) throws -> String {
+            let command = "ECDF C1;\n\(scale);\nDISTRIBUTION;\nNORMAL;\nHPARAMETERS 0 0.0001;\nPTILES \(value);\nDVALUE;\nPSHOW \(show)."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            let run = try XCTUnwrap(result.reports.first)
+            let tables = try XCTUnwrap(run.minitabTables)
+            let plot = try XCTUnwrap(EmpiricalCDF(tables: tables))
+            let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil))
+            if show == 2, let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_PERCENTILE_IMAGE"] {
+                try XCTUnwrap(ResultGraphExport.ecdf(tables, inputs: run.inputs).first)
+                    .write(to: URL(fileURLWithPath: path), options: .withoutOverwriting)
+            }
+            return (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+                .filter { !$0.isWhitespace }.replacingOccurrences(of: ",", with: ".")
+        }
+        let value = try printed("PERCENT", value: "0.0004", show: 2)
+        XCTAssertTrue(value.contains("0.0004"), value)
+        let probability = try printed("PROBABILITY", value: "-0.0004", show: 3)
+        XCTAssertTrue(probability.contains("0.00003167"), probability)
+        let percent = try printed("PERCENT", value: "-0.0004", show: 3)
+        XCTAssertTrue(percent.contains("0.003167"), percent)
+        let both = try printed("PROBABILITY", value: "-0.0004", show: 1)
+        XCTAssertTrue(both.contains("-0.0004") && both.contains("0.00003167"), both)
+        let hidden = try printed("PERCENT", value: "0.0004", show: 0)
+        XCTAssertFalse(hidden.contains("0.0004"), hidden)
+        let tiny = try printed("PROBABILITY", value: "-0.002", show: 3)
+        XCTAssertTrue(tiny.contains("E-89"), tiny)
+        let tinyPercent = try printed("PERCENT", value: "-0.002", show: 3)
+        XCTAssertTrue(tinyPercent.contains("E-87"), tinyPercent)
+    }
+
+    func testECDFSinglePercentileLabelAtAxisEdgesIsNotClipped() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X\n-0.001\n0\n0.001\n".utf8), name: "Edge")
+        for (index, value) in ["-0.000999999987654", "0.000999999987654"].enumerated() {
+            let command = "ECDF C1;\nPROBABILITY;\nDISTRIBUTION;\nNORMAL;\nHPARAMETERS 0 0.0001;\nPTILES \(value);\nDVALUE;\nPSHOW 1;\nSCALE 1;\nMIN -0.000999999987654;\nMAX 0.000999999987654."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            let run = try XCTUnwrap(result.reports.first)
+            let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+            let label = try XCTUnwrap(ECDFReferenceLabels.visible(in: plot).first?.text)
+            let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil))
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_EDGE_SAMPLE"] {
+                let image = try XCTUnwrap(ResultGraphExport.ecdf(try XCTUnwrap(run.minitabTables), inputs: run.inputs).first)
+                try image.write(to: URL(fileURLWithPath: folder).appendingPathComponent("edge-\(index).png"), options: .withoutOverwriting)
+            }
+            let page = try XCTUnwrap(pdf.page(at: 0))
+            let selection = try XCTUnwrap(pdf.findString(label, withOptions: []).first, label)
+            XCTAssertTrue(page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(selection.bounds(for: page)),
+                          "\(label): \(selection.bounds(for: page))")
+            let narrow = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil).frame(width: 200))
+            let narrowText = (narrow.string ?? "").filter { !$0.isWhitespace }
+            XCTAssertTrue(narrowText.contains(label.filter { !$0.isWhitespace }), narrowText)
+        }
+    }
+
+    func testECDFDatePercentileAtAxisEdgesPrintsCompleteLabel() throws {
+        _ = NSApplication.shared
+        let dates = Column(id: "C1", name: "Date", kind: .dateSerial,
+                           values: [.number(45_292), .number(45_293), .number(45_294)], dateDisplay: .date)
+        let book = Workbook(name: "Dates", sheets: [Worksheet(id: 0, name: "Dates", rowCount: 3, columns: [dates])])
+        for value in [45_292, 45_294] {
+            let command = "ECDF C1;\nPROBABILITY;\nDISTRIBUTION;\nNORMAL;\nHPARAMETERS 45293 1;\nPTILES \(value);\nDVALUE;\nPSHOW 1;\nSCALE 1;\nMIN 45292;\nMAX 45294."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            let run = try XCTUnwrap(result.reports.first)
+            let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+            let label = try XCTUnwrap(ECDFReferenceLabels.visible(in: plot).first?.text)
+            let expectedDate = dates.displayText(for: .number(Double(value)))
+            XCTAssertTrue(label.contains(expectedDate), label)
+            for width: CGFloat in [720, 160] {
+                let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil).frame(width: width))
+                if let folder = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_DATE_EDGE_OUTPUT"] {
+                    try XCTUnwrap(pdf.dataRepresentation()).write(to: URL(fileURLWithPath: folder).appendingPathComponent("date-\(value)-\(Int(width)).pdf"))
+                }
+                if width < 720 {
+                    let text = (pdf.string ?? "").filter { !$0.isWhitespace }
+                    XCTAssertTrue(text.contains(label.filter { !$0.isWhitespace }), text)
+                    XCTAssertFalse(text.contains("2024-01…"), text)
+                    XCTAssertTrue(text.contains(dates.displayText(for: .number(45_292)) + "Date"), text)
+                } else {
+                    let page = try XCTUnwrap(pdf.page(at: 0))
+                    let selection = try XCTUnwrap(pdf.findString(label, withOptions: []).first, label)
+                    XCTAssertTrue(page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(selection.bounds(for: page)),
+                                  "\(width): \(label), \(selection.bounds(for: page))")
+                }
+            }
+        }
+    }
+
+    func testECDFReferenceListKeepsIdenticalGroupLabelsAndRespectsVisibility() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Group\n1,A\n3,A\n1,B\n3,B\n".utf8), name: "Groups")
+        func plot(_ suffix: String) throws -> EmpiricalCDF {
+            let command = "ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nNORMAL;\nPTILES 50" + suffix + "."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.reports.first?.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+        }
+        let visible = ECDFReferenceLabels.visible(in: try plot(""))
+        XCTAssertEqual(visible.count, 2)
+        XCTAssertEqual(Set(visible.map(\.id)).count, 2)
+        XCTAssertEqual(Set(visible.map(\.name)).count, 2)
+        XCTAssertEqual(Set(visible.map(\.text)).count, 1)
+        XCTAssertTrue(ECDFReferenceLabels.visible(in: try plot(";\nPSHOW 0")).isEmpty)
+        XCTAssertTrue(ECDFReferenceLabels.visible(in: try plot(";\nNOFRAME")).isEmpty)
+        XCTAssertTrue(ECDFReferenceLabels.visible(in: try plot(";\nSCALE 1;\nMIN 100;\nMAX 200")).isEmpty)
+    }
+
+    func testECDFPrintedCustomAxesPreserveCyrillicAndNoFrame() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n".utf8), name: "Axis")
+        for hidden in [false, true] {
+            let command = "ECDF C1;\nAXLABEL 1 'Скорость';\nAXLABEL 2 'Плотность'" + (hidden ? ";\nNOFRAME." : ".")
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue)
+            let run = try XCTUnwrap(result.reports.first)
+            let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+            let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil))
+            let text = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+            XCTAssertEqual(text.contains("Скорость"), !hidden, text)
+            XCTAssertEqual(text.contains("Плотность"), !hidden, text)
+        }
+    }
+
     func testECDFReferenceLinesChangeRenderedGraphAndExport() throws {
         _ = NSApplication.shared
         let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4\n".utf8), name: "Lines")
@@ -1791,6 +2786,28 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertEqual(blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }.count, 2)
     }
 
+    func testECDFBrushingRequiresVerifiedSourceIdentity() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n".utf8), name: "ECDF")
+        let result = try SessionCommands.execute("ECDF C1.", workbook: book, sheetID: 0)
+        let run = try XCTUnwrap(result.reports.first)
+        let tables = try XCTUnwrap(run.minitabTables)
+        let current = try XCTUnwrap(EmpiricalCDF(tables: tables))
+        let old = try XCTUnwrap(EmpiricalCDF(tables: tables.filter { $0.section != "Источники рядов ECDF" }))
+        let brush = GraphBrushing(rows: [], update: { _, _ in }, storeIndicator: {}, subset: { _ in })
+        func view(_ plot: EmpiricalCDF, source: Worksheet?, run: AnalysisRun?) -> EmpiricalCDFView {
+            EmpiricalCDFView(plot: plot, inputs: ["X"], brushing: brush, sourceRowCount: 3, source: source, run: run)
+        }
+        XCTAssertTrue(view(current, source: book.sheets[0], run: run).hasCompleteSourceRows)
+        XCTAssertTrue(view(old, source: book.sheets[0], run: run).hasCompleteSourceRows)
+        var unknown = run
+        unknown.minitabSourceColumns = nil
+        XCTAssertNil(old.matchesSourceValues(run: unknown, sheet: book.sheets[0]))
+        XCTAssertFalse(view(old, source: book.sheets[0], run: unknown).hasCompleteSourceRows)
+        XCTAssertFalse(view(current, source: nil, run: run).hasCompleteSourceRows)
+        XCTAssertFalse(view(current, source: book.sheets[0], run: nil).hasCompleteSourceRows)
+        XCTAssertTrue(EmpiricalCDFView(plot: current, inputs: ["X"], brushing: nil).hasCompleteSourceRows)
+    }
+
     func testECDFBrushingRequiresEveryPointToHaveSourceRows() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1\n1\n2\n".utf8), name: "ECDF")
         let result = try SessionCommands.execute("ECDF C1.", workbook: book, sheetID: 0)
@@ -1867,6 +2884,9 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertEqual(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil).xAxisTitle, "C1")
         XCTAssertEqual(EmpiricalCDFView(plot: plot, inputs: [], brushing: nil).xAxisTitle, "Значение")
         XCTAssertEqual(EmpiricalCDFView(plot: plot, inputs: ["A", "B"], brushing: nil).xAxisTitle, "Значение")
+        let printed = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil))
+        let printedText = (0..<printed.pageCount).compactMap { printed.page(at: $0)?.string }.joined(separator: "\n")
+        XCTAssertTrue(printedText.contains("Ст. откл."), printedText)
         let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
         let image = try XCTUnwrap(blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }.first)
         let bitmap = try XCTUnwrap(NSBitmapImageRep(data: image))
@@ -1914,6 +2934,16 @@ final class ResultDocumentExportTests: XCTestCase {
         let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
         XCTAssertEqual(plot.series.count, 12)
         XCTAssertTrue(plot.series.allSatisfy { !$0.fit.isEmpty && $0.references.count == 1 })
+        for range in [0..<10, 10..<12] {
+            let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil, legendRange: range))
+            let text = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+            XCTAssertTrue(text.contains("Среднее"), text)
+            XCTAssertTrue(text.contains("Ряды"), text)
+            XCTAssertTrue(text.contains("Процентильные линии"), text)
+            for index in plot.series.indices {
+                XCTAssertEqual(text.contains(plot.series[index].name), range.contains(index), text)
+            }
+        }
         let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
         let images = blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }
         XCTAssertEqual(images.count, 2)
@@ -1946,7 +2976,7 @@ final class ResultDocumentExportTests: XCTestCase {
             let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
             let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
             XCTAssertTrue(text.contains(run.title))
-            XCTAssertFalse(text.contains("Сохранённые результаты Minitab"))
+            XCTAssertFalse(text.contains("Таблицы результата"))
         }
     }
 
@@ -2371,7 +3401,7 @@ final class ResultDocumentExportTests: XCTestCase {
                 let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
                 let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
                 XCTAssertTrue(text.contains(run.title))
-                XCTAssertFalse(text.contains("Сохранённые результаты Minitab"))
+                XCTAssertFalse(text.contains("Таблицы результата"))
             }
         }
     }
@@ -2554,7 +3584,7 @@ final class ResultDocumentExportTests: XCTestCase {
                 let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
                 let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
                 XCTAssertTrue(text.contains(run.title))
-                XCTAssertFalse(text.contains("Сохранённые результаты Minitab"))
+                XCTAssertFalse(text.contains("Таблицы результата"))
             }
         }
     }
@@ -2739,7 +3769,7 @@ final class ResultDocumentExportTests: XCTestCase {
         let html = try XCTUnwrap(String(data: htmlData, encoding: .utf8))
         XCTAssertEqual(html.components(separatedBy: ">—</td>").count - 1, 1)
         XCTAssertEqual(html.components(separatedBy: "></td>").count - 1, 3)
-        XCTAssertFalse(html.contains("Сохранённые результаты Minitab"))
+        XCTAssertFalse(html.contains("Таблицы результата"))
         for (data, type) in [(htmlData, NSAttributedString.DocumentType.html), (rtfData, .rtf)] {
             let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
             XCTAssertTrue(text.contains("Ковариация"))
@@ -2767,7 +3797,7 @@ final class ResultDocumentExportTests: XCTestCase {
             XCTAssertTrue(text.contains("210"))
             XCTAssertTrue(text.contains("*"))
             XCTAssertFalse(text.contains("—"))
-            XCTAssertFalse(text.contains("Сохранённые результаты Minitab"))
+            XCTAssertFalse(text.contains("Таблицы результата"))
         }
     }
 
@@ -2838,7 +3868,7 @@ final class ResultDocumentExportTests: XCTestCase {
                     let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
                     let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
                     XCTAssertTrue(text.contains("Данные изменились после этого расчёта"))
-                    XCTAssertFalse(text.contains("Сохранённые результаты Minitab"))
+                    XCTAssertFalse(text.contains("Таблицы результата"))
                     for parameter in run.parameters { XCTAssertTrue(text.contains(parameter), parameter) }
                     for table in try XCTUnwrap(run.minitabTables) {
                         XCTAssertTrue(text.contains(try XCTUnwrap(table.title)))
@@ -2871,7 +3901,7 @@ final class ResultDocumentExportTests: XCTestCase {
                     let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
                     let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
                     XCTAssertTrue(text.contains("Данные изменились после этого расчёта"))
-                    XCTAssertFalse(text.contains("Сохранённые результаты Minitab"))
+                    XCTAssertFalse(text.contains("Таблицы результата"))
                     for parameter in run.parameters { XCTAssertTrue(text.contains(parameter), parameter) }
                     for table in try XCTUnwrap(run.minitabTables) {
                         XCTAssertTrue(text.contains(try XCTUnwrap(table.title)))
@@ -2904,7 +3934,7 @@ final class ResultDocumentExportTests: XCTestCase {
                     let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
                     let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
                     XCTAssertTrue(text.contains("Данные изменились после этого расчёта"))
-                    XCTAssertFalse(text.contains("Сохранённые результаты Minitab"))
+                    XCTAssertFalse(text.contains("Таблицы результата"))
                     for parameter in run.parameters { XCTAssertTrue(text.contains(parameter), parameter) }
                     for table in try XCTUnwrap(run.minitabTables) {
                         XCTAssertTrue(text.contains(try XCTUnwrap(table.title)))
@@ -2992,6 +4022,27 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertEqual(Workspace.exportTarget(plain, suffix: "html").path, "/tmp/result.html")
         XCTAssertEqual(Workspace.exportTarget(csv, suffix: "html").path, "/tmp/result.csv.html")
         XCTAssertEqual(Workspace.exportTarget(csv, suffix: "csv"), csv)
+    }
+
+    func testAddedExtensionNeverReplacesAnUnselectedFile() throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let original = Data("original".utf8), changed = Data("changed".utf8)
+        for suffix in ["sigmatab", "rtf", "html", "csv", "tsv", "xlsx", "mwx", "mpx"] {
+            let selected = folder.appendingPathComponent("Отчёт")
+            let target = Workspace.exportTarget(selected, suffix: suffix)
+            try Workspace.writeDocument(original, to: target, selected: selected)
+            XCTAssertThrowsError(try Workspace.writeDocument(changed, to: target, selected: selected)) { error in
+                XCTAssertTrue(error.localizedDescription.contains(target.lastPathComponent))
+            }
+            XCTAssertEqual(try Data(contentsOf: target), original)
+            try Workspace.writeDocument(changed, to: target, selected: target)
+            XCTAssertEqual(try Data(contentsOf: target), changed)
+            try manager.removeItem(at: target)
+            XCTAssertTrue(try manager.contentsOfDirectory(atPath: folder.path).isEmpty)
+        }
     }
 
     func testExportSelectsTheActiveOutputAndRespectsDataOnlyMode() throws {

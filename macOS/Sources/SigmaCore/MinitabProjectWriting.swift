@@ -55,6 +55,11 @@ public enum MinitabProjectWriting {
                 continue
             }
             try saved.validate()
+            if project.isOutdated(run), run.minitabGraphs?.contains(where: {
+                $0.marginalHistogram == true || $0.timeSeries != nil || $0.individualValuePlots?.isEmpty == false
+            }) == true {
+                throw SigmaError.invalid("Исходные данные импортированной диаграммы «\(run.title)» изменились. Сохраните проект в формате Craft SigmaTab: экспорт MPX пока не сохраняет исходный график безопасно.")
+            }
             guard let info = try JSONSerialization.jsonObject(with: saved.metadata) as? [String: Any],
                   info["Uri"] as? String == "/" + saved.prefix + "/command"
                     || info["Uri"] as? String == saved.prefix + "/command" else { throw WorkbookReading.archiveError }
@@ -440,7 +445,7 @@ public enum MinitabProjectWriting {
             var seenDependencies = Set<String>()
             let dependencies = (record.minitabSourceColumns ?? []).compactMap { columnIDs[$0] }
                 .filter { seenDependencies.insert($0).inserted }
-            commands.append(commandInfo(record, title: title, uri: command, group: group, source: source,
+            commands.append(commandInfo(record, title: title, uri: command, group: group, source: source, historical: outdated,
                                         dependencies: dependencies, columnIDs: record.minitabSourceColumns == nil ? [:] : columnIDs,
                                         columnNames: outdated ? [:] : sheetID.flatMap { columnNames[$0] } ?? [:]))
             if let model = variability[run.id] {
@@ -581,7 +586,7 @@ public enum MinitabProjectWriting {
         ].map { ["Type": $0, "Uri": "", "NextTreeId": 1, "Items": [], "Class_Version": [2]] }
     }
 
-    private static func commandInfo(_ run: AnalysisRun, title: String, uri: String, group: String, source: String,
+    private static func commandInfo(_ run: AnalysisRun, title: String, uri: String, group: String, source: String, historical: Bool,
                                     dependencies: [String], columnIDs: [String: String], columnNames: [String: String]) -> [String: Any] {
         let commandLines = run.minitabCommandLines ?? []
         let tTests: Set<String> = ["ONET", "PAIR", "TWOT", "TWOS", "TWOSAMPLE"]
@@ -647,7 +652,7 @@ public enum MinitabProjectWriting {
         return [
             "Id": run.id.uuidString.lowercased(), "Uri": uri, "Status": 0, "DependentColumns": dependencies,
             "CommandLines": lines, "Executed": "", "InputWorksheet": source, "OutputWorksheet": source,
-            "StatGuideId": 0, "ExtraInformation": [:], "Tag": "", "MinVersion": 0,
+            "StatGuideId": 0, "ExtraInformation": historical ? ["CraftSigmaTab.Historical.v1": "true"] : [:], "Tag": "", "MinVersion": 0,
             "WorksheetDependencies": source.isEmpty ? [] : [source], "Category": 0, "Context": 0,
             "OutputGroups": [["Title": title, "Uri": group]], "IsTrackingUpdates": false, "Module": "",
             "LiveLinkingIdMapping": [], "ParsedCommand": [:], "WorksheetVarsSnapshot": [],
@@ -961,9 +966,10 @@ public enum MinitabProjectWriting {
         }
         func numericFormat(_ values: [Double]) -> [String: Any] {
             let numbers = values.lazy.filter { $0 != missing }
+            let automatic = MinitabWorksheetWriting.automaticNumericFormat(values)
             return formatBase("*").merging([
-                "ClassId": 17, "Numeric": 0, "NumDecPlaces": 0, "PlacesToLeft": 0,
-                "MinValue": numbers.min() ?? 0, "MaxValue": numbers.max() ?? 0, "Subtype": 0,
+                "ClassId": 17, "Numeric": automatic.numeric, "NumDecPlaces": automatic.decimals, "PlacesToLeft": automatic.left,
+                "MinValue": numbers.min() ?? 0, "MaxValue": numbers.max() ?? 0, "Subtype": automatic.subtype,
                 "ShowFullPrecision": false, "Class_Version": [3, 1]
             ]) { _, new in new }
         }

@@ -3,6 +3,8 @@ import Foundation
 public struct ApplicationPreferences: Codable, Equatable, Sendable {
     public var fileDirectory: String?
     public var macroDirectory: String?
+    public var automaticFormulas: Bool?
+    public var calculateBeforeSaving: Bool?
     public var textImport = DelimitedWorkbook.Options()
     public var descriptiveMetrics: Set<DescriptiveStatistics.Metric>?
 
@@ -11,6 +13,8 @@ public struct ApplicationPreferences: Codable, Equatable, Sendable {
     fileprivate mutating func apply(_ options: Self) {
         fileDirectory = options.fileDirectory ?? fileDirectory
         macroDirectory = options.macroDirectory ?? macroDirectory
+        automaticFormulas = options.automaticFormulas ?? automaticFormulas
+        calculateBeforeSaving = options.calculateBeforeSaving ?? calculateBeforeSaving
         descriptiveMetrics = options.descriptiveMetrics ?? descriptiveMetrics
         textImport.apply(options.textImport)
     }
@@ -102,6 +106,12 @@ public struct PreferenceProfiles: Codable, Equatable, Sendable {
             let id = try add(name, options: edits)
             activate(id)
         }
+    }
+
+    public func encodedForStorage() throws -> Data {
+        // A delimiter and a quote character can come from different active profiles.
+        try effective.validate()
+        return try JSONEncoder().encode(self)
     }
 
     public func exportProfile(_ id: UUID) throws -> Data {

@@ -120,32 +120,38 @@ struct WorkspaceToolbarCustomizationView: View {
                 }))
             }
 
-            ScrollView {
-                VStack(spacing: 4) {
-                    ForEach(Array(content.actions.enumerated()), id: \.element.id) { index, action in
-                        HStack {
-                            Text(action.title).lineLimit(1)
-                            Spacer()
-                            Button { changeItems(selection) { $0.move(action.id, by: -1) } } label: {
-                                Image(systemName: "chevron.up")
-                            }
-                            .accessibilityLabel("Выше: \(action.title)")
-                            .disabled(index == 0)
-                            Button { changeItems(selection) { $0.move(action.id, by: 1) } } label: {
-                                Image(systemName: "chevron.down")
-                            }
-                            .accessibilityLabel("Ниже: \(action.title)")
-                            .disabled(index == content.actions.count - 1)
-                            Button {
-                                changeItems(selection) { $0.commandIDs.removeAll { $0 == action.id } }
-                            } label: { Image(systemName: "minus.circle") }
-                            .accessibilityLabel("Удалить: \(action.title)")
+            let actions = content.actions
+            List {
+                ForEach(Array(actions.enumerated()), id: \.element.id) { index, action in
+                    HStack {
+                        Image(systemName: "line.3.horizontal").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Text(action.title).lineLimit(1)
+                        Spacer()
+                        Button { changeItems(selection) { $0.move(action.id, by: -1) } } label: {
+                            Image(systemName: "chevron.up")
                         }
-                        .buttonStyle(.borderless)
-                        .padding(.vertical, 3)
+                        .accessibilityLabel("Выше: \(action.title)")
+                        .disabled(index == 0)
+                        Button { changeItems(selection) { $0.move(action.id, by: 1) } } label: {
+                            Image(systemName: "chevron.down")
+                        }
+                        .accessibilityLabel("Ниже: \(action.title)")
+                        .disabled(index == actions.count - 1)
+                        Button {
+                            changeItems(selection) { $0.commandIDs.removeAll { $0 == action.id } }
+                        } label: { Image(systemName: "minus.circle") }
+                        .accessibilityLabel("Удалить: \(action.title)")
                     }
+                    .buttonStyle(.borderless)
+                    .padding(.vertical, 3)
+                }
+                .onMove { offsets, destination in
+                    changeItems(selection) { $0.move(fromOffsets: offsets, toOffset: destination) }
                 }
             }
+            .listStyle(.plain)
+            .accessibilityLabel("Порядок команд")
+            .help("Перетащите команду или используйте стрелки, чтобы изменить порядок.")
             Divider()
             TextField("Поиск команды", text: $search)
             let available = filteredCatalog.filter { !content.commandIDs.contains($0.id) }

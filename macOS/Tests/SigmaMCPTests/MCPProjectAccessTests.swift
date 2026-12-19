@@ -78,6 +78,53 @@ final class MCPProjectAccessTests: XCTestCase {
         XCTAssertEqual(project.runs.count, 1)
     }
 
+    func testReadRangeLimitsAndHiddenColumns() async throws {
+        let id = UUID()
+        let names = (1...21).map { "C\($0)" }
+        var columns = names.map { Column(id: $0, name: $0, kind: .numeric, values: [.number(1)]) }
+        columns[20].isHidden = true
+        let text = String(repeating: "я", count: 250_000)
+        columns.append(Column(id: "C22", name: "Text", kind: .text, values: [.text(text), .text("x")]))
+        let escaped = String(repeating: "\u{1}", count: 120_000)
+        columns.append(Column(id: "C23", name: "Escaped", kind: .text, values: [.text(escaped)]))
+        let sheet = Worksheet(id: 1, name: "Sheet", rowCount: 101, columns: columns)
+        let project = SigmaProject(workbook: Workbook(name: "Book", sheets: [sheet]))
+        let access = MCPProjectAccess(projectID: id, sheetID: 1, canRun: false) {
+            (id, project)
+        } publish: { _, _ in XCTFail("Reading must not publish results") }
+
+        func read(_ ids: [String], _ count: Int, start: Int = 1) async throws -> [String: Any] {
+            let result = await access.call(try call("read_range", [
+                "projectId": id.uuidString, "sheetId": 1, "columns": ids, "startRow": start, "rowCount": count
+            ]))
+            return try object(result.body)
+        }
+
+        let visible = Array(names.prefix(20).reversed())
+        let page = try await read(visible, 100)
+        XCTAssertEqual(page["columnIds"] as? [String], visible)
+        XCTAssertEqual((page["rows"] as? [[Any]])?.count, 100)
+        let next = try XCTUnwrap(page["nextRow"] as? Int)
+        XCTAssertEqual(next, 101)
+        let last = try await read(["C1"], 100, start: next)
+        XCTAssertTrue(last["nextRow"] is NSNull)
+        XCTAssertTrue((last["rows"] as? [[Any]])?.first?.first is NSNull)
+
+        for (ids, count) in [(visible + ["C22"], 1), (["C1", "C1"], 1), (["C1"], 101)] {
+            let error = try await read(ids, count)
+            XCTAssertEqual(error["code"] as? String, "invalid_arguments")
+        }
+        let hidden = try await read(["C1", "C21"], 1)
+        XCTAssertEqual(hidden["code"] as? String, "unknown_column")
+        XCTAssertNil(hidden["rows"])
+        let exact = try await read(["C22"], 1)
+        XCTAssertEqual((exact["rows"] as? [[String]])?.first?.first?.utf8.count, 500_000)
+        let overflow = try await read(["C22"], 2)
+        XCTAssertEqual(overflow["code"] as? String, "response_too_large")
+        let encoded = try await read(["C23"], 1)
+        XCTAssertEqual(encoded["code"] as? String, "response_too_large")
+    }
+
     func testGrantIsRestrictedToOneSheetAndRevokesAfterProjectChanges() async throws {
         let projectID = UUID()
         var currentID = projectID

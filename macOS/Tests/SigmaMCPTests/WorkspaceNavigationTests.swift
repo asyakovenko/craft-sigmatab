@@ -1,11 +1,48 @@
 import AppKit
-import SigmaCore
+@testable import SigmaCore
 import SwiftUI
 import XCTest
 @testable import CraftSigmaTab
 
 @MainActor
 final class WorkspaceNavigationTests: XCTestCase {
+    func testAlternativeUsesSelectedRunAndKeepsOtherModelNumbers() throws {
+        let runs = ["First", "Other", "Selected"].map {
+            AnalysisRun(title: $0, worksheet: "Sheet", worksheetID: 1, inputs: [], parameters: [], metrics: [])
+        }
+        let ordered = try Workspace.alternativeModels(runs, sourceID: runs[2].id)
+        XCTAssertEqual(ordered.map(\.id), [runs[2].id, runs[0].id, runs[1].id])
+        XCTAssertEqual(runs.map(\.title), ["First", "Other", "Selected"])
+        XCTAssertThrowsError(try Workspace.alternativeModels(runs, sourceID: UUID()))
+    }
+
+    func testECDFBrushChecksCurrentFrequencyAfterSparseProjectReopen() throws {
+        var book = try DelimitedWorkbook.read(Data("X,Unused,Group,Weight\n1,9,A,2\n2,8,A,1\n3,7,B,1\n".utf8), name: "Frequency")
+        try book.sheets[0].deleteColumn(id: "C2")
+        let result = try SessionCommands.execute("ECDF C1;\nCONNECT C3;\nFREQUENCY C4.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        var project = SigmaProject(workbook: book, runs: result.reports)
+        try project.workbook.sheets[0].renameColumn(id: "C4", name: "Renamed weight")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(project).write(to: url)
+        for reopened in [try SigmaProject.decode(project.encode()), try WorkbookReading.openProject(url)] {
+            let run = try XCTUnwrap(reopened.runs.first)
+            let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+            var sheet = reopened.workbook.sheets[0]
+            let frequencyIndex = try XCTUnwrap(sheet.columns.firstIndex { $0.name == "Renamed weight" })
+            func canBrush(_ source: Worksheet) -> Bool {
+                EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil,
+                                 sourceRowCount: source.rowCount, source: source, run: run).hasCompleteSourceRows
+            }
+            XCTAssertTrue(canBrush(sheet))
+            sheet.columns[frequencyIndex].values[0] = .number(0)
+            XCTAssertFalse(canBrush(sheet))
+            sheet.columns[frequencyIndex].values[0] = .number(3)
+            XCTAssertTrue(canBrush(sheet))
+        }
+    }
+
     func testLargeSelectedTablePrintBenchmark() throws {
         guard ProcessInfo.processInfo.environment["SIGMATAB_PRINT_BENCHMARK"] == "1" else {
             throw XCTSkip("Set SIGMATAB_PRINT_BENCHMARK=1 to run the large-table measurement")
@@ -268,6 +305,634 @@ final class WorkspaceNavigationTests: XCTestCase {
         let pdf = try view.printDocument()
         XCTAssertGreaterThanOrEqual(pdf.pageCount, 2)
         for group in 0..<11 { XCTAssertTrue(pdf.string?.contains("Group = G\(group)") == true, "G\(group)") }
+    }
+
+    func testECDFManyGroupsAndPercentilesExportBenchmark() throws {
+        let mode = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_STRESS"]
+        guard mode == "pdf" || mode == "image" else {
+            throw XCTSkip("Set SIGMATAB_ECDF_STRESS=pdf or image to measure the 64-group ECDF export")
+        }
+        _ = NSApplication.shared
+        let rows = (1...64).flatMap { group in
+            (1...3).map { value in "\(value + group),Group\(String(format: "%02d", group))" }
+        }.joined(separator: "\n")
+        let book = try DelimitedWorkbook.read(Data(("Value,Group\n" + rows).utf8), name: "Stress")
+        let values = (1...50).map(String.init).joined(separator: " ")
+        let command = "ECDF C1;\nCONNECT C2;\nDISTRIBUTION C2;\nNORMAL;\nPTILES \(values);\nPSHOW 2."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+        XCTAssertEqual(plot.series.count, 64)
+        XCTAssertTrue(plot.series.allSatisfy { $0.references.count == 50 })
+        var project = SigmaProject(workbook: result.workbook, runs: [run])
+        let report = SigmaProject.Report(title: "Stress", items: [.init(.output(runID: run.id, selection: .figure, caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let start = Date()
+        if mode == "pdf" {
+            let pdf = try ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }.printDocument()
+            let text = try XCTUnwrap(pdf.string)
+            let lines = text.components(separatedBy: .newlines)
+            let counts = Dictionary(lines.map { ($0, 1) }, uniquingKeysWith: +)
+            var expected: [String: Int] = [:]
+            for series in plot.series {
+                for reference in series.references {
+                    let row = "\(series.name) \(Cell.number(reference.point.x).text)"
+                    expected[row, default: 0] += 1
+                }
+            }
+            for (row, count) in expected {
+                XCTAssertEqual(counts[row, default: 0], count, row)
+            }
+            print("64x50 PDF pages=\(pdf.pageCount), seconds=\(Date().timeIntervalSince(start))")
+        } else {
+            let images = try ResultDocumentExport.blocks(for: run, source: .current).compactMap { block in
+                if case .image(let data) = block { return data }; return nil
+            }
+            XCTAssertGreaterThan(images.count, 7)
+            print("64x50 image pages=\(images.count), bytes=\(images.reduce(0) { $0 + $1.count }), seconds=\(Date().timeIntervalSince(start))")
+        }
+    }
+
+    func testReportPaginatesLongReferenceRowsWithoutHiddenCopies() throws {
+        _ = NSApplication.shared
+        let rows = (0..<80).map { index in
+            [String(format: "Ряд-%03d", index) + String(repeating: " длинное", count: index % 5) + " длинное название группы с переносом", String(format: "Value-%03d", index)]
+        }
+        let pdf = try WorkspacePrinting.reportParts([.textRows(title: "Процентильные линии", headers: ["Ряд", "Значение"], rows: rows)])
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        XCTAssertThrowsError(try WorkspacePrinting.reportParts([.textRows(title: "Invalid", headers: ["A", "B", "C"], rows: [["1", "2", "3"]])]))
+        let longName = (0..<800).map { String(format: "Name%04d", $0) }.joined(separator: " ")
+        let longValue = (0..<500).map { String(format: "Value%04d", $0) }.joined(separator: " ")
+        for longRows in [[[longName]], [[longName, longValue], ["NextName", "NextValue"]]] {
+            let longPDF = try WorkspacePrinting.reportParts([.textRows(title: "Long", headers: Array(["A", "B"].prefix(longRows[0].count)), rows: longRows)])
+            let text = (longPDF.string ?? "").filter { !$0.isWhitespace }
+            var previous = text.startIndex
+            for index in 0..<800 {
+                let token = String(format: "Name%04d", index)
+                XCTAssertEqual(text.components(separatedBy: token).count - 1, 1)
+                let range = try XCTUnwrap(text.range(of: token))
+                XCTAssertGreaterThanOrEqual(range.lowerBound, previous)
+                previous = range.upperBound
+            }
+            if longRows[0].count == 2 {
+                if let path = ProcessInfo.processInfo.environment["SIGMATAB_LONG_REFERENCE_PDF"] {
+                    XCTAssertTrue(longPDF.write(to: URL(fileURLWithPath: path)))
+                }
+                previous = text.startIndex
+                for index in 0..<500 {
+                    let token = String(format: "Value%04d", index)
+                    XCTAssertEqual(text.components(separatedBy: token).count - 1, 1)
+                    let range = try XCTUnwrap(text.range(of: token))
+                    XCTAssertGreaterThanOrEqual(range.lowerBound, previous)
+                    previous = range.upperBound
+                }
+                XCTAssertTrue(text.hasSuffix("NextNameNextValue"))
+            }
+        }
+        let unbroken = String(repeating: "Z", count: 3_000)
+        let longPDF = try WorkspacePrinting.reportParts([.textRows(title: "Word", headers: ["A"], rows: [[unbroken]])])
+        XCTAssertEqual((longPDF.string ?? "").filter { $0 == "Z" }.count, unbroken.count)
+        let joined = (pdf.string ?? "").filter { !$0.isWhitespace }
+        XCTAssertEqual(joined.components(separatedBy: "длинноеназваниегруппыспереносом").count - 1, 80)
+        for index in 0..<80 {
+            let name = String(format: "Ряд-%03d", index)
+            let value = String(format: "Value-%03d", index)
+            let nameMatches = pdf.findString(name, withOptions: [])
+            let valueMatches = pdf.findString(value, withOptions: [])
+            XCTAssertEqual(nameMatches.count, 1, name)
+            XCTAssertEqual(valueMatches.count, 1, value)
+            guard let nameSelection = nameMatches.first, let valueSelection = valueMatches.first,
+                  let page = nameSelection.pages.first else { continue }
+            XCTAssertEqual(valueSelection.pages.first, page, name)
+            let printable = page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28)
+            XCTAssertTrue(printable.contains(nameSelection.bounds(for: page)), name)
+            XCTAssertTrue(printable.contains(valueSelection.bounds(for: page)), value)
+        }
+    }
+
+    func testProjectReportPaginatesImportedMarginalReferencesWithoutHiddenCopies() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        _ = NSApplication.shared
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let runID = try XCTUnwrap(project.runs.first?.id)
+        let labels = (0..<50).map { String(format: "UniqueLabel%03d", $0) + String(repeating: "LongLabel", count: 20) }
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceValues = (0..<50).map { 7 + Double($0) / 100 }
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceLabels = labels.map { .init(text: $0, color: "931313ff") }
+        project.runs[0].minitabGraphs?[0].xy?.yReferenceValues = [11.5, 11.51]
+        project.runs[0].minitabGraphs?[0].xy?.yReferenceLabels = [.init(text: "Граница Y первая", color: "0044ccff"), .init(text: "Граница Y вторая", color: "0044ccff")]
+        let report = SigmaProject.Report(title: "Отчёт D59", items: [
+            .init(.text("Начало отчёта")), .init(.output(runID: runID, selection: .graph(0), caption: "Подпись графика")),
+            .init(.text("Конец отчёта"))
+        ])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let pdf = try ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }.printDocument()
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_REPORT_OUTPUT"] {
+            try XCTUnwrap(pdf.dataRepresentation()).write(to: URL(fileURLWithPath: folder).appendingPathComponent("report.pdf"))
+        }
+        let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+        for (index, label) in labels.enumerated() {
+            let unique = String(format: "UniqueLabel%03d", index)
+            XCTAssertEqual(text.components(separatedBy: unique).count - 1, 1, unique)
+            XCTAssertTrue(text.contains(label), unique)
+        }
+        for value in ["Началоотчёта", "ГраницаYпервая", "ГраницаYвторая", "Подписьграфика", "Конецотчёта"] {
+            XCTAssertTrue(text.contains(value), value)
+        }
+        let start = try XCTUnwrap(text.range(of: "Началоотчёта"))
+        let first = try XCTUnwrap(text.range(of: "UniqueLabel000"))
+        let last = try XCTUnwrap(text.range(of: "ГраницаYвторая"))
+        let caption = try XCTUnwrap(text.range(of: "Подписьграфика"))
+        let end = try XCTUnwrap(text.range(of: "Конецотчёта"))
+        XCTAssertTrue(start.lowerBound < first.lowerBound && first.lowerBound < last.lowerBound && last.lowerBound < caption.lowerBound && caption.lowerBound < end.lowerBound)
+    }
+
+    func testProjectReportMarginalLongLabelAtEveryPageBoundary() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else { throw XCTSkip("SIGMATAB_D59_NATIVE is not set") }
+        _ = NSApplication.shared
+        for longIndex in 0..<50 {
+            var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+            let runID = try XCTUnwrap(project.runs.first?.id)
+            let labels = (0..<50).map { index in
+                String(format: "Reference item %03d", index) + (index == longIndex ? String(repeating: "LongLabel", count: 20) : "")
+            }
+            project.runs[0].minitabGraphs?[0].xy?.xReferenceValues = (0..<50).map { 7 + Double($0) / 100 }
+            project.runs[0].minitabGraphs?[0].xy?.xReferenceLabels = labels.map { .init(text: $0, color: "931313ff") }
+            let report = SigmaProject.Report(title: "Отчёт D59", items: [.init(.output(runID: runID, selection: .graph(0), caption: ""))])
+            project.reports = [report]
+            let workspace = Workspace(); workspace.project = project
+            let pdf = try ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }.printDocument()
+            let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            XCTAssertTrue(text.contains(labels[longIndex].filter { !$0.isWhitespace }), "Long row \(longIndex)")
+        }
+    }
+
+    func testActiveResultPaginatesImportedMarginalReferenceLabels() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else { throw XCTSkip("SIGMATAB_D59_NATIVE is not set") }
+        _ = NSApplication.shared
+        for longIndex in 0..<50 {
+            var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+            let labels = (0..<50).map { index in
+                String(format: "Active reference %03d", index) + (index == longIndex ? String(repeating: "LongLabel", count: 20) : "")
+            }
+            project.runs[0].minitabGraphs?[0].xy?.xReferenceValues = (0..<50).map { 7 + Double($0) / 100 }
+            project.runs[0].minitabGraphs?[0].xy?.xReferenceLabels = labels.map { .init(text: $0, color: "931313ff") }
+            let run = try XCTUnwrap(project.runs.first)
+            let workspace = Workspace(); workspace.project = project
+            let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+            let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            XCTAssertTrue(text.contains(labels[longIndex].filter { !$0.isWhitespace }), "Long row \(longIndex)")
+            for label in labels {
+                let name = String(label.prefix(20)).filter { !$0.isWhitespace }
+                XCTAssertEqual(text.components(separatedBy: name).count - 1, 1, "\(longIndex): \(name)")
+            }
+        }
+    }
+
+    func testProjectReportPaginatesWholeImportedMarginalAnalysis() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else { throw XCTSkip("SIGMATAB_D59_NATIVE is not set") }
+        _ = NSApplication.shared
+        for longIndex in 0..<50 {
+            var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+            let labels = (0..<50).map { index in
+                String(format: "Analysis reference %03d", index) + (index == longIndex ? String(repeating: "LongLabel", count: 20) : "")
+            }
+            project.runs[0].minitabGraphs?[0].xy?.xReferenceValues = (0..<50).map { 7 + Double($0) / 100 }
+            project.runs[0].minitabGraphs?[0].xy?.xReferenceLabels = labels.map { .init(text: $0, color: "931313ff") }
+            let run = try XCTUnwrap(project.runs.first)
+            let report = SigmaProject.Report(title: "Отчёт D59", items: [
+                .init(.text("До анализа")), .init(.analysis(runID: run.id, caption: "Подпись анализа")), .init(.text("После анализа"))
+            ])
+            project.reports = [report]
+            let workspace = Workspace(); workspace.project = project
+            let pdf = try WorkspaceView(workspace: workspace).printProjectReportDocument(report, project: project)
+            let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            XCTAssertTrue(text.contains(labels[longIndex].filter { !$0.isWhitespace }), "Long row \(longIndex)")
+            XCTAssertTrue(text.contains("Подписьанализа"), text)
+            let before = try XCTUnwrap(text.range(of: "Доанализа"))
+            let first = try XCTUnwrap(text.range(of: "Analysisreference000"))
+            let caption = try XCTUnwrap(text.range(of: "Подписьанализа"))
+            let after = try XCTUnwrap(text.range(of: "Послеанализа"))
+            XCTAssertTrue(before.lowerBound < first.lowerBound && first.lowerBound < caption.lowerBound && caption.lowerBound < after.lowerBound)
+        }
+    }
+
+    func testProjectReportCombinesAnalysesAndSelectedGraphInOrder() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else { throw XCTSkip("SIGMATAB_D59_NATIVE is not set") }
+        _ = NSApplication.shared
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceValues = [7, 7.05]
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceLabels = [.init(text: "Alpha one", color: "931313ff"), .init(text: "Alpha two", color: "931313ff")]
+        var second = project.runs[0]
+        second.id = UUID()
+        second.minitabGraphs?[0].xy?.xReferenceLabels = [.init(text: "Beta one", color: "0044ccff"), .init(text: "Beta two", color: "0044ccff")]
+        project.runs.append(second)
+        let first = project.runs[0]
+        let report = SigmaProject.Report(title: "Mixed report", items: [
+            .init(.text("Before all")), .init(.analysis(runID: first.id, caption: "First caption")),
+            .init(.output(runID: second.id, selection: .graph(0), caption: "Graph caption")),
+            .init(.analysis(runID: second.id, caption: "Second caption")), .init(.text("After all"))
+        ])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let pdf = try WorkspaceView(workspace: workspace).printProjectReportDocument(report, project: project)
+        let text = try XCTUnwrap(pdf.string)
+        for (value, count) in [("Alpha one", 1), ("Alpha two", 1), ("Beta one", 2), ("Beta two", 2)] {
+            XCTAssertEqual(text.components(separatedBy: value).count - 1, count, value)
+        }
+        var position = text.startIndex
+        for value in ["Before all", "Alpha one", "First caption", "Beta one", "Graph caption", "Beta one", "Second caption", "After all"] {
+            let range = try XCTUnwrap(text.range(of: value, range: position..<text.endIndex), value)
+            position = range.upperBound
+        }
+    }
+
+    func testProjectReportPaginatesMaximumWholeMarginalAnalysis() throws {
+        guard ProcessInfo.processInfo.environment["SIGMATAB_D59_REPORT_STRESS"] == "1",
+              let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("Set SIGMATAB_D59_REPORT_STRESS=1 and SIGMATAB_D59_NATIVE")
+        }
+        _ = NSApplication.shared
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let labels = (0..<2048).map { String(format: "AnalysisStress%04d", $0) }
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceValues = (0..<2048).map { 7 + Double($0) / 100_000 }
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceLabels = labels.map { .init(text: $0, color: "931313ff") }
+        let run = try XCTUnwrap(project.runs.first)
+        let report = SigmaProject.Report(title: "D59", items: [.init(.analysis(runID: run.id, caption: "Final caption"))])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let start = Date()
+        let pdf = try WorkspaceView(workspace: workspace).printProjectReportDocument(report, project: project)
+        let text = try XCTUnwrap(pdf.string)
+        for label in labels { XCTAssertEqual(text.components(separatedBy: label).count - 1, 1, label) }
+        XCTAssertEqual(text.components(separatedBy: "Final caption").count - 1, 1)
+        for index in 0..<pdf.pageCount {
+            let page = try XCTUnwrap(pdf.page(at: index))
+            XCTAssertFalse((page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty page \(index + 1)")
+        }
+        print("D59 whole analysis: \(labels.count) labels, \(pdf.pageCount) pages, \(Date().timeIntervalSince(start)) seconds")
+    }
+
+    func testActiveResultPrintPreservesMultipleGraphsAndTables() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else { throw XCTSkip("SIGMATAB_D59_NATIVE is not set") }
+        _ = NSApplication.shared
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let native = try XCTUnwrap(project.runs.first?.minitabGraphs?.first)
+        var first = MinitabProjectGraph(title: "Graph One")
+        first.xy = native.xy; first.histograms = native.histograms; first.marginalHistogram = true
+        first.xy?.xReferenceValues = [7, 7.05]
+        first.xy?.xReferenceLabels = [.init(text: "Первая A", color: "931313ff"), .init(text: "Первая B", color: "931313ff")]
+        var second = MinitabProjectGraph(title: "Graph Two")
+        second.xy = first.xy; second.histograms = first.histograms; second.marginalHistogram = true
+        second.xy?.xReferenceLabels = [.init(text: "Вторая A", color: "0044ccff"), .init(text: "Вторая B", color: "0044ccff")]
+        var third = MinitabProjectGraph(title: "Graph Three")
+        third.xy = first.xy; third.histograms = first.histograms; third.marginalHistogram = true
+        third.xy?.xReferenceValues = [7]
+        third.xy?.xReferenceLabels = [.init(text: "Одиночная метка", color: "515151ff")]
+        project.runs[0].minitabGraphs = [first, second, third]
+        project.runs[0].minitabTables = [.init(section: "Проверка таблицы", title: nil, headers: ["Данные"], rows: [[.text("Уникальная ячейка")]])]
+        let run = try XCTUnwrap(project.runs.first)
+        let workspace = Workspace(); workspace.project = project
+        let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+        let text = try XCTUnwrap(pdf.string)
+        for item in ["Первая A", "Первая B", "Вторая A", "Вторая B", "Одиночная метка", "Уникальная ячейка"] {
+            XCTAssertEqual(text.components(separatedBy: item).count - 1, 1, item)
+        }
+        let graphOne = try XCTUnwrap(text.range(of: "Graph One"))
+        let labelOne = try XCTUnwrap(text.range(of: "Первая A"))
+        let graphTwo = try XCTUnwrap(text.range(of: "Graph Two"))
+        let labelTwo = try XCTUnwrap(text.range(of: "Вторая A"))
+        let graphThree = try XCTUnwrap(text.range(of: "Graph Three"))
+        let table = try XCTUnwrap(text.range(of: "Уникальная ячейка"))
+        XCTAssertTrue(graphOne.lowerBound < labelOne.lowerBound && labelOne.lowerBound < graphTwo.lowerBound && graphTwo.lowerBound < labelTwo.lowerBound && labelTwo.lowerBound < graphThree.lowerBound && graphThree.lowerBound < table.lowerBound)
+        for title in ["Graph One", "Graph Two", "Graph Three"] {
+            let selection = try XCTUnwrap(pdf.findString(title, withOptions: []).first)
+            let page = try XCTUnwrap(selection.pages.first)
+            let pageText = try XCTUnwrap(page.string)
+            XCTAssertTrue(pageText.contains("C1") && pageText.contains("C2") && pageText.contains("24 наблюдений"), title)
+            if title == "Graph One" { XCTAssertTrue(pageText.contains(run.title), pageText) }
+        }
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_ACTIVE_OUTPUT"] {
+            try XCTUnwrap(pdf.dataRepresentation()).write(to: URL(fileURLWithPath: folder).appendingPathComponent("active-multiple.pdf"))
+        }
+    }
+
+    func testActiveResultPrintWithoutReferenceListKeepsGraph() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else { throw XCTSkip("SIGMATAB_D59_NATIVE is not set") }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let run = try XCTUnwrap(project.runs.first)
+        let workspace = Workspace(); workspace.project = project
+        let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+        let text = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(text.contains(run.title) && text.contains("C1") && text.contains("C2") && text.contains("24 наблюдений"), text)
+        XCTAssertFalse(text.contains("Подписи опорных линий"), text)
+    }
+
+    func testImportedGraphCyrillicTitleExtractsExactlyFromPDF() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else { throw XCTSkip("SIGMATAB_D59_NATIVE is not set") }
+        _ = NSApplication.shared
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let native = try XCTUnwrap(project.runs.first?.minitabGraphs?.first)
+        var graph = MinitabProjectGraph(title: "Второй график проверки")
+        graph.xy = native.xy; graph.histograms = native.histograms; graph.marginalHistogram = true
+        graph.tables = [.init(section: nil, title: "Таблица проверки", headers: ["Ссылка"], rows: [])]
+        project.runs[0].minitabGraphs = [graph]
+        let run = try XCTUnwrap(project.runs.first)
+        let report = SigmaProject.Report(title: "D59", items: [.init(.output(runID: run.id, selection: .graph(0), caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let documents = [
+            try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph)),
+            try WorkspaceView(workspace: workspace).printResultDocument(run, project: project),
+            try WorkspaceView(workspace: workspace).printProjectReportDocument(report, project: project)
+        ]
+        for (index, pdf) in documents.enumerated() {
+            let text = pdf.string ?? ""
+            for value in [graph.title, "Таблица проверки", "Ссылка"] { XCTAssertTrue(text.contains(value), text) }
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_CYRILLIC_OUTPUT"] {
+                try XCTUnwrap(pdf.dataRepresentation()).write(to: URL(fileURLWithPath: folder).appendingPathComponent("title-\(index).pdf"))
+            }
+        }
+    }
+
+    func testActiveResultPaginatesMaximumImportedMarginalReferences() throws {
+        guard ProcessInfo.processInfo.environment["SIGMATAB_D59_REPORT_STRESS"] == "1",
+              let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("Set SIGMATAB_D59_REPORT_STRESS=1 and SIGMATAB_D59_NATIVE")
+        }
+        _ = NSApplication.shared
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let labels = (0..<2048).map { String(format: "ActiveStress%04d", $0) }
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceValues = (0..<2048).map { 7 + Double($0) / 100_000 }
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceLabels = labels.map { .init(text: $0, color: "931313ff") }
+        let run = try XCTUnwrap(project.runs.first)
+        let workspace = Workspace(); workspace.project = project
+        let start = Date()
+        let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+        let text = try XCTUnwrap(pdf.string)
+        for label in labels { XCTAssertEqual(text.components(separatedBy: label).count - 1, 1, label) }
+        for index in 0..<pdf.pageCount {
+            let page = try XCTUnwrap(pdf.page(at: index))
+            XCTAssertFalse((page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "Empty page \(index + 1)")
+        }
+        print("D59 active result: \(labels.count) labels, \(pdf.pageCount) pages, \(Date().timeIntervalSince(start)) seconds")
+    }
+
+    func testProjectReportSplitsReferenceLabelLargerThanPage() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else { throw XCTSkip("SIGMATAB_D59_NATIVE is not set") }
+        _ = NSApplication.shared
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let runID = try XCTUnwrap(project.runs.first?.id)
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceValues = [7, 7.05, 7.1]
+        let label = (0..<3000).map { String(format: "Reference%04d", $0) }.joined(separator: " ")
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceLabels = [
+            .init(text: "BeforeOversize", color: "931313ff"), .init(text: label, color: "931313ff"),
+            .init(text: "AfterOversize", color: "008000ff")
+        ]
+        let yLabel = (0..<1000).map { String(format: "СерияЁж%04d", $0) }.joined(separator: " ")
+        project.runs[0].minitabGraphs?[0].xy?.yReferenceValues = [11.5]
+        project.runs[0].minitabGraphs?[0].xy?.yReferenceLabels = [.init(text: yLabel, color: "0044ccff")]
+        let report = SigmaProject.Report(title: "D59", items: [.init(.output(runID: runID, selection: .graph(0), caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let pdf = try ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }.printDocument()
+        let run = try XCTUnwrap(project.runs.first)
+        let active = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+        let whole = SigmaProject.Report(title: "Whole", items: [.init(.analysis(runID: runID, caption: ""))])
+        let analysis = try WorkspaceView(workspace: workspace).printProjectReportDocument(whole, project: project)
+        for document in [pdf, active, analysis] {
+            let text = try XCTUnwrap(document.string).filter { !$0.isWhitespace }
+            XCTAssertTrue(text.contains(label.filter { !$0.isWhitespace }))
+            XCTAssertTrue(text.contains(yLabel.filter { !$0.isWhitespace }))
+            XCTAssertEqual(text.components(separatedBy: "Reference").count - 1, 3000)
+            XCTAssertEqual(text.components(separatedBy: "СерияЁж").count - 1, 1000)
+            let before = try XCTUnwrap(text.range(of: "BeforeOversize"))
+            let body = try XCTUnwrap(text.range(of: "Reference0000"))
+            let after = try XCTUnwrap(text.range(of: "AfterOversize"))
+            let yBody = try XCTUnwrap(text.range(of: "СерияЁж0000"))
+            XCTAssertTrue(before.lowerBound < body.lowerBound && body.lowerBound < after.lowerBound && after.lowerBound < yBody.lowerBound)
+            XCTAssertGreaterThan(document.pageCount, 1)
+        }
+        for index in 0..<pdf.pageCount {
+            let page = try XCTUnwrap(pdf.page(at: index))
+            let pageText = (page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            XCTAssertFalse(pageText.isEmpty, "Empty page \(index + 1)")
+            if index > 0 {
+                XCTAssertTrue(["X ·", "Y ·", "Reference", "СерияЁж"].contains { pageText.hasPrefix($0) }, "Page \(index + 1): \(pageText.prefix(30))")
+            }
+        }
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_OVERSIZE_OUTPUT"] {
+            try XCTUnwrap(pdf.dataRepresentation()).write(to: URL(fileURLWithPath: folder).appendingPathComponent("oversize.pdf"))
+            print("D59 oversized references: \(pdf.pageCount) pages")
+        }
+    }
+
+    func testPrintSplitsUnbrokenAndNewlineHeavyColoredRows() throws {
+        _ = NSApplication.shared
+        let unbroken = String(repeating: "Unbroken", count: 2000)
+        let lines = (0..<800).map { String(format: "Line%04d", $0) }.joined(separator: "\n")
+        let pdf = try WorkspacePrinting.reportParts([.coloredTextRows([(text: unbroken, color: .red), (text: lines, color: .blue)])])
+        let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+        XCTAssertTrue(text.contains(unbroken))
+        XCTAssertTrue(text.contains(lines.filter { !$0.isWhitespace }))
+        XCTAssertEqual(text.components(separatedBy: "Unbroken").count - 1, 2000)
+        XCTAssertEqual(text.components(separatedBy: "Line").count - 1, 800)
+        XCTAssertGreaterThan(pdf.pageCount, 2)
+    }
+
+    func testProjectReportPaginatesMaximumImportedMarginalReferences() throws {
+        guard ProcessInfo.processInfo.environment["SIGMATAB_D59_REPORT_STRESS"] == "1",
+              let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("Set SIGMATAB_D59_REPORT_STRESS=1 and SIGMATAB_D59_NATIVE")
+        }
+        _ = NSApplication.shared
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let runID = try XCTUnwrap(project.runs.first?.id)
+        let labels = (0..<2048).map { String(format: "StressLabel%04d", $0) }
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceValues = (0..<2048).map { 7 + Double($0) / 100_000 }
+        project.runs[0].minitabGraphs?[0].xy?.xReferenceLabels = labels.map { .init(text: $0, color: "931313ff") }
+        let report = SigmaProject.Report(title: "D59", items: [.init(.output(runID: runID, selection: .graph(0), caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let start = Date()
+        let pdf = try ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }.printDocument()
+        let text = try XCTUnwrap(pdf.string)
+        for label in labels { XCTAssertEqual(text.components(separatedBy: label).count - 1, 1, label) }
+        print("D59 report: \(labels.count) labels, \(pdf.pageCount) pages, \(Date().timeIntervalSince(start)) seconds")
+    }
+
+    func testMarginalPlotPDFPreservesCyrillicSubtitleAndFootnote() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("Скважина,Отклик\n1,4\n2,5\n3,6\n".utf8), name: "Figures")
+        let output = try SessionCommands.execute("MARGPLOT C2 * C1;\nSUBTITLE \"Подзаголовок\";\nFOOTNOTE \"Сноска\".", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        var project = SigmaProject(workbook: output.workbook, runs: [run])
+        let report = SigmaProject.Report(title: "Отчёт", items: [.init(.output(runID: run.id, selection: .figure, caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let pdf = try ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }.printDocument()
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_SYSTEM_FONT_SAMPLE"] {
+            XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent("marginal.pdf")))
+        }
+        let text = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(text.contains("Подзаголовок"), "Extracted PDF text: \(text)")
+        XCTAssertTrue(text.contains("Сноска"), "Extracted PDF text: \(text)")
+        XCTAssertTrue(text.contains("Скважина"), "Extracted PDF text: \(text)")
+        XCTAssertTrue(text.contains("Отклик"), "Extracted PDF text: \(text)")
+    }
+
+    func testECDFReportPDFPreservesCyrillicAnnotationsAndLegend() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("Отклик,Группа\n1,Скважина А\n2,Скважина Б\n3,Скважина А\n4,Скважина Б\n".utf8), name: "ECDF")
+        for (name, options) in [("unfitted", ""), ("fitted", "DISTRIBUTION C2;\nNORMAL;\nPTILES 25 75;\n")] {
+            let output = try SessionCommands.execute("ECDF C1;\nCONNECT C2;\n\(options)SUBTITLE 'Подзаголовок';\nFOOTNOTE 'Сноска'.", workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue)
+            let run = try XCTUnwrap(output.reports.first)
+            var project = SigmaProject(workbook: output.workbook, runs: [run])
+            let report = SigmaProject.Report(title: "Отчёт", items: [.init(.output(runID: run.id, selection: .figure, caption: ""))])
+            project.reports = [report]
+            let workspace = Workspace(); workspace.project = project
+            let pdf = try ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }.printDocument()
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_UNICODE_SAMPLE"] {
+                XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent("ecdf-\(name).pdf")))
+            }
+            let text = try XCTUnwrap(pdf.string)
+            for label in ["Подзаголовок", "Сноска", "Отклик", "Скважина А", "Скважина Б"] {
+                XCTAssertTrue(text.contains(label), "\(name), missing \(label): \(text)")
+            }
+        }
+    }
+
+    func testECDFPDFKeepsLongCyrillicLegendNamesOnPage() throws {
+        _ = NSApplication.shared
+        let rows = (1...4).flatMap { group in
+            (1...2).map { value in "\(value),Скважина \(group) " + String(repeating: "очень длинное ", count: 12) + "название участка" }
+        }
+        let book = try DelimitedWorkbook.read(Data((["X,Группа"] + rows).joined(separator: "\n").utf8), name: "ECDF")
+        let output = try SessionCommands.execute("ECDF C1;\nCONNECT C2.", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+        let pdf = try WorkspacePrinting.report(EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil))
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_LONG_LEGEND_SAMPLE"] {
+            XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent("long-legend.pdf")))
+        }
+        for group in 1...4 {
+            let label = "Скважина \(group)"
+            let matches = pdf.findString(label, withOptions: [])
+            XCTAssertEqual(matches.count, 1, label)
+            guard let match = matches.first, let page = match.pages.first else { continue }
+            XCTAssertTrue(page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(match.bounds(for: page)), label)
+            let normalized = try XCTUnwrap(page.string).filter { !$0.isWhitespace }
+            let complete = "Скважина\(group)" + String(repeating: "оченьдлинное", count: 12) + "названиеучастка"
+            XCTAssertEqual(normalized.components(separatedBy: complete).count - 1, 1, label)
+        }
+        let suffixes = pdf.findString("название участка", withOptions: [])
+        XCTAssertEqual(suffixes.count, 4)
+        for suffix in suffixes {
+            let page = try XCTUnwrap(suffix.pages.first)
+            XCTAssertTrue(page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28).contains(suffix.bounds(for: page)))
+        }
+    }
+
+    func testGroupedScatterPDFPreservesCyrillicLegend() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y,Группа\n1,4,Скважина А\n2,5,Скважина Б\n3,6,Скважина А\n".utf8), name: "Figures")
+        let output = try SessionCommands.execute("PLOT C2*C1;\nSYMBOL C3.", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
+        let pdf = try WorkspacePrinting.report(MarginalPlotView(plot: plot, accent: .blue, isDocumentImage: true))
+        let text = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(text.contains("Скважина А"), "Extracted PDF text: \(text)")
+        XCTAssertTrue(text.contains("Скважина Б"), "Extracted PDF text: \(text)")
+    }
+
+    func testReportPaginatesWrappedRowsAfterFigure() throws {
+        _ = NSApplication.shared
+        let rows = (0..<65).map { index in
+            [String(format: "Ряд-%03d", index) + String(repeating: " длинное название", count: index % 4), String(format: "Value-%03d", index)]
+        }
+        let pdf = try WorkspacePrinting.reportParts([
+            .view(AnyView(Text("Figure").font(.custom("Helvetica", size: 12)).frame(height: 180)), keepTogether: true),
+            .textRows(title: "Список", headers: ["Ряд", "Значение"], rows: rows)
+        ])
+        XCTAssertGreaterThan(pdf.pageCount, 1)
+        XCTAssertTrue(pdf.page(at: 0)?.string?.contains("Figure") == true)
+        XCTAssertTrue(pdf.page(at: 0)?.string?.contains("Value-000") == true)
+        for index in rows.indices {
+            let name = String(format: "Ряд-%03d", index)
+            let value = String(format: "Value-%03d", index)
+            let names = pdf.findString(name, withOptions: [])
+            let values = pdf.findString(value, withOptions: [])
+            XCTAssertEqual(names.count, 1, name)
+            XCTAssertEqual(values.count, 1, value)
+            guard let nameSelection = names.first, let valueSelection = values.first,
+                  let page = nameSelection.pages.first else { continue }
+            XCTAssertEqual(valueSelection.pages.first, page, name)
+            let printable = page.bounds(for: .mediaBox).insetBy(dx: 28, dy: 28)
+            XCTAssertTrue(printable.contains(nameSelection.bounds(for: page)), name)
+            XCTAssertTrue(printable.contains(valueSelection.bounds(for: page)), value)
+        }
+    }
+
+    func testReportPrintsReferenceListsForEachECDFPanel() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,101\n2,102\n3,103\n4,104\n".utf8), name: "Panels")
+        let result = try SessionCommands.execute("ECDF C1 C2;\nPANEL;\nDISTRIBUTION;\nNORMAL;\nPTILES 25 75;\nPSHOW 2.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let panels = EmpiricalCDF.panels(in: try XCTUnwrap(run.minitabTables))
+        XCTAssertEqual(panels.count, 2)
+        var project = SigmaProject(workbook: result.workbook, runs: [run])
+        let report = SigmaProject.Report(title: "Panels", items: [.init(.output(runID: run.id, selection: .figure, caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let pdf = try ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }.printDocument()
+        let lines = (pdf.string ?? "").components(separatedBy: .newlines)
+        for panel in panels {
+            let labels = ECDFReferenceLabels.visible(in: panel.plot)
+            XCTAssertEqual(labels.count, 2)
+            for label in labels { XCTAssertEqual(lines.filter { $0 == label.text }.count, 1, label.text) }
+        }
+    }
+
+    func testReportPrintsFiftyECDFPercentileLabelsWithoutLoss() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4\n".utf8), name: "Percentiles")
+        let values = (1...50).map(String.init).joined(separator: " ")
+        let command = "ECDF C1;\nDISTRIBUTION;\nNORMAL;\nPTILES \(values);\nPSHOW 2."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let plot = try XCTUnwrap(run.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+        XCTAssertEqual(plot.series.first?.references.count, 50)
+        var project = SigmaProject(workbook: result.workbook, runs: [run])
+        let report = SigmaProject.Report(title: "Percentiles", items: [.init(.output(runID: run.id, selection: .figure, caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace(); workspace.project = project
+        let view = ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+        let pdf = try view.printDocument()
+        let text = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(text.contains("Процентильные линии"), text)
+        for reference in try XCTUnwrap(plot.series.first?.references) {
+            XCTAssertTrue(text.contains(Cell.number(reference.point.x).text), text)
+        }
+        let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+        let images = blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }
+        XCTAssertGreaterThan(images.count, 1)
+        if let directory = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_COLLISION_SAMPLE"] {
+            let folder = URL(fileURLWithPath: directory)
+            XCTAssertTrue(pdf.write(to: folder.appendingPathComponent("fifty.pdf")))
+            for (index, image) in images.enumerated() {
+                try image.write(to: folder.appendingPathComponent("fifty-\(index + 1).png"), options: .withoutOverwriting)
+            }
+        }
     }
 
     func testReportPrintsSelectedECDFAndMarginalFigures() throws {
@@ -629,6 +1294,71 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertThrowsError(try AnalysisInspector.marginalMajorGridCommands([false]))
     }
 
+    func testBubbleFormScaleOptionsPersistAndBuildValidCommand() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Size,Ticks\n2,11,1,2\n20,22,2,20\n200,33,3,200".utf8), name: "Bubble scales")
+        var form = AnalysisInspector.BubblePlotInputs()
+        form.x = "C1"; form.y = "C2"; form.size = "C3"; form.logX = true
+        var scale = AnalysisInspector.PairedPlotInputs()
+        scale.xMinimum = "2"; scale.xMaximum = "200"; scale.xTicks = "C4"
+        scale.yMajorTickCount = "3"; scale.xMinorTickCount = "1"; scale.xMinorGrid = true
+        scale.yGrid = false; scale.xHighDisplay = [true, true, true, true]
+        form.scale = scale
+        let restored = try JSONDecoder().decode(AnalysisInspector.BubblePlotInputs.self, from: JSONEncoder().encode(form))
+        XCTAssertEqual(restored, form)
+        let commands = try AnalysisInspector.pairedPlotOptionCommands(XCTUnwrap(restored.scale))
+        let command = (["BUBBLEPLOT C2*C1", "BSIZE C3", "SCALE 1", "LOGS 10"] + commands).joined(separator: ";\n") + "."
+        let output = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables.flatMap { BubblePlot.panels(in: $0).first?.plot })
+        XCTAssertEqual(plot.scatter.x.ticks, [2, 20, 200])
+        XCTAssertEqual(plot.scatter.y.majorTickCount, 3)
+        XCTAssertTrue(plot.scatter.x.minorGrid)
+        XCTAssertFalse(plot.scatter.y.grid)
+        XCTAssertTrue(plot.scatter.x.highDisplay.majorLabels)
+        XCTAssertEqual(plot.x.position(20), 0.5, accuracy: 1e-12)
+        var old = form; old.scale = nil
+        let oldForm = try JSONDecoder().decode(AnalysisInspector.BubblePlotInputs.self, from: JSONEncoder().encode(old))
+        XCTAssertNil(oldForm.scale)
+        scale.xMajorTickCount = "3"
+        XCTAssertThrowsError(try AnalysisInspector.pairedPlotOptionCommands(scale))
+        scale.xMajorTickCount = nil; scale.xTicks = "C4; DELETE C1"
+        XCTAssertThrowsError(try AnalysisInspector.pairedPlotOptionCommands(scale))
+    }
+
+    func testPairedPlotFormAcceptsTickColumnsOnBothAxes() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Size,XTicks,YTicks,Text\n2,11,1,2,10,A\n20,22,2,20,20,B\n200,33,3,200,30,C".utf8), name: "Ticks")
+        var options = AnalysisInspector.PairedPlotInputs()
+        options.xTicks = " c4 "; options.yTicks = "C5"
+        let lines = try AnalysisInspector.pairedPlotOptionCommands(options)
+        for main in ["MARGPLOT C2*C1", "PLOT C2*C1", "BUBBLEPLOT C2*C1;\nBSIZE C3"] {
+            let output = try SessionCommands.execute(([main] + lines).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue, main)
+            let run = try XCTUnwrap(output.reports.first)
+            let plot = try XCTUnwrap(BubblePlot.panels(in: run.minitabTables ?? []).first?.plot.scatter
+                                      ?? run.minitabTables.flatMap(MarginalPlot.init(tables:)))
+            XCTAssertEqual(plot.x.ticks, [2, 20, 200], main)
+            XCTAssertEqual(plot.y.ticks, [10, 20, 30], main)
+            XCTAssertTrue(run.minitabSourceColumns?.contains("C4") == true, main)
+            XCTAssertTrue(run.minitabSourceColumns?.contains("C5") == true, main)
+            let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try MinitabProjectWriting.encode(native).write(to: file)
+            let tables = try XCTUnwrap(WorkbookReading.openProject(file).runs.first?.minitabTables)
+            let reopened = try XCTUnwrap(BubblePlot.panels(in: tables).first?.plot.scatter ?? MarginalPlot(tables: tables))
+            XCTAssertEqual(reopened.x.ticks, plot.x.ticks, main)
+            XCTAssertEqual(reopened.y.ticks, plot.y.ticks, main)
+        }
+        options.xMajorTickCount = "3"
+        XCTAssertThrowsError(try AnalysisInspector.pairedPlotOptionCommands(options))
+        options.xMajorTickCount = nil; options.xTicks = "C4; DELETE C1"
+        XCTAssertThrowsError(try AnalysisInspector.pairedPlotOptionCommands(options))
+        options.xTicks = "C6"
+        let invalid = try SessionCommands.execute((["PLOT C2*C1"] + AnalysisInspector.pairedPlotOptionCommands(options)).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertTrue(invalid.reports.isEmpty)
+    }
+
     func testScatterFormOptionsWorkWithGroupingAndRowSelection() throws {
         _ = NSApplication.shared
         let book = try DelimitedWorkbook.read(Data("X,Y,Group,Ref\n1,4,A,2\n2,5,A,3\n3,6,B,4\n4,7,B,5".utf8), name: "Scatter")
@@ -713,6 +1443,89 @@ final class WorkspaceNavigationTests: XCTestCase {
         let plot = try XCTUnwrap(byColumn.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:)))
         XCTAssertEqual(plot.x.references, [1.5, 2.5, 3.5])
         XCTAssertEqual(plot.y.references, [4, 1.5, 2.5, 3.5])
+    }
+
+    func testTickFieldsAcceptQuotedColumnNamesWithoutCommandInjection() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Size,Tick X,Tick Y,Text\n1,4,1,1,10,a\n2,6,2,2,20,b".utf8), name: "Names")
+        let input = ["'Tick X'", "'Tick Y'"]
+        for main in ["MARGPLOT C2*C1", "PLOT C2*C1", "BUBBLEPLOT C2*C1;\nBSIZE C3", "ECDF C1"] {
+            let direct = try SessionCommands.execute(main + ";\nSCALE 1;\nTICK 'Tick X';\nSCALE 2;\nTICK 'Tick Y'.", workbook: book, sheetID: 0)
+            XCTAssertNil(direct.issue, main)
+            let commands = try AnalysisInspector.ecdfTickCommands(input)
+            let result = try SessionCommands.execute(([main] + commands).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue, main)
+            let run = try XCTUnwrap(result.reports.first)
+            XCTAssertTrue(run.minitabSourceColumns?.contains("C4") == true)
+            XCTAssertTrue(run.minitabSourceColumns?.contains("C5") == true)
+            let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try MinitabProjectWriting.encode(native).write(to: file)
+            for project in [native, try WorkbookReading.openProject(file)] {
+                let saved = try XCTUnwrap(project.runs.first)
+                XCTAssertTrue(saved.minitabSourceColumns?.contains("C4") == true, main)
+                XCTAssertTrue(saved.minitabSourceColumns?.contains("C5") == true, main)
+                let tables = try XCTUnwrap(saved.minitabTables)
+                if main.hasPrefix("ECDF") {
+                    let plot = try XCTUnwrap(EmpiricalCDF(tables: tables))
+                    XCTAssertEqual(plot.xTicks, [1, 2]); XCTAssertEqual(plot.yTicks, [10, 20])
+                } else {
+                    let plot = try XCTUnwrap(BubblePlot.panels(in: tables).first?.plot.scatter ?? MarginalPlot(tables: tables))
+                    XCTAssertEqual(plot.x.ticks, [1, 2]); XCTAssertEqual(plot.y.ticks, [10, 20])
+                }
+            }
+        }
+        let apostrophe = try DelimitedWorkbook.read(Data("X,Y,Owner's ticks\n1,4,1.5\n2,6,2.5".utf8), name: "Apostrophe")
+        let escaped = try AnalysisInspector.ecdfTickCommands(["'Owner''s ticks'", nil])
+        let result = try SessionCommands.execute((["MARGPLOT C2*C1"] + escaped).joined(separator: ";\n") + ".", workbook: apostrophe, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:))?.x.ticks, [1.5, 2.5])
+        for input in ["'Unclosed", "'Name'1", "'Name'; DELETE C1", "'Name'\nDELETE C1", "''"] {
+            XCTAssertThrowsError(try AnalysisInspector.ecdfTickCommands([input, nil]), input)
+        }
+        let invalid = try AnalysisInspector.ecdfTickCommands(["'Text'", nil])
+        let rejected = try SessionCommands.execute((["PLOT C2*C1"] + invalid).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNotNil(rejected.issue)
+        XCTAssertEqual(rejected.workbook, book)
+    }
+
+    func testReferenceFieldsAcceptQuotedColumnNamesWithoutCommandInjection() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Reference X,Owner limit,Text\n1,4,1.5,3,a\n2,6,2.5,4,b".utf8), name: "Names")
+        let commands = try AnalysisInspector.marginalReferenceCommands(["'Reference X' 1", "'Owner limit'"])
+        for main in ["MARGPLOT C2 * C1", "PLOT C2 * C1", "BUBBLEPLOT C2 * C1;\nBSIZE C3", "ECDF C1"] {
+            let result = try SessionCommands.execute(([main] + commands).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue, main)
+            let run = try XCTUnwrap(result.reports.first)
+            let project = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: [run]).encode())
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(project).write(to: url)
+            let reopened = try WorkbookReading.openProject(url)
+            for copy in [project, reopened] {
+                let restored = try XCTUnwrap(copy.runs.first)
+                if main.hasPrefix("ECDF") {
+                    let plot = try XCTUnwrap(restored.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
+                    XCTAssertEqual(plot.xReferenceLines, [1.5, 2.5, 1])
+                    XCTAssertEqual(plot.yReferenceLines, [3, 4])
+                } else {
+                    let plot = try XCTUnwrap(restored.minitabTables.flatMap(MarginalPlot.init(tables:)))
+                    XCTAssertEqual(plot.x.references, [1.5, 2.5, 1])
+                    XCTAssertEqual(plot.y.references, [3, 4])
+                }
+            }
+        }
+        let apostrophe = try DelimitedWorkbook.read(Data("X,Y,Owner's limit\n1,4,1.5\n2,6,2.5".utf8), name: "Apostrophe")
+        let quoted = try AnalysisInspector.marginalReferenceCommands(["'Owner''s limit'", nil])
+        let apostropheResult = try SessionCommands.execute((["MARGPLOT C2 * C1"] + quoted).joined(separator: ";\n") + ".", workbook: apostrophe, sheetID: 0)
+        XCTAssertNil(apostropheResult.issue)
+        XCTAssertEqual(apostropheResult.reports.first?.minitabTables.flatMap(MarginalPlot.init(tables:))?.x.references, [1.5, 2.5])
+        for input in ["'Unclosed", "'Name'1", "'Name'; DELETE C1", "'Name'\nDELETE C1", "''"] {
+            XCTAssertThrowsError(try AnalysisInspector.marginalReferenceCommands([input, nil]), input)
+        }
+        let invalid = try AnalysisInspector.marginalReferenceCommands(["'Text'", nil])
+        let result = try SessionCommands.execute((["MARGPLOT C2 * C1"] + invalid).joined(separator: ";\n") + ".", workbook: book, sheetID: 0)
+        XCTAssertNotNil(result.issue)
+        XCTAssertEqual(result.workbook, book)
     }
 
     func testDotPlotHiddenGroupSurvivesSelectionAndReordering() throws {
@@ -1104,6 +1917,20 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(settings.family, .gamma)
         XCTAssertEqual(settings.first, String(ContinuousDistribution.gamma.defaults.first))
         XCTAssertEqual(settings.second, String(ContinuousDistribution.gamma.defaults.second))
+    }
+
+    func testSavedDistributionDialogKeepsTheMiddleProbabilityInterval() throws {
+        let savedForm: [String: Any] = ["family": "NORMAL", "first": "0", "second": "1", "third": "",
+                                        "valuesColumn": "", "probabilitiesColumn": "", "countTrials": true,
+                                        "region": 4, "byX": false, "lower": "0.1", "upper": "0.8"]
+        let settings = try JSONDecoder().decode(DistributionPlotSettings.self,
+                                                from: JSONSerialization.data(withJSONObject: savedForm))
+        let lines = try settings.commands { text, _ in try XCTUnwrap(Double(text)) }
+        let tokens = try XCTUnwrap(lines.last).split(separator: " ")
+        XCTAssertEqual(tokens.first, "SHVALUE")
+        XCTAssertEqual(tokens.count, 3)
+        XCTAssertEqual(try XCTUnwrap(Double(tokens[1])), 0.1, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(Double(tokens[2])), 0.2, accuracy: 1e-12)
     }
 
     func testDistributionSettingsRestoreWithoutResettingParameters() async throws {
@@ -2112,11 +2939,14 @@ final class WorkspaceNavigationTests: XCTestCase {
         let sheet = try XCTUnwrap(workspace.activeSheet)
         let brush = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: [1, 3])
         let brushValue = try JSONSerialization.jsonObject(with: JSONEncoder().encode(brush))
+        var scale = AnalysisInspector.PairedPlotInputs()
+        scale.xTicks = "C2"; scale.yMajorTickCount = "3"; scale.xHighDisplay = [true]
+        let scaleValue = try JSONSerialization.jsonObject(with: JSONEncoder().encode(scale))
         let saved: [String: Any] = ["x": "C1", "y": "C2", "size": "C999", "groups": ["C2", "C999"],
                                     "panels": ["C1", "C999"], "maximum": "35", "usesSymbolSizes": false,
                                     "legend": false, "rowLabels": true, "logX": true, "logY": false, "brush": brushValue,
                                     "title": "График \"А\"", "subtitle": "Подзаголовок", "footnote": "Сноска",
-                                    "xLabel": "Время", "yLabel": "Отклик"]
+                                    "xLabel": "Время", "yLabel": "Отклик", "scale": scaleValue]
         let key = "analysis-bubble/\(sheet.id)"
         workspace.newWorksheet()
         let secondID = try XCTUnwrap(workspace.activeSheetID)
@@ -2124,6 +2954,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         var second = saved
         second["maximum"] = "15"
         second["brush"] = nil
+        second["scale"] = nil
         for key in ["title", "subtitle", "footnote", "xLabel", "yLabel"] { second[key] = nil }
         workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved),
                                              secondKey: try JSONSerialization.data(withJSONObject: second)]
@@ -2162,6 +2993,10 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(restored?["footnote"] as? String, "Сноска")
         XCTAssertEqual(restored?["xLabel"] as? String, "Время")
         XCTAssertEqual(restored?["yLabel"] as? String, "Отклик")
+        let savedScale = try XCTUnwrap(restored?["scale"] as? [String: Any])
+        XCTAssertEqual(savedScale["xTicks"] as? String, "C2")
+        XCTAssertEqual(savedScale["yMajorTickCount"] as? String, "3")
+        XCTAssertNil(savedScale["xHighDisplay"])
         workspace.activeSheetID = secondID
         workspace.selection = .sheet(secondID)
         workspace.analysisRequest = .init(sheetID: secondID, method: .bubblePlot)
@@ -2177,6 +3012,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(other?["maximum"] as? String, "15")
         XCTAssertNil(other?["brush"])
         XCTAssertNil(other?["title"])
+        XCTAssertNil(other?["scale"])
         workspace.activeSheetID = sheet.id
         workspace.selection = .sheet(sheet.id)
         workspace.analysisRequest = .init(sheetID: sheet.id, method: .bubblePlot)
@@ -2217,6 +3053,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertNotNil(reopenedForm["brush"])
         XCTAssertEqual(reopenedForm["title"] as? String, "График \"А\"")
         XCTAssertEqual(reopenedForm["yLabel"] as? String, "Отклик")
+        XCTAssertEqual((reopenedForm["scale"] as? [String: Any])?["xTicks"] as? String, "C2")
         reopened.editSheet(sheet.id, action: "Удалить столбец") { try $0.deleteColumn(id: "C1") }
         var afterDeletion: [String: Any]?
         for _ in 0..<80 {
@@ -3188,6 +4025,83 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(workspace.selection, selection)
     }
 
+    func testDescriptionFieldsSubmitCurrentTextAndCancelLeavesOriginalIntact() throws {
+        _ = NSApplication.shared
+        let sheet = Worksheet(id: 0, name: "Лист", rowCount: 0, columns: [])
+        var book = Workbook(name: "Проект", sheets: [sheet])
+
+        func edit(_ form: DescriptionForm, author: String, date: String, comment: String, cancel: Bool = false) throws {
+            let host = NSHostingView(rootView: form)
+            let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 460, height: 360),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.alphaValue = 0
+            window.orderBack(nil)
+            defer { window.orderOut(nil) }
+            func settle() {
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.09))
+            }
+            func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            settle()
+            let controls = views(host)
+            let fields = controls.compactMap { $0 as? NSTextField }.filter { $0.isEditable }
+            XCTAssertEqual(fields.count, 2)
+            let editor = try XCTUnwrap(controls.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor && $0.isEditable })
+            for (field, value) in zip(fields, [author, date]) {
+                field.stringValue = value
+                NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+                settle()
+            }
+            editor.string = comment
+            editor.didChangeText()
+            settle()
+            let key = cancel ? "\u{1b}" : "\r"
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: key,
+                charactersIgnoringModifiers: key, isARepeat: false, keyCode: cancel ? 53 : 36))
+            XCTAssertTrue(host.performKeyEquivalent(with: event))
+            settle()
+        }
+
+        try edit(.project(book, projectURL: nil) { book.projectDescription = $0 },
+                 author: "pq", date: "2026-12-17", comment: "note")
+        try edit(.worksheet(sheet, projectURL: nil) { book.sheets[0].sheetDescription = $0 },
+                 author: "aq", date: "2026-12-18", comment: "test")
+        try edit(.project(book, projectURL: nil) { _ in XCTFail("Отмена вызвала сохранение") },
+                 author: "cancel", date: "", comment: "", cancel: true)
+        let saved = try SigmaProject.decode(SigmaProject(workbook: book).encode()).workbook
+        let project = try XCTUnwrap(saved.projectDescription)
+        let worksheet = try XCTUnwrap(saved.sheets.first?.sheetDescription)
+        XCTAssertEqual([project.creator, project.date, project.comments], ["pq", "2026-12-17", "note"])
+        XCTAssertEqual([worksheet.creator, worksheet.date, worksheet.comments], ["aq", "2026-12-18", "test"])
+    }
+
+    func testReplacingProjectDismissesItsDescription() {
+        let workspace = Workspace()
+        workspace.newProject()
+        workspace.showsProjectDescription = true
+        let previous = workspace.projectID
+        workspace.newProject()
+        XCTAssertNotEqual(previous, workspace.projectID)
+        XCTAssertFalse(workspace.showsProjectDescription)
+    }
+
+    func testDescriptionsUseTheCurrentProjectFolder() {
+        let sheet = Worksheet(id: 0, name: "Замеры", rowCount: 0, columns: [])
+        let book = Workbook(name: "Проект с замерами", sheets: [sheet])
+        let url = URL(fileURLWithPath: "/проверка/Проекты/Проект с замерами.sigmatab")
+        let worksheet = DescriptionForm.worksheet(sheet, projectURL: url) { _ in }
+        let project = DescriptionForm.project(book, projectURL: url) { _ in }
+        XCTAssertEqual(worksheet.title, "Описание · Замеры")
+        XCTAssertEqual(project.title, "Описание проекта · Проект с замерами")
+        XCTAssertEqual(worksheet.projectLocation, "/проверка/Проекты")
+        XCTAssertEqual(project.projectLocation, worksheet.projectLocation)
+        XCTAssertEqual(DescriptionForm.worksheet(sheet, projectURL: nil) { _ in }.projectLocation, "Проект ещё не сохранён")
+        XCTAssertEqual(DescriptionForm.project(book, projectURL: nil) { _ in }.projectLocation, "Проект ещё не сохранён")
+    }
+
     func testWorksheetDescriptionSurvivesSavingAndCanBeUndone() throws {
         _ = NSApplication.shared
         let workspace = Workspace()
@@ -3398,6 +4312,36 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(reopened.project?.reports, saved.reports)
     }
 
+    func testBrushedToolbarFollowsSelectionAndWraps() {
+        let rows = IndexSet([1, 4, 9])
+        let next = WorkspaceToolbarCommand.nextBrushed
+        let previous = WorkspaceToolbarCommand.previousBrushed
+        XCTAssertNil(next.brushedRow(in: [], selection: []))
+        XCTAssertEqual(next.brushedRow(in: rows, selection: []), 0)
+        XCTAssertEqual(previous.brushedRow(in: rows, selection: []), 8)
+        XCTAssertEqual(next.brushedRow(in: rows, selection: [0]), 3)
+        XCTAssertEqual(previous.brushedRow(in: rows, selection: [8]), 3)
+        XCTAssertEqual(next.brushedRow(in: rows, selection: [0, 3]), 8)
+        XCTAssertEqual(previous.brushedRow(in: rows, selection: [3, 8]), 0)
+        XCTAssertEqual(next.brushedRow(in: rows, selection: [8]), 0)
+        XCTAssertEqual(previous.brushedRow(in: rows, selection: [0]), 8)
+    }
+
+    func testStandardToolbarCommandsAndWorksheetClear() {
+        let commands = ["open", "save", "printProject", "cut", "copy", "paste", "undo", "redo",
+                        "reopen", "find", "findNext", "stopSession", "help", "analysis", "session"]
+        XCTAssertEqual(WorkspaceToolbar.standard.actions.map(\.id), commands.map { "command:" + $0 })
+        let worksheet = WorkspaceToolbar.worksheet.actions.map(\.id)
+        XCTAssertTrue(worksheet.contains("command:clearCells"))
+        XCTAssertTrue(worksheet.contains("command:insertCells"))
+        XCTAssertTrue(worksheet.contains("command:insertColumn"))
+        XCTAssertTrue(worksheet.contains("command:moveColumns"))
+        XCTAssertEqual(worksheet.first, "dialog:assign-column-formula")
+        XCTAssertTrue(worksheet.contains("dialog:calculator"))
+        let saved = WorkspaceToolbarItems(commandIDs: ["command:save", "command:session"])
+        XCTAssertEqual(saved.actions.map(\.id), saved.commandIDs)
+    }
+
     func testWorkspaceToolbarsShowAndHideIndependently() {
         XCTAssertEqual(WorkspaceToolbar.allCases.count, 13)
         var visibility = WorkspaceToolbar.defaultVisibility
@@ -3408,6 +4352,64 @@ final class WorkspaceNavigationTests: XCTestCase {
         WorkspaceToolbar.factorial.setVisible(true, in: &visibility)
         XCTAssertTrue(WorkspaceToolbar.factorial.isVisible(in: visibility))
         XCTAssertTrue(WorkspaceToolbar.analysisPanels.allSatisfy { !$0.actions.isEmpty })
+    }
+
+    func testAssistantToolbarOpensGuidesAndKeepsPreviousCustomActions() throws {
+        var layout = WorkspaceToolbarLayout()
+        let guides = ["msa", "capability", "graphical-analysis", "hypothesis-tests", "regression",
+                      "doe-plan", "doe-analysis", "capability-comparison", "control-comparison", "monitoring-charts"]
+        XCTAssertEqual(layout.items(for: .assistant).actions.map(\.id), guides.map { "dialog:assistant-" + $0 })
+
+        let saved = ["dialog:graph-builder", "analysis:one", "dialog:quick-designs"]
+        layout.overrides[WorkspaceToolbar.assistant.rawValue] = WorkspaceToolbarItems(commandIDs: saved)
+        XCTAssertTrue(layout.assignShortcut("q", to: saved[2]))
+        let restored = WorkspaceToolbarLayout.load(try JSONEncoder().encode(layout))
+        XCTAssertEqual(restored.items(for: .assistant).actions.map(\.id), saved)
+        XCTAssertEqual(restored.shortcuts[saved[2]], "q")
+    }
+
+    func testModelToolbarDialogsStayInTheirModelFamily() {
+        let layout = WorkspaceToolbarLayout()
+        XCTAssertEqual(layout.items(for: .mixedEffects).actions.map(\.id),
+                       ["analysis:mixedEffects", "dialog:compare-mixed", "dialog:predict-mixed", "dialog:factorial-plots-mixed"])
+        let linear = layout.items(for: .regression).actions.map(\.id).filter { $0.hasPrefix("dialog:") }
+        XCTAssertEqual(linear, ["dialog:predict-linear", "dialog:regression-factorial-plots", "dialog:RMCONTOUR-linear",
+                                "dialog:MSURFACE-linear", "dialog:MOVERCONT", "dialog:MMOPT-linear"])
+        for (panel, family) in [(WorkspaceToolbar.binaryRegression, "binary"),
+                                (.poissonRegression, "poisson"), (.generalLinearModel, "glm")] {
+            let dialogs = layout.items(for: panel).actions.map(\.id).filter { $0.hasPrefix("dialog:") }
+            let comparisons = family == "glm" ? ["compare"] : []
+            XCTAssertEqual(dialogs, (comparisons + ["predict", "regression-factorial-plots", "RMCONTOUR", "MSURFACE", "MOVERCONT", "MMOPT"])
+                .map { "dialog:\($0)-\(family)" }, panel.title)
+        }
+    }
+
+    func testDesignToolbarDefaultsIncludeModifyAndDisplay() {
+        let layout = WorkspaceToolbarLayout()
+        XCTAssertTrue(WorkspaceToolbar.responseSurface.actions.map(\.id).contains("dialog:MMOPT-surface"))
+        for toolbar in [WorkspaceToolbar.screening, .factorial, .responseSurface, .mixture, .taguchi] {
+            let ids = layout.items(for: toolbar).actions.map(\.id)
+            XCTAssertEqual(Array(ids.suffix(2)), ["dialog:modify-design", "dialog:display-design"], toolbar.title)
+            XCTAssertEqual(Set(ids).count, ids.count, toolbar.title)
+        }
+    }
+
+    func testCustomToolbarDragAndArrowsUseVisibleOrder() throws {
+        let a = "command:open", b = "command:save", c = "command:session", d = "command:analysis"
+        var items = WorkspaceToolbarItems(commandIDs: [a, "legacy", b, c, d, a], showsLabels: false)
+        items.move(b, by: -1)
+        XCTAssertEqual(items.commandIDs, [b, "legacy", a, c, d])
+        items.move(fromOffsets: [0, 2], toOffset: 4)
+        XCTAssertEqual(items.actions.map(\.id), [a, d, b, c])
+        items.move(fromOffsets: [3], toOffset: 0)
+        items.move(c, by: 1)
+        XCTAssertEqual(items.commandIDs, [a, "legacy", c, d, b])
+        let saved = items
+        items.move(fromOffsets: [4], toOffset: 0)
+        items.move(fromOffsets: [0], toOffset: 5)
+        items.move(b, by: 1)
+        XCTAssertEqual(items, saved)
+        XCTAssertEqual(try JSONDecoder().decode(WorkspaceToolbarItems.self, from: JSONEncoder().encode(items)), saved)
     }
 
     func testCustomToolbarOrderAndShortcutsSurviveReloading() throws {
@@ -3435,6 +4437,51 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(WorkspaceToolbarLayout.load(Data("invalid".utf8)), WorkspaceToolbarLayout())
     }
 
+    func testZoomManualEntryValidatesTheCurrentText() {
+        for value in 50...400 {
+            XCTAssertEqual(WorkspaceZoomDialog.parsedPercent(String(value)), value)
+            XCTAssertEqual(WorkspaceZoomDialog.parsedPercent(" \(value) % "), value)
+        }
+        for input in ["", " ", "%", "49", "401%", "-75", "100.5", "75,0", "1 25", "125%%", "125abc",
+                      "10\n0", String(repeating: "9", count: 50)] {
+            XCTAssertNil(WorkspaceZoomDialog.parsedPercent(input), input)
+        }
+    }
+
+    func testZoomReturnAppliesLatestValidEntryAfterInvalidText() throws {
+        _ = NSApplication.shared
+        var accepted = [Int]()
+        let host = NSHostingView(rootView: WorkspaceZoomDialog(percent: 100) { accepted.append($0) })
+        let window = NSWindow(contentRect: NSRect(x: -5000, y: -5000, width: 400, height: 300),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.alphaValue = 0
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        func settle() {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        }
+        func findField(_ view: NSView) -> NSTextField? {
+            if let field = view as? NSTextField, field.isEditable { return field }
+            return view.subviews.lazy.compactMap(findField).first
+        }
+        settle()
+        let field = try XCTUnwrap(findField(host))
+        let enter = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\r",
+            charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        for text in ["125", "401", "abc", "", "50", "400", "75 %", "136"] {
+            field.stringValue = text
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+            settle()
+        }
+        _ = host.performKeyEquivalent(with: enter)
+        settle()
+        XCTAssertEqual(accepted, [136])
+    }
+
     func testZoomKeepsSeparateScalesAndRejectsValuesOutsideRange() async throws {
         let workspace = Workspace()
         workspace.openDemo()
@@ -3447,6 +4494,49 @@ final class WorkspaceNavigationTests: XCTestCase {
         workspace.setZoom(401, for: .result(report.id))
         XCTAssertEqual(workspace.zoom(for: .sheet(sheet.id)), 175)
         XCTAssertEqual(workspace.zoom(for: .result(report.id)), 50)
+        workspace.setZoom(49, for: .sheet(sheet.id))
+        XCTAssertEqual(workspace.zoom(for: .sheet(sheet.id)), 175)
+        workspace.setZoom(400, for: .result(report.id))
+        XCTAssertEqual(workspace.zoom(for: .result(report.id)), 400)
+    }
+
+    func testOpeningTheSameProjectResetsTransientZoom() async throws {
+        _ = NSApplication.shared
+        let source = Workspace()
+        source.openDemo()
+        let sheet = try XCTUnwrap(source.activeSheet)
+        let result = AnalysisRun(title: "Zoom", worksheet: sheet.name, worksheetID: sheet.id,
+                                 worksheetRevision: sheet.dataRevision, inputs: [], metrics: [])
+        source.addResult(result)
+        source.addReport()
+        let project = try XCTUnwrap(source.project)
+        let report = try XCTUnwrap(project.reports.last)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sigmatab")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try project.encode().write(to: url, options: .atomic)
+
+        let workspace = Workspace()
+        func open() async throws {
+            workspace.open(url)
+            for _ in 0..<120 {
+                if !workspace.loading { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertFalse(workspace.loading)
+            XCTAssertNil(workspace.error)
+            XCTAssertEqual(workspace.projectURL, url)
+            XCTAssertEqual(workspace.project?.runs.map(\.id), project.runs.map(\.id))
+            XCTAssertEqual(workspace.project?.reports.map(\.id), project.reports.map(\.id))
+        }
+        try await open()
+        let destinations: [Destination] = [.sheet(sheet.id), .result(result.id), .report(report.id)]
+        for (destination, scale) in zip(destinations, [75, 200, 350]) {
+            workspace.setZoom(scale, for: destination)
+            XCTAssertEqual(workspace.zoom(for: destination), scale)
+        }
+        XCTAssertFalse(workspace.dirty)
+        try await open()
+        XCTAssertEqual(destinations.map { workspace.zoom(for: $0) }, [100, 100, 100])
     }
 
     func testPrintWorksheetIncludesLastRowAndSeparatesHiddenColumns() async throws {

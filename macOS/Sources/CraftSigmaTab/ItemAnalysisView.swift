@@ -308,7 +308,7 @@ private struct ItemScatter: View {
         .frame(width: 188, height: 132)
         .background(.quaternary.opacity(0.23), in: RoundedRectangle(cornerRadius: 5))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(["Диаграмма \(yName) по \(xName). \(x.count) наблюдений.",
+        .accessibilityLabel(["Диаграмма \(yName) по \(xName). Число наблюдений — \(x.count).",
                              showsSmoother ? "Линия LOWESS." : summary].compactMap { $0 }.joined(separator: " "))
         .task {
             guard showsSmoother else { return }

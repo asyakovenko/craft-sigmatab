@@ -36,13 +36,22 @@ final class ResultOutputExportTests: XCTestCase {
             XCTAssertEqual(restored.title, run.title, command)
             XCTAssertEqual(restored.inputs, run.inputs, command)
             XCTAssertTrue(reopened.isOutdated(restored), command)
-            try MinitabProjectWriting.encode(reopened).write(to: file)
-            let twice = try WorkbookReading.openProject(file)
-            let again = try XCTUnwrap(twice.runs.first)
-            XCTAssertEqual(again.title, run.title, command)
-            XCTAssertEqual(again.inputs, run.inputs, command)
-            XCTAssertTrue(twice.isOutdated(again), command)
-            for item in [run, try XCTUnwrap(SigmaProject.decode(project.encode()).runs.first), restored, again] {
+            let changedGraph = restored.minitabGraphs?.contains {
+                $0.marginalHistogram == true || $0.timeSeries != nil || $0.individualValuePlots?.isEmpty == false
+            } == true
+            var items = [run, try XCTUnwrap(SigmaProject.decode(project.encode()).runs.first), restored]
+            if changedGraph {
+                XCTAssertThrowsError(try MinitabProjectWriting.encode(reopened), command)
+            } else {
+                try MinitabProjectWriting.encode(reopened).write(to: file)
+                let twice = try WorkbookReading.openProject(file)
+                let again = try XCTUnwrap(twice.runs.first)
+                XCTAssertEqual(again.title, run.title, command)
+                XCTAssertEqual(again.inputs, run.inputs, command)
+                XCTAssertTrue(twice.isOutdated(again), command)
+                items.append(again)
+            }
+            for item in items {
                 let parts = try ResultOutputExport.prepare(item, source: .changed)
                 XCTAssertTrue(parts.contains(.text("Данные изменились после этого расчёта")), command)
                 let expected = (item.minitabTables ?? []).filter { !TwoVarianceSummary.isPlotTable($0) }
@@ -356,7 +365,7 @@ final class ResultOutputExportTests: XCTestCase {
             let parts = try ResultOutputExport.prepare(run, source: .changed)
             XCTAssertTrue(parts.contains(.histogram(run.histogram)))
             XCTAssertTrue(parts.contains(.text("Данные изменились после этого расчёта")))
-            XCTAssertFalse(parts.contains(.text("Сохранённые результаты Minitab")))
+            XCTAssertFalse(parts.contains(.text("Таблицы результата")))
         }
         let sheet = book.sheets[0]
         let reports = try HistogramAnalysis.reports(in: sheet, columns: [sheet.columns[0]], includeSummary: true)
@@ -419,7 +428,7 @@ final class ResultOutputExportTests: XCTestCase {
             let plot = try XCTUnwrap(EmpiricalCDF(tables: tables))
             let parts = try ResultOutputExport.prepare(run, source: .changed)
             XCTAssertTrue(parts.contains(.ecdf(tables)))
-            XCTAssertFalse(parts.contains(.text("Сохранённые результаты Minitab")))
+            XCTAssertFalse(parts.contains(.text("Таблицы результата")))
             if command.contains("DISTRIBUTION") {
                 XCTAssertEqual(plot.series.count, 2)
                 XCTAssertEqual(plot.series[0].references.count, 2)
@@ -465,7 +474,7 @@ final class ResultOutputExportTests: XCTestCase {
             let plot = try XCTUnwrap(MarginalPlot(tables: tables))
             let parts = try ResultOutputExport.prepare(run, source: .changed)
             XCTAssertTrue(parts.contains(.marginalPlot(tables)))
-            XCTAssertFalse(parts.contains(.text("Сохранённые результаты Minitab")))
+            XCTAssertFalse(parts.contains(.text("Таблицы результата")))
             if command.contains("FREQUENCY") { XCTAssertEqual(plot.points.reduce(0) { $0 + $1.count }, 8) }
             var project = SigmaProject(workbook: result.workbook, runs: result.reports); project.sessionHistory = result.history
             let native = try XCTUnwrap(SigmaProject.decode(project.encode()).runs.first)
@@ -726,7 +735,7 @@ final class ResultOutputExportTests: XCTestCase {
             let tables = try XCTUnwrap(run.minitabTables)
             let parts = try ResultOutputExport.prepare(run, source: .changed)
             XCTAssertEqual(parts.flatMap { if case .dotFigure(let tables) = $0 { return tables }; return [] }, tables)
-            XCTAssertFalse(parts.contains(.text("Сохранённые результаты Minitab")))
+            XCTAssertFalse(parts.contains(.text("Таблицы результата")))
             var project = SigmaProject(workbook: result.workbook, runs: result.reports); project.sessionHistory = result.history
             let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
             defer { try? FileManager.default.removeItem(at: file) }
@@ -789,7 +798,7 @@ final class ResultOutputExportTests: XCTestCase {
             let parts = try ResultOutputExport.prepare(run, source: .changed)
             XCTAssertTrue(parts.contains(.graph(graph)))
             XCTAssertTrue(parts.contains(.text("Данные изменились после этого расчёта")))
-            XCTAssertFalse(parts.contains(.text("Сохранённые результаты Minitab")))
+            XCTAssertFalse(parts.contains(.text("Таблицы результата")))
             var project = SigmaProject(workbook: result.workbook, runs: [run]); project.sessionHistory = result.history
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
             defer { try? FileManager.default.removeItem(at: url) }
@@ -886,7 +895,7 @@ final class ResultOutputExportTests: XCTestCase {
             let tables = try XCTUnwrap(run.minitabTables)
             let parts = try ResultOutputExport.prepare(run, source: .changed)
             XCTAssertEqual(parts.compactMap { if case .stemTable(let table) = $0 { return table }; return nil }, tables)
-            XCTAssertTrue(parts.contains(.text("Сохранённые результаты Minitab")))
+            XCTAssertTrue(parts.contains(.text("Таблицы результата")))
             XCTAssertTrue(parts.contains(.text("Данные изменились после этого расчёта")))
             if command.contains("BY") { XCTAssertEqual(tables.count, 4) }
             else { XCTAssertEqual(tables[0].rows.first?[1], .text("LO")); XCTAssertEqual(tables[0].rows.last?[1], .text("HI")) }
@@ -904,7 +913,7 @@ final class ResultOutputExportTests: XCTestCase {
             let tables = try XCTUnwrap(run.minitabTables)
             let parts = try ResultOutputExport.prepare(run, source: .changed)
             XCTAssertTrue(parts.contains(.text("Данные изменились после этого расчёта")))
-            XCTAssertFalse(parts.contains(.text("Сохранённые результаты Minitab")))
+            XCTAssertFalse(parts.contains(.text("Таблицы результата")))
             if let matrix = tables.first(where: { $0.section == "Матрица корреляций" }) {
                 XCTAssertTrue(parts.contains(.triangularTable(matrix)))
                 var rows = matrix.rows
@@ -930,7 +939,7 @@ final class ResultOutputExportTests: XCTestCase {
             let table = try XCTUnwrap(run.minitabTables?.first)
             let parts = try ResultOutputExport.prepare(run, source: .current)
             XCTAssertTrue(parts.contains(.triangularTable(table)))
-            XCTAssertFalse(parts.contains(.text("Сохранённые результаты Minitab")))
+            XCTAssertFalse(parts.contains(.text("Таблицы результата")))
         }
         var run = try XCTUnwrap(result.reports.last)
         let table = try XCTUnwrap(run.minitabTables?.first)
@@ -951,7 +960,7 @@ final class ResultOutputExportTests: XCTestCase {
         XCTAssertEqual(tables.count, 3)
         let parts = try ResultOutputExport.prepare(run, source: .current)
         XCTAssertEqual(parts.compactMap { if case .displayedTable(let table) = $0 { return table }; return nil }, tables)
-        XCTAssertFalse(parts.contains(.text("Сохранённые результаты Minitab")))
+        XCTAssertFalse(parts.contains(.text("Таблицы результата")))
         run.minitabTables = [MinitabProjectTable(section: nil, title: "Неизвестный результат", headers: ["X"], rows: [[.number(1)]])]
         XCTAssertThrowsError(try ResultOutputExport.prepare(run, source: .current))
         run.minitabTables = tables + [MinitabProjectTable(section: "Служебный график", title: nil, headers: ["X"], rows: [[.number(1)]])]
@@ -967,7 +976,7 @@ final class ResultOutputExportTests: XCTestCase {
             let tables = try XCTUnwrap(run.minitabTables)
             let parts = try ResultOutputExport.prepare(run, source: .current)
             XCTAssertEqual(parts.compactMap { if case .table(let table) = $0 { return table }; return nil }, tables)
-            XCTAssertTrue(parts.contains(.text("Сохранённые результаты Minitab")))
+            XCTAssertTrue(parts.contains(.text("Таблицы результата")))
             if tables.count == 2 { XCTAssertEqual(tables[1].rows.last?.prefix(2), [.text("N*="), .number(1)]) }
         }
     }
@@ -1049,7 +1058,7 @@ final class ResultOutputExportTests: XCTestCase {
         let parts = try ResultOutputExport.prepare(run, source: .current)
         XCTAssertEqual(parts, [.text(run.worksheet), .text(run.title), .text(run.inputs.joined(separator: " · ")),
                                .graph(try XCTUnwrap(run.minitabGraphs?.first)),
-                               .text("Сохранённые результаты Minitab"),
+                               .text("Таблицы результата"),
                                .table(try XCTUnwrap(run.minitabTables?.first))])
     }
 

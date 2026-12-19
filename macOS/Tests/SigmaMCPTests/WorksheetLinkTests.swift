@@ -121,6 +121,95 @@ final class WorksheetLinkTests: XCTestCase {
         }
     }
 
+    func testLiveLinkRetriesApplyFailureWhenDestinationChanges() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("source.csv")
+        defer {
+            workspace.stopWorksheetLinks()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try Data("31\n32\n".utf8).write(to: url, options: .atomic)
+        let originalColumns = try XCTUnwrap(workspace.activeSheet).columns
+        let link = WorksheetDataLink(source: url, range: "C1", anchor: 2, mode: .append)
+        try workspace.storeWorksheetLink(link, sheetID: sheetID)
+        let address = WorksheetLinkAddress(sheetID: sheetID, linkID: link.id)
+        try await wait {
+            let message = workspace.worksheetLinkStates[address]?.message
+            return message != nil && message != "Ожидает обновления"
+        }
+        XCTAssertNotEqual(workspace.worksheetLinkStates[address]?.message, "Актуальна")
+        XCTAssertNil(workspace.worksheetLinkStates[address]?.observed)
+        XCTAssertEqual(workspace.activeSheet?.columns, originalColumns)
+
+        workspace.editSheet(sheetID, action: "Очистить столбец") { sheet in
+            try sheet.clearCells(rows: IndexSet(integersIn: 0..<sheet.rowCount), columns: ["C2"])
+        }
+        try await wait { workspace.worksheetLinkStates[address]?.message == "Актуальна" }
+        let updated = try XCTUnwrap(workspace.activeSheet?.columns.first { $0.id == "C2" })
+        XCTAssertEqual(updated.dataRowCount, 2)
+        XCTAssertEqual(Array(updated.values.prefix(2)), [.number(31), .number(32)])
+        XCTAssertTrue(updated.values.dropFirst(2).allSatisfy { $0 == .missing })
+    }
+
+    func testLiveLinkClearsMissingFileErrorWhenSameFileReturns() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let sheetID = try XCTUnwrap(workspace.activeSheetID)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("source.csv")
+        let moved = directory.appendingPathComponent("source.csv.moved")
+        defer {
+            workspace.stopWorksheetLinks()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        try Data("21\n22\n".utf8).write(to: url, options: .atomic)
+        let link = WorksheetDataLink(source: url, range: "C1", anchor: 3, mode: .append)
+        try workspace.storeWorksheetLink(link, sheetID: sheetID)
+        let address = WorksheetLinkAddress(sheetID: sheetID, linkID: link.id)
+        try await wait { workspace.worksheetLinkStates[address]?.message == "Актуальна" }
+
+        try FileManager.default.moveItem(at: url, to: moved)
+        try await wait { workspace.worksheetLinkStates[address]?.message != "Актуальна" }
+        try FileManager.default.moveItem(at: moved, to: url)
+        try await wait { workspace.worksheetLinkStates[address]?.message == "Актуальна" }
+        XCTAssertEqual(workspace.activeSheet?.columns.last?.values.compactMap(\.number), [21, 22])
+    }
+
+    func testRejectsSourceSymlinkToOpenProject() async throws {
+        _ = NSApplication.shared
+        let source = Workspace()
+        source.openDemo()
+        let sheetID = try XCTUnwrap(source.activeSheetID)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("project.sigmatab")
+        let alias = directory.appendingPathComponent("alias.sigmatab")
+        defer {
+            source.stopWorksheetLinks()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let saved = try XCTUnwrap(source.project)
+        try saved.encode().write(to: file, options: .atomic)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: file)
+
+        let workspace = Workspace()
+        defer { workspace.stopWorksheetLinks() }
+        workspace.open(file)
+        try await wait { workspace.project != nil && !workspace.loading }
+
+        XCTAssertThrowsError(try workspace.storeWorksheetLink(
+            WorksheetDataLink(source: alias, range: "C1"), sheetID: sheetID))
+        XCTAssertTrue(workspace.project?.workbook.sheets.first(where: { $0.id == sheetID })?.externalLinks.isEmpty ?? true)
+        XCTAssertTrue(workspace.worksheetLinkStates.isEmpty)
+    }
+
     private func wait(_ predicate: () -> Bool) async throws {
         for _ in 0..<100 {
             if predicate() { return }

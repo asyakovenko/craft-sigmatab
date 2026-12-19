@@ -54,7 +54,7 @@ struct MinitabCategoryPlotDocument: Decodable {
         let NewModifiedYCol: Variable?
     }
 
-    private struct RowSelection: Decodable {
+    struct RowSelection: Decodable {
         let ClassId: Int
         let UseAllRows: Bool
         let RowCt: Int

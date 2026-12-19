@@ -1,6 +1,6 @@
 extension TaguchiDesign {
     // Standard orthogonal arrays, checked against Minitab’s published catalogue and pairwise balance.
-    static let catalogue: [Profile] = [
+    public static let catalogue: [Profile] = [
         Profile(rows: """
             111
             122

@@ -8,6 +8,7 @@ struct SheetTable: NSViewRepresentable {
         let row: Int
         let columnID: String
         let request = UUID()
+        var focusesCell = true
     }
 
     enum Boundary {
@@ -39,8 +40,9 @@ struct SheetTable: NSViewRepresentable {
     }
 
     enum BlockEdit {
+        case insert(IndexSet, [String])
         case clear(IndexSet, [String])
-        case cut(IndexSet, [String])
+        case delete(IndexSet, [String], action: String)
         case paste(String, IndexSet, [String], [Column.Kind]?, Data?)
     }
 
@@ -143,6 +145,12 @@ struct SheetTable: NSViewRepresentable {
             let headerChanged = oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
                 .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind || old.isHidden != next.isHidden || old.displayedWidthInCharacters != next.displayedWidthInCharacters }
             coordinator.isReloading = true
+            if headerChanged && !sheet.columns.starts(with: oldColumns, by: { $0.id == $1.id }) {
+                table.resetColumnSelection()
+                DispatchQueue.main.async { [weak table] in
+                    if let table { coordinator.input.onSelection(table.selectedRowIndexes) }
+                }
+            }
             if zoomChanged || headerChanged { coordinator.installColumns(in: table) }
             else if previous.sheet.formulas != sheet.formulas || zip(oldColumns, sheet.columns)
                 .contains(where: { $0.dateDisplay != $1.dateDisplay || $0.columnDescription != $1.columnDescription }) {
@@ -203,8 +211,10 @@ struct SheetTable: NSViewRepresentable {
             if let table {
                 menu.addItem(withTitle: "Скопировать ячейки", action: #selector(WorksheetTableView.copy(_:)), keyEquivalent: "").target = table
                 menu.addItem(withTitle: "Вырезать ячейки", action: #selector(WorksheetTableView.cut(_:)), keyEquivalent: "").target = table
-                menu.addItem(withTitle: "Вставить ячейки", action: #selector(WorksheetTableView.paste(_:)), keyEquivalent: "").target = table
+                menu.addItem(withTitle: "Вставить пустые ячейки со сдвигом вниз", action: #selector(WorksheetTableView.insertCells(_:)), keyEquivalent: "").target = table
+                menu.addItem(withTitle: "Вставить из буфера", action: #selector(WorksheetTableView.paste(_:)), keyEquivalent: "").target = table
                 menu.addItem(withTitle: "Очистить ячейки", action: #selector(WorksheetTableView.clearCells(_:)), keyEquivalent: "").target = table
+                menu.addItem(withTitle: "Удалить ячейки", action: #selector(WorksheetTableView.deleteCells(_:)), keyEquivalent: "").target = table
                 menu.addItem(withTitle: "Выделить все ячейки", action: #selector(WorksheetTableView.selectAll(_:)), keyEquivalent: "").target = table
                 menu.addItem(.separator())
             }
@@ -276,6 +286,7 @@ struct SheetTable: NSViewRepresentable {
             table.scrollRowToVisible(destination.row)
             table.scrollColumnToVisible(column)
             table.selectCell(row: destination.row, column: column)
+            guard destination.focusesCell else { return }
             if let cell = table.view(atColumn: column, row: destination.row, makeIfNecessary: true) as? NSTableCellView,
                let field = cell.textField, table.window?.makeFirstResponder(field) == true {
                 field.currentEditor()?.selectAll(nil)
@@ -560,10 +571,22 @@ final class WorksheetTableView: NSTableView {
     }
 
     var hasSelection: Bool { !selectedRowIndexes.isEmpty && !targetColumns.isEmpty }
+    var findPosition: WorksheetFind.Position? {
+        guard let end, selectedRowIndexes.contains(end.row), visibleIndexes.contains(end.column) else { return nil }
+        return .init(row: end.row, columnID: tableColumns[end.column].identifier.rawValue)
+    }
+
+    var selectedColumnIDs: [String] { selectedColumns == nil ? [] : targetColumns }
     var linkDestination: String? { targetColumns.first }
 
     func containsCell(row: Int, column: Int) -> Bool {
         selectedRowIndexes.contains(row) && selectedColumns?.contains(column) != false
+    }
+
+    func resetColumnSelection() {
+        anchor = nil
+        end = nil
+        deselectAll(nil)
     }
 
     func selectCell(row: Int, column: Int) {
@@ -656,7 +679,7 @@ final class WorksheetTableView: NSTableView {
 
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
         switch item.action {
-        case #selector(cut(_:)), #selector(clearCells(_:)):
+        case #selector(insertCells(_:)), #selector(cut(_:)), #selector(clearCells(_:)), #selector(deleteCells(_:)):
             return hasSelection && canChange?(targetColumns) == true
         case #selector(copy(_:)): return hasSelection
         case #selector(paste(_:)):
@@ -669,9 +692,23 @@ final class WorksheetTableView: NSTableView {
     @objc func copy(_ sender: Any?) { _ = copySelection(to: .general) }
 
     @objc func cut(_ sender: Any?) {
+        if !cutSelection(to: .general) { NSSound.beep() }
+    }
+
+    @discardableResult
+    func cutSelection(to pasteboard: NSPasteboard) -> Bool {
+        let rows = selectedRowIndexes
         let ids = targetColumns
-        guard hasSelection, canChange?(ids) == true, copySelection(to: .general) else { return }
-        applyEdit?(.cut(selectedRowIndexes, ids))
+        guard !rows.isEmpty, !ids.isEmpty, let applyEdit, canChange?(ids) == true,
+              copySelection(to: pasteboard, forCut: true) else { return false }
+        applyEdit(.delete(rows, ids, action: "Вырезать ячейки"))
+        return true
+    }
+
+    @objc func insertCells(_ sender: Any?) {
+        let ids = targetColumns
+        guard hasSelection, canChange?(ids) == true else { return }
+        applyEdit?(.insert(selectedRowIndexes, ids))
     }
 
     @objc func clearCells(_ sender: Any?) {
@@ -680,24 +717,39 @@ final class WorksheetTableView: NSTableView {
         applyEdit?(.clear(selectedRowIndexes, ids))
     }
 
+    @objc func deleteCells(_ sender: Any?) {
+        let ids = targetColumns
+        guard hasSelection, canChange?(ids) == true else { return }
+        applyEdit?(.delete(selectedRowIndexes, ids, action: "Удалить ячейки"))
+    }
+
     @objc func paste(_ sender: Any?) { paste(from: .general) }
 
     func paste(from pasteboard: NSPasteboard) {
         guard canChange?([]) == true else { return }
         guard let text = pasteboard.string(forType: .tabularText) ?? pasteboard.string(forType: .string) else { return }
-        let kinds = (pasteboard.propertyList(forType: Self.kindsType) as? [String])?.compactMap(Column.Kind.init(rawValue:))
+        let kinds = (pasteboard.propertyList(forType: Self.kindsType) as? [String]).flatMap { raw -> [Column.Kind]? in
+            let parsed = raw.compactMap(Column.Kind.init(rawValue:))
+            return parsed.count == raw.count ? parsed : nil
+        }
         let ids = selectedRowIndexes.isEmpty ? [] : targetColumns
         let dates = pasteboard.data(forType: Self.datesType)
         applyEdit?(.paste(text, selectedRowIndexes, ids, kinds, dates))
     }
 
-    func copySelection(to pasteboard: NSPasteboard) -> Bool {
-        guard let (text, kinds, dates) = selectionText?(selectedRowIndexes, targetColumns) else { return false }
+    func copySelection(to pasteboard: NSPasteboard, forCut: Bool = false) -> Bool {
+        let ids = targetColumns
+        guard let (text, kinds, dates) = selectionText?(selectedRowIndexes, ids) else { return false }
+        // A cut must be pasteable without rounding dates to their displayed text.
+        if forCut {
+            guard text.utf8.count <= WorkbookReading.maxFile, kinds.count == ids.count,
+                  dates != nil || !kinds.contains(Column.Kind.dateSerial.rawValue) else { return false }
+        }
         let item = NSPasteboardItem()
-        item.setString(text, forType: .tabularText)
-        item.setString(text, forType: .string)
-        item.setPropertyList(kinds, forType: Self.kindsType)
-        if let dates { item.setData(dates, forType: Self.datesType) }
+        guard item.setString(text, forType: .tabularText),
+              item.setString(text, forType: .string),
+              item.setPropertyList(kinds, forType: Self.kindsType) else { return false }
+        if let dates, !item.setData(dates, forType: Self.datesType) { return false }
         pasteboard.clearContents()
         return pasteboard.writeObjects([item])
     }

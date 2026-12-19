@@ -24,7 +24,8 @@ public struct BinnedScatterPlot {
         }
 
         fileprivate init(label: String, lower: Double, step: Double, count: Int, logBase: Double?) throws {
-            guard lower.isFinite, step.isFinite, step > 0, (1...128).contains(count),
+            // A decimal step can be half the target width, which allows about 400 bins at one million rows.
+            guard lower.isFinite, step.isFinite, step > 0, (1...402).contains(count),
                   (step * Double(count)).isFinite,
                   (lower + step * Double(count)).isFinite, lower + step > lower else { throw Statistics.rangeError }
             self.label = label
@@ -34,14 +35,21 @@ public struct BinnedScatterPlot {
             self.logBase = logBase
         }
 
-        fileprivate init(label: String, extent: ClosedRange<Double>, logBase: Double?) throws {
+        fileprivate init(label: String, extent: ClosedRange<Double>, observations: Int, logBase: Double?) throws {
             let span = extent.upperBound - extent.lowerBound
-            // The Debt and Diamonds examples use decimal steps rounded up from span / 100.
-            let target = span > 0 ? span / 100 : max(abs(extent.lowerBound) / 10, 1)
+            let range = span > 0 ? span : abs(extent.lowerBound)
+            let target = range > 0 ? range / (2 * pow(Double(observations), 1.0 / 3.0)) : 1
             let decade = pow(10, floor(log10(target)))
-            let step = [1.0, 2, 2.5, 5, 10].lazy.map { $0 * decade }
-                .first { $0 >= target || target - $0 <= $0.ulp * 8 }
-            guard let step, step.isFinite, step > 0 else { throw Statistics.rangeError }
+            let multiplier: Double = switch target / decade {
+            case ..<2: 1
+            case ..<3: 2
+            case ..<4: 2.5
+            case ..<5: 4
+            case ..<8.5: 5
+            default: 10
+            }
+            let step = multiplier * decade
+            guard step.isFinite, step > 0 else { throw Statistics.rangeError }
             let index = extent.lowerBound / step
             let lower = floor(Self.roundNearInteger(index)) * step
             let intervals = ceil(Self.roundNearInteger((extent.upperBound - lower) / step))
@@ -207,6 +215,7 @@ public struct BinnedScatterPlot {
                 if row.isMultiple(of: 1024) { try cancellation() }
                 guard let x = value(pair.x, at: row).number, let y = value(pair.y, at: row).number else { return nil }
                 let color = options.mean.flatMap { value($0, at: row).number }
+                guard options.mean == nil || color != nil else { return nil }
                 guard x.isFinite, y.isFinite, color?.isFinite != false else { throw Statistics.rangeError }
                 let xValue = try coordinate(x, base: options.log[1])
                 let yValue = try coordinate(y, base: options.log[2])
@@ -231,13 +240,19 @@ public struct BinnedScatterPlot {
         }
         let allX = sharedExtent(\.xExtent, enabled: options.same.contains(1))
         let allY = sharedExtent(\.yExtent, enabled: options.same.contains(2))
+        let sharedObservations = data.lazy.map { $0.points.count }.max()
         let colors = options.mean.map { "Среднее · " + $0.name } ?? "Частота"
         let panelsBy = options.independent ? options.groups.map { [$0] } : [options.groups]
         var remaining = WorkbookReading.maxCells
         var allColor: ClosedRange<Double>?
         var result = try data.map { pair -> [BinnedScatterPlot] in
-            let x = try Axis(label: pair.x.name, extent: allX ?? pair.xExtent, logBase: options.log[1])
-            let y = try Axis(label: pair.y.name, extent: allY ?? pair.yExtent, logBase: options.log[2])
+            let observations = pair.points.count
+            let x = try Axis(label: pair.x.name, extent: allX ?? pair.xExtent,
+                             observations: allX == nil ? observations : sharedObservations ?? observations,
+                             logBase: options.log[1])
+            let y = try Axis(label: pair.y.name, extent: allY ?? pair.yExtent,
+                             observations: allY == nil ? observations : sharedObservations ?? observations,
+                             logBase: options.log[2])
             var panels: [BinnedScatterPlot] = [], pairColor: ClosedRange<Double>?
             for groups in panelsBy {
                 var counts: [[Cell]: [Int: Accumulator]] = [:]

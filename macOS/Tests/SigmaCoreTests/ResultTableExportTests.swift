@@ -36,4 +36,22 @@ final class ResultTableExportTests: XCTestCase {
         let table = MinitabProjectTable(section: nil, title: nil, headers: ["A", "B"], rows: [[.text("x")]])
         XCTAssertThrowsError(try ResultTableExport.blocks(for: table))
     }
+
+    func testDescribeFromAnalysisFormExportsSavedMetrics() throws {
+        let workbook = try DelimitedWorkbook.read(Data("Измерение\n10\n12\n14\n".utf8), name: "Пример")
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let column = try XCTUnwrap(sheet.columns.first)
+        let metrics = try Statistics.describe(column.numbers).metrics
+        let run = AnalysisRun(title: DescriptiveStatistics.title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: [column.name], parameters: [], metrics: metrics)
+        let data = try SigmaProject(workbook: workbook, runs: [run]).encode()
+        let restored = try XCTUnwrap(SigmaProject.decode(data).runs.first)
+        XCTAssertEqual(try ResultOutputExport.prepare(restored, source: .changed), [
+            .text(sheet.name), .text("Данные изменились после этого расчёта"), .text(run.title),
+            .text(column.name), .metrics(metrics)
+        ])
+        var unexpected = restored
+        unexpected.minitabOutputText = ["Дополнительный результат"]
+        XCTAssertThrowsError(try ResultOutputExport.prepare(unexpected, source: .current))
+    }
 }

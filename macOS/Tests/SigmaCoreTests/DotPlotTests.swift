@@ -240,6 +240,15 @@ final class DotPlotTests: XCTestCase {
         }
     }
 
+    func testDensePanelsAllowSingleAutomaticInterval() throws {
+        for values in [[-2.0, 0, 3], [3.1, 10.4, 15.1], [1.0, 1.0.nextUp]] {
+            let edges = try DotPlot.boundaries(values, binning: .automatic, intervalLimit: 1, dateAxis: nil)
+            XCTAssertEqual(edges, [values.first!, values.last!])
+        }
+        XCTAssertNil(GraphTickSelection.select(lower: 0, upper: 3, minTicks: 1, maxTicks: 1,
+                                                inset: 0.5, paddingFraction: 0.15))
+    }
+
     func testRequestedIntervalsUseMinitabCentersAndCutpoints() throws {
         let workbook = try DelimitedWorkbook.read(Data("Seconds\n3.1\n10.4\n15.1".utf8), name: "Time")
         let examples = [

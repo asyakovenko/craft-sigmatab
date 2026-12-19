@@ -2,6 +2,28 @@ import XCTest
 @testable import SigmaCore
 
 final class ODBCImportTests: XCTestCase {
+    func testFileDSNEncodingsAndIncompleteUTF16() throws {
+        let source = "[ODBC]\r\nDriver = Example\r\n"
+        XCTAssertEqual(try ODBCImport.fileDriver(Data(source.utf8)), "Example")
+        for encoding in [String.Encoding.utf8, .utf16LittleEndian, .utf16BigEndian] {
+            var data = try XCTUnwrap(("\u{FEFF}" + source).data(using: encoding))
+            XCTAssertEqual(try ODBCImport.fileDriver(data), "Example")
+            if encoding != .utf8 {
+                data.append(0)
+                XCTAssertThrowsError(try ODBCImport.fileDriver(data))
+            }
+        }
+    }
+
+    func testFileDSNRejectsInvalidSourceBeforeConnecting() {
+        let source = "[ODBC]\nDriver=Example\n"
+        for suffix in ["Driver=Other", "Driver=", "Setup=Other", "Setup64=Other", "Driver64=Other", "FileDSN=Other", "SaveFile=Other", "Label=a\0b"] {
+            XCTAssertThrowsError(try ODBCImport.fileDriver(Data((source + suffix).utf8)))
+        }
+        XCTAssertThrowsError(try ODBCImport.fileDriver(Data("[Other]\nDriver=Example".utf8)))
+        XCTAssertThrowsError(try ODBCImport.fileDriver(Data((source + String(repeating: " ", count: 65_537)).utf8)))
+    }
+
     func testReplacingBlankWorksheetWithQueryUpdatesRevision() throws {
         var book = Workbook(name: "ODBC", sheets: [])
         _ = try book.addSheet(name: "Empty")
@@ -79,7 +101,7 @@ final class ODBCImportTests: XCTestCase {
         let table = try XCTUnwrap(tables.first { $0.name == "Process data" })
         let fields = try await database.fields(in: table)
         XCTAssertEqual(fields, ["run", "Label name", "passed", "logged", "reading", "stamp"])
-        let result = try await database.read(table: table, fields: Array(fields.dropFirst()), condition: "run >= 2")
+        let result = try await database.read(table: table, fields: Array(fields.dropFirst()), condition: "run >= 2 ORDER BY run")
         var sheet = Worksheet(id: 3, name: "Existing", rowCount: 3,
                               columns: [.init(id: "C4", name: "Original", kind: .numeric,
                                               values: [.number(8), .number(12), .number(15)])])
@@ -89,15 +111,24 @@ final class ODBCImportTests: XCTestCase {
         XCTAssertEqual(sheet.columns[0].values, [.number(8), .number(12), .number(15)])
         XCTAssertEqual(sheet.columns[1].values, [.text("проба"), .text(String(repeating: "é", count: 80)), .missing])
         XCTAssertEqual(sheet.columns[2].values, [.number(1), .number(0), .missing])
-        XCTAssertEqual(sheet.columns[3].values[0].number, WorksheetDates.parse("2026-12-01"))
+        // 2026-12-01 is 46,357 days after 1899-12-30. Keep the oracle independent of WorksheetDates.
+        XCTAssertEqual(sheet.columns[3].dateDisplay, .date)
+        XCTAssertEqual(sheet.columns[3].values[0], .number(46_357))
         XCTAssertEqual(sheet.columns[4].values, [.number(12.5), .missing, .missing])
-        XCTAssertEqual(sheet.columns[5].values[0].number, WorksheetDates.parse("2026-12-01 03:04:05.125"))
+        XCTAssertEqual(sheet.columns[5].dateDisplay, .dateTime)
+        let seconds = 3 * 3600 + 4 * 60 + 5.125
+        XCTAssertEqual(try XCTUnwrap(sheet.columns[5].values[0].number), 46_357 + seconds / 86_400, accuracy: 1e-10)
         XCTAssertEqual(sheet.columns[5].values[1], .missing)
         XCTAssertEqual(sheet.rowCount, 3)
         if let path = ProcessInfo.processInfo.environment["CRAFT_ODBC_FILE_DSN"] {
             let file = try ODBCImport(source: .file(URL(fileURLWithPath: path)))
             let stored = try await file.read(table: table, fields: ["run"], condition: "WHERE\nrun = 2")
             XCTAssertEqual(stored.first?.values, [.number(2)])
+            let fromFile = try await file.read(table: table, fields: Array(fields.dropFirst()), condition: "run >= 2 ORDER BY run")
+            XCTAssertEqual(fromFile.map(\.name), result.map(\.name))
+            XCTAssertEqual(fromFile.map(\.kind), result.map(\.kind))
+            XCTAssertEqual(fromFile.map(\.dateDisplay), result.map(\.dateDisplay))
+            XCTAssertEqual(fromFile.map(\.values), result.map(\.values))
         }
     }
 }

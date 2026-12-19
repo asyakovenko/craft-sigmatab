@@ -41,11 +41,13 @@ macOS/build-app.sh
 open 'dist/macOS/Craft SigmaTab.app'
 ```
 
+Packaging requires Python 3 with the standard ctypes module. If a file, directory or symlink named `Craft SigmaTab.app` already exists in the output directory, the script stops before invoking Swift. For another build, choose an unused directory with `--output-dir`. The script moves the verified bundle into place atomically without overwriting an existing item.
+
 The local build does not produce a Developer ID-signed or notarized installer. Run tests with `swift test --package-path macOS`; some comparison tests need external Minitab sample files that are not included. See the Russian README for details.
 
 Time-series import checks use local `TimeSeriesRowsRange.mpx`, `TimeSeriesGapsExclude.mpx`, and `TimeSeriesGapsChanged.mpx` files in `macOS/Tests/Fixtures`. Tests explicitly skip when their fixture is unavailable; other tests continue to run. These files are not included in the public repository.
 
-Optional export references use the `MINITAB_LINEPLOT_SAMPLES`, `MINITAB_TSPLOT_SAMPLES`, `MINITAB_AREA_SAMPLES`, `MINITAB_FISHBONE_SAMPLES`, `MINITAB_MULTIVARI_SAMPLES`, `MINITAB_SYMMETRY_SAMPLES`, and `MINITAB_PARALLEL_SAMPLES` environment variables. A check skips when its reference directory is not configured.
+Optional export references use the `MINITAB_LINE_PLOT_SAMPLES`, `MINITAB_TSPLOT_SAMPLES`, `MINITAB_AREA_SAMPLES`, `MINITAB_FISHBONE_SAMPLES`, `MINITAB_MULTIVARI_SAMPLES`, `MINITAB_SYMMETRY_SAMPLES`, and `MINITAB_PARALLEL_SAMPLES` environment variables. A check skips when its reference directory is not configured.
 
 Use Swift tests for calculation checks. For a GUI check, create a temporary directory for that run and pass it to `macOS/build-app.sh --output-dir "$test_dir"`. The script prints the path to `Craft SigmaTab.app` inside that directory. Save the results and confirm that the test application has exited before removing the temporary build.
 

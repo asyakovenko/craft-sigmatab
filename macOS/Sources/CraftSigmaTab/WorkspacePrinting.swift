@@ -78,6 +78,9 @@ enum WorkspacePrinting {
     enum ReportPart {
         case view(AnyView, keepTogether: Bool)
         case table(MinitabProjectTable)
+        case textRows(title: String, headers: [String], rows: [[String]])
+        case coloredTextRows([(text: String, color: Color)])
+        case document(PDFDocument)
     }
 
     static func reportParts(_ parts: [ReportPart]) throws -> PDFDocument {
@@ -108,6 +111,15 @@ enum WorkspacePrinting {
         }
         for part in parts {
             switch part {
+            case .document(let document):
+                try append(pending)
+                pending.removeAll()
+                for index in 0..<document.pageCount {
+                    guard let page = document.page(at: index)?.copy() as? PDFPage else {
+                        throw SigmaError.invalid("Не удалось подготовить страницу отчёта.")
+                    }
+                    output.insert(page, at: output.pageCount)
+                }
             case .view(let view, let keepTogether):
                 if keepTogether {
                     let size = height([view])
@@ -121,53 +133,182 @@ enum WorkspacePrinting {
                     pending.removeAll()
                 }
                 pending.append(view)
-            case .table(let table):
-                guard !table.headers.isEmpty, table.rows.allSatisfy({ $0.count == table.headers.count }) else {
-                    throw SigmaError.invalid("Таблица отчёта повреждена.")
+            case .table, .textRows, .coloredTextRows:
+                let title: String?, headers: [String], compact: Bool
+                var rowCount: Int
+                var coloredRows: [(text: String, color: Color)] = []
+                var textRows: [[String]] = []
+                let rowSlice: (Range<Int>, Range<Int>) -> [[String]]
+                let rowColor: (Int) -> Color?
+                switch part {
+                case .table(let table):
+                    title = table.title ?? table.section
+                    headers = table.headers
+                    rowCount = table.rows.count
+                    compact = false
+                    rowColor = { _ in nil }
+                    guard table.rows.allSatisfy({ $0.count == headers.count }) else {
+                        throw SigmaError.invalid("Таблица отчёта повреждена.")
+                    }
+                    rowSlice = { rowRange, columns in table.rows[rowRange].map { row in
+                        row[columns].map { $0 == .missing ? "*" : $0.text }
+                    } }
+                case .textRows(let listTitle, let listHeaders, let listRows):
+                    title = listTitle
+                    headers = listHeaders
+                    rowCount = listRows.count
+                    compact = true
+                    textRows = listRows
+                    rowColor = { _ in nil }
+                    guard (1...2).contains(headers.count), listRows.allSatisfy({ $0.count == headers.count }) else {
+                        throw SigmaError.invalid("Таблица отчёта повреждена.")
+                    }
+                    rowSlice = { rowRange, columns in textRows[rowRange].map { Array($0[columns]) } }
+                case .coloredTextRows(let rows):
+                    title = nil
+                    headers = ["Значение"]
+                    rowCount = rows.count
+                    compact = true
+                    coloredRows = rows
+                    rowColor = { coloredRows[$0].color }
+                    rowSlice = { rowRange, _ in coloredRows[rowRange].map { [$0.text] } }
+                case .view, .document: continue
                 }
+                guard !headers.isEmpty else { throw SigmaError.invalid("Таблица отчёта повреждена.") }
                 func fragment(_ start: Int, _ end: Int, columns: Range<Int>, first: Bool) -> AnyView {
-                    AnyView(VStack(alignment: .leading, spacing: 8) {
-                        if first, let title = table.title ?? table.section {
+                    let slice = rowSlice(start..<end, columns)
+                    let colors = (start..<end).map(rowColor)
+                    return AnyView(VStack(alignment: .leading, spacing: 8) {
+                        if first, let title {
                             Text(title).font(.custom("Helvetica", size: 13).weight(.semibold))
                         }
-                        AnalysisResultsTable(header: Array(table.headers[columns]), rows: table.rows[start..<end].map { row in
-                            row[columns].map { $0 == .missing ? "*" : $0.text }
-                        })
+                        if compact {
+                            VStack(alignment: .leading, spacing: 4) {
+                                ForEach(slice.indices, id: \.self) { index in
+                                    HStack(alignment: .top, spacing: 12) {
+                                        if slice[index].count > 1 {
+                                            Text(verbatim: slice[index][0]).frame(width: 160, alignment: .leading)
+                                        }
+                                        Text(verbatim: slice[index].last ?? "").foregroundStyle(colors[index] ?? .primary)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                    }.fixedSize(horizontal: false, vertical: true)
+                                }
+                            }.font(.custom("Helvetica", size: 11))
+                        } else {
+                            AnalysisResultsTable(header: Array(headers[columns]), rows: slice)
+                        }
                     })
                 }
                 var first = true
-                for columnStart in stride(from: 0, to: table.headers.count, by: 7) {
-                    let columns = columnStart..<min(columnStart + 7, table.headers.count)
+                for columnStart in stride(from: 0, to: headers.count, by: 7) {
+                    let columns = columnStart..<min(columnStart + 7, headers.count)
                     var start = 0
                     repeat {
-                        let minimumEnd = min(start + 1, table.rows.count)
-                        let minimum = fragment(start, minimumEnd, columns: columns, first: first)
+                        var minimumEnd = min(start + 1, rowCount)
+                        var minimum = fragment(start, minimumEnd, columns: columns, first: first)
                         var size = height(pending + [minimum])
                         if !pending.isEmpty && (!size.isFinite || size > 539) {
                             try append(pending)
                             pending.removeAll()
                             size = height([minimum])
                         }
+                        if (!size.isFinite || size > 539), case .coloredTextRows = part, start < coloredRows.count {
+                            let original = coloredRows[start]
+                            let count = original.text.count
+                            var low = 0, high = max(0, count - 1)
+                            while low < high {
+                                let middle = (low + high + 1) / 2
+                                let end = original.text.index(original.text.startIndex, offsetBy: middle)
+                                coloredRows[start].text = String(original.text[..<end])
+                                let measured = height([fragment(start, start + 1, columns: columns, first: first)])
+                                if measured.isFinite && measured <= 539 { low = middle }
+                                else { high = middle - 1 }
+                            }
+                            guard low > 0 else { throw SigmaError.invalid("Строка отчёта не помещается на странице.") }
+                            var end = original.text.index(original.text.startIndex, offsetBy: low)
+                            if let space = original.text[..<end].lastIndex(where: { $0.isWhitespace }) {
+                                let wordEnd = original.text.index(after: space)
+                                if original.text.distance(from: original.text.startIndex, to: wordEnd) >= low / 2 { end = wordEnd }
+                            }
+                            coloredRows[start].text = String(original.text[..<end])
+                            coloredRows.insert((text: String(original.text[end...]), color: original.color), at: start + 1)
+                            rowCount += 1
+                            minimumEnd = start + 1
+                            minimum = fragment(start, minimumEnd, columns: columns, first: first)
+                            size = height([minimum])
+                        }
+                        if (!size.isFinite || size > 539), case .textRows = part, start < textRows.count {
+                            let original = textRows[start]
+                            var prefix = Array(repeating: "", count: original.count)
+                            var suffix = prefix
+                            for column in original.indices {
+                                let value = original[column]
+                                var low = 0, high = value.count
+                                while low < high {
+                                    let middle = (low + high + 1) / 2
+                                    let end = value.index(value.startIndex, offsetBy: middle)
+                                    textRows[start] = prefix
+                                    textRows[start][column] = String(value[..<end])
+                                    let measured = height([fragment(start, start + 1, columns: columns, first: first)])
+                                    if measured.isFinite && measured <= 539 { low = middle }
+                                    else { high = middle - 1 }
+                                }
+                                var end = value.index(value.startIndex, offsetBy: low)
+                                if low < value.count, let space = value[..<end].lastIndex(where: { $0.isWhitespace }) {
+                                    let wordEnd = value.index(after: space)
+                                    if value.distance(from: value.startIndex, to: wordEnd) >= low / 2 { end = wordEnd }
+                                }
+                                prefix[column] = String(value[..<end])
+                                suffix[column] = String(value[end...])
+                            }
+                            guard prefix.contains(where: { !$0.isEmpty }), suffix.contains(where: { !$0.isEmpty }) else {
+                                throw SigmaError.invalid("Строка отчёта не помещается на странице.")
+                            }
+                            textRows[start] = prefix
+                            textRows.insert(suffix, at: start + 1)
+                            rowCount += 1
+                            minimumEnd = start + 1
+                            minimum = fragment(start, minimumEnd, columns: columns, first: first)
+                            size = height([minimum])
+                        }
                         guard size.isFinite, size <= 539 else {
-                            throw SigmaError.invalid("Строка таблицы отчёта не помещается на странице.")
+                            throw SigmaError.invalid("Строка отчёта не помещается на странице.")
                         }
                         var low = minimumEnd
-                        var high = min(start + 100, table.rows.count)
+                        var high = min(start + 100, rowCount)
+                        let upper = high
+                        let pendingHeight = pending.isEmpty ? nil : height(pending)
                         while low < high {
                             let middle = (low + high + 1) / 2
-                            let measured = height(pending + [fragment(start, middle, columns: columns, first: first)])
+                            let candidate = fragment(start, middle, columns: columns, first: first)
+                            // Separate measurements include two outer paddings; the combined stack adds one spacing.
+                            let measured = pendingHeight.map { $0 + height([candidate]) - 32 } ?? height([candidate])
                             if measured.isFinite && measured <= 539 { low = middle }
                             else { high = middle - 1 }
+                        }
+                        if pendingHeight != nil {
+                            let selected = height(pending + [fragment(start, low, columns: columns, first: first)])
+                            let next = low < upper ? height(pending + [fragment(start, low + 1, columns: columns, first: first)]) : .infinity
+                            if !selected.isFinite || selected > 539 || next <= 539 || next.isNaN {
+                                low = minimumEnd
+                                high = upper
+                                while low < high {
+                                    let middle = (low + high + 1) / 2
+                                    let measured = height(pending + [fragment(start, middle, columns: columns, first: first)])
+                                    if measured.isFinite && measured <= 539 { low = middle }
+                                    else { high = middle - 1 }
+                                }
+                            }
                         }
                         pending.append(fragment(start, low, columns: columns, first: first))
                         start = low
                         first = false
-                        if start < table.rows.count {
+                        if start < rowCount {
                             try append(pending)
                             pending.removeAll()
                         }
-                    } while start < table.rows.count
-                    if columns.upperBound < table.headers.count {
+                    } while start < rowCount
+                    if columns.upperBound < headers.count {
                         try append(pending)
                         pending.removeAll()
                     }
@@ -298,9 +439,21 @@ enum WorkspacePrinting {
                                 if let page = probe.page(at: 0),
                                    let selection = page.selection(for: CGRect(x: bounds.minX, y: 0,
                                        width: bounds.width, height: paper.height)) {
-                                    let crossing = selection.selectionsByLine().map { $0.bounds(for: page) }
-                                        .filter { $0.minY < bounds.minY && $0.maxY > bounds.minY }
-                                    if let top = crossing.map(\.maxY).max() { lower = max(lower, top + 1) }
+                                    let lines = selection.selectionsByLine().map { $0.bounds(for: page) }
+                                    // Moving past one line can put the break inside its neighbour.
+                                    var firstAdjustment: CGFloat?
+                                    while let top = lines.filter({ $0.minY < lower + 2 && $0.maxY > lower })
+                                        .map(\.maxY).max() {
+                                        let next = top + 1
+                                        guard next > lower else { break }
+                                        if firstAdjustment == nil { firstAdjustment = next }
+                                        if next >= bounds.maxY - 1 {
+                                            // shortcut: dense pages use the first safe line; replace with structured pagination for all results.
+                                            lower = firstAdjustment ?? bounds.minY
+                                            break
+                                        }
+                                        lower = next
+                                    }
                                 }
                             }
                             let advance = bounds.maxY - lower

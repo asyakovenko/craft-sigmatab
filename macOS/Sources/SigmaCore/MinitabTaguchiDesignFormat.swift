@@ -7,10 +7,44 @@ enum MinitabTaguchiDesignFormat {
             let LevelVals: String
             let LevelValsFiltered: String
             let Column: String
+            let Levels: String?
+
+            private enum CodingKeys: String, CodingKey { case ColumnID, LevelVals, LevelValsFiltered, Column, Levels }
+
+            init(from decoder: Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                ColumnID = try fields.decode(Int.self, forKey: .ColumnID)
+                LevelVals = try fields.decode(String.self, forKey: .LevelVals)
+                LevelValsFiltered = try fields.decode(String.self, forKey: .LevelValsFiltered)
+                Column = try fields.decode(String.self, forKey: .Column)
+                Levels = try? fields.decode(String.self, forKey: .Levels)
+            }
+
+            func parsedLevels(_ source: String, column: SigmaCore.Column, uniqueSignal: Bool = false) -> [Cell]? {
+                let parsed = try? TaguchiDesign.Factor.parseLevels(source)
+                guard column.kind == .numeric, source.contains(",") else { return parsed }
+                let words = source.split(whereSeparator: \.isWhitespace)
+                let numbers = words.compactMap { Double($0.replacingOccurrences(of: ",", with: ".")) }
+                guard numbers.count == words.count, numbers.count >= 2, numbers.allSatisfy(\.isFinite) else { return parsed }
+                let decimals = numbers.map(Cell.number)
+                let expected = Levels.flatMap(Int.init)
+                if let expected, expected > 0 {
+                    if decimals.count == expected && parsed?.count != expected { return decimals }
+                } else {
+                    let observed = Set(column.values.filter { $0 != .missing })
+                    if !observed.isEmpty, Set(decimals) == observed {
+                        if Set(parsed ?? []) != observed { return decimals }
+                        if uniqueSignal, Set(decimals).count == decimals.count,
+                           let parsed, Set(parsed).count != parsed.count { return decimals }
+                    }
+                }
+                // shortcut: ambiguous comma lists keep the existing interpretation; upgrade when MPX locale is known.
+                return parsed
+            }
 
             func values(for column: SigmaCore.Column, displayCoded: Bool) -> [Cell]? {
                 let source = LevelValsFiltered.isEmpty ? LevelVals : LevelValsFiltered
-                if let parsed = try? TaguchiDesign.Factor.parseLevels(source),
+                if let parsed = parsedLevels(source, column: column),
                    TaguchiDesign.validLevels(parsed, kind: displayCoded && parsed.first?.number == nil ? .text : column.kind, maximum: 100) {
                     return parsed
                 }
@@ -66,7 +100,7 @@ enum MinitabTaguchiDesignFormat {
             if HasSignalFactor && UseSignalFactor {
                 let id = "C\(OASignalFactor.ColumnID)"
                 guard let column = available[id], column.kind == .numeric,
-                      let tokens = try? TaguchiDesign.Factor.parseLevels(OASignalFactor.LevelVals),
+                      let tokens = OASignalFactor.parsedLevels(OASignalFactor.LevelVals, column: column, uniqueSignal: true),
                       tokens.allSatisfy({ $0.number?.isFinite == true }), tokens.count >= 2 else { return nil }
                 signal = id
                 signalValues = tokens.compactMap(\.number)
@@ -179,6 +213,8 @@ extension TaguchiAnalysis {
 
         public let goal: Goal?
         public let reference: Reference?
+        public let hasConflictingReference: Bool
+        public let conflictingFixedReference: Reference?
         public let adjusted: Bool?
         public let logDeviation: Bool?
         public let tables: Set<Characteristic>?
@@ -193,13 +229,15 @@ extension TaguchiAnalysis {
         public let responseIDs: [String]
         public let factorIDs: [String]
         public let interactionTerms: [String]
+        public let residualOrderID: String?
+        public let groupingIDs: [String]?
         public let signalID: String?
         public let settings: ImportedSettings
     }
 
     public static func importedInputs(in sheet: Worksheet) -> ImportedInputs? {
         guard let original = sheet.compatibleTaguchiSettings,
-              let settings = try? JSONDecoder().decode(NativeAnalysisInputs.self, from: original.document),
+              let settings = try? JSONDecoder().decode(NativeAnalysisInputs.self, from: original.localAnalysis ?? original.document),
               let responses = settings.responseColumns(in: sheet) else { return nil }
 
         let terms = settings.SelectedTerms.filter(\.Selected)
@@ -220,7 +258,18 @@ extension TaguchiAnalysis {
         guard Set(pairs).count == pairs.count, Set(responses).isDisjoint(with: factorIDs),
               signal.map({ !responses.contains($0) && !factorIDs.contains($0) }) ?? true else { return nil }
         let interactionFactors = Set(interactions.flatMap { [plan.factors[$0.FirstFactorIndex], plan.factors[$0.SecondFactorIndex]] })
-        return ImportedInputs(responseIDs: responses, factorIDs: factorIDs, interactionTerms: pairs, signalID: signal,
+        let orderID = original.residualOrderID.flatMap { id in
+            sheet.columns.first { $0.id == id && $0.kind != .text }?.id
+        }
+        let groupingIDs = original.groupingIDs.flatMap { ids -> [String]? in
+            let group = Set(ids)
+            guard group.count == ids.count, group.isSubset(of: plan.factors),
+                  group.isSuperset(of: factorIDs), group.isDisjoint(with: responses),
+                  !group.contains(signal ?? "") else { return nil }
+            return ids
+        }
+        return ImportedInputs(responseIDs: responses, factorIDs: factorIDs, interactionTerms: pairs,
+                              residualOrderID: orderID, groupingIDs: groupingIDs, signalID: signal,
                               settings: settings.formSettings(dynamic: signal != nil, interactionFactors: interactionFactors, in: sheet))
     }
 }
@@ -228,20 +277,26 @@ extension TaguchiAnalysis {
 extension Worksheet {
     mutating func rememberTaguchiAnalysis(responses: [String], factors: [String], signal: String?,
                                           options: TaguchiAnalysis.Options, residuals: TaguchiAnalysis.ImportedSettings.Residuals,
-                                          storage: Set<TaguchiAnalysis.Storage>) {
+                                          storage: Set<TaguchiAnalysis.Storage>, orderID: String?) {
         let terms = options.terms ?? factors.map { RegressionTerm([$0]) }
         let plotLayout = TaguchiAnalysis.ImportedSettings.PlotLayout(signalScatter: options.signalPlots,
                                                                    separateInteractions: options.interactionPlots && terms.contains { $0.predictorIDs.count > 1 },
                                                                    rowIDs: options.interactionRows, columnIDs: options.interactionColumns)
-        if let previous = compatibleTaguchiSettings, previous.columnIDs == nil {
+        let mainTerms = terms.filter { $0.predictorIDs.count == 1 }.flatMap(\.predictorIDs)
+        let reduced = taguchiPlan.map { Set(mainTerms).isStrictSubset(of: $0.factors) } ?? false
+        let groupingIDs = reduced ? factors : nil
+        let imported = compatibleTaguchiSettings.map { $0.columnIDs == nil } ?? false
+        if imported {
+            minitabIdentity?.taguchiSettings?.localAnalysis = nil
+            minitabIdentity?.taguchiSettings?.residualOrderID = nil
+            minitabIdentity?.taguchiSettings?.groupingIDs = nil
             updateImportedTaguchiOutputs(storage, plots: plotLayout, responses: responses, factors: factors, signal: signal, terms: terms)
-            return
+            guard reduced || residuals.fourPack || residuals.plots.contains(.order) else { return }
         }
         guard let layout = taguchiPlan, signal == nil || signal == layout.signal,
               Set(layout.factors).count == layout.factors.count else { return }
         let indices = Dictionary(uniqueKeysWithValues: layout.factors.enumerated().map { ($0.element, $0.offset) })
-        let mainTerms = terms.filter { $0.predictorIDs.count == 1 }.flatMap(\.predictorIDs)
-        guard Set(mainTerms) == Set(factors), Set(mainTerms).count == mainTerms.count else { return }
+        guard Set(mainTerms).isSubset(of: factors), Set(mainTerms).count == mainTerms.count else { return }
         var selectedTerms: [[String: Any]] = []
         var seenTerms = Set<[Int]>()
         for term in terms {
@@ -299,13 +354,19 @@ extension Worksheet {
         }
         fields[signal == nil ? "SMSE" : "SStdDev"] = false
         guard let document = try? JSONSerialization.data(withJSONObject: fields, options: .sortedKeys) else { return }
+        if imported {
+            minitabIdentity?.taguchiSettings?.localAnalysis = document
+            minitabIdentity?.taguchiSettings?.residualOrderID = orderID
+            minitabIdentity?.taguchiSettings?.groupingIDs = groupingIDs
+            return
+        }
         let columnIDs = columns.map(\.id)
         if minitabIdentity == nil {
             minitabIdentity = .init(uri: nil, id: nil, columns: [:], columnOrder: columnIDs)
         }
         minitabIdentity?.taguchiSettings = .init(document: document, columnNames: columns.map(\.name),
                                                  rowCount: rowCount, layout: layout, compatibleRevision: dataRevision,
-                                                 columnIDs: columnIDs)
+                                                 residualOrderID: orderID, groupingIDs: groupingIDs, columnIDs: columnIDs)
     }
 
     private mutating func updateImportedTaguchiOutputs(_ selected: Set<TaguchiAnalysis.Storage>,
@@ -414,6 +475,8 @@ private struct NativeAnalysisInputs: Decodable {
             return Set(flags.compactMap { $0.0 == true ? $0.1 : nil })
         }
         return .init(goal: dynamic ? nil : goal, reference: dynamic ? reference : nil,
+                     hasConflictingReference: dynamic && UseRef == true && UseEachRef == true,
+                     conflictingFixedReference: dynamic && UseRef == true && UseEachRef == true ? fixedReference : nil,
                      adjusted: Adjust, logDeviation: UseLn,
                      tables: selection(TSN, dynamic ? TSlopes : TMeans, TStdDev),
                      models: selection(ASN, dynamic ? ASlopes : AMeans, AStdDev),
@@ -471,15 +534,19 @@ private struct NativeAnalysisInputs: Decodable {
         return .init(type: type, fourPack: fourPack, plots: plots, variableIDs: variableIDs)
     }
 
+    private func finite(_ field: String?) -> Double? {
+        field.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            .flatMap { $0.isFinite ? $0 : nil }
+    }
+
+    private var fixedReference: TaguchiAnalysis.Reference? {
+        guard let signal = finite(SignalRef), let response = finite(ResponseRef) else { return nil }
+        return .fixed(signal: signal, response: response)
+    }
+
     private var reference: TaguchiAnalysis.Reference? {
-        func finite(_ field: String?) -> Double? {
-            field.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
-                .flatMap { $0.isFinite ? $0 : nil }
-        }
         if UseEachRef == true { return finite(EachSignalRef).map { .average(signal: $0) } }
-        if UseRef == true, let signal = finite(SignalRef), let response = finite(ResponseRef) {
-            return .fixed(signal: signal, response: response)
-        }
+        if UseRef == true { return fixedReference }
         return UseRef == false && UseEachRef == false ? .free : nil
     }
 

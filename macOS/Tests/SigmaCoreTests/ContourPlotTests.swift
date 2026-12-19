@@ -2,6 +2,71 @@ import XCTest
 @testable import SigmaCore
 
 final class ContourPlotTests: XCTestCase {
+    func testInvalidAutomaticLevelCountsAreRejectedWithoutTrap() throws {
+        let mesh = FittedGraphMesh(xs: [0, 1], ys: [0, 1], values: [[0, 1], [2, 3]], isRegular: true)
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: [])
+        var settings = ContourPlot.Settings()
+        settings.levelCount = 2
+        let valid = try ContourPlot.fitted(response: "Z", x: column, y: column, mesh: mesh,
+                                           probability: false, settings: settings)
+        XCTAssertEqual(valid.levels.count, 2)
+        for values in [[], [[0, 1]], [[0, 1], [2]], [[0, 1], [2, Double.nan]]] {
+            let malformed = FittedGraphMesh(xs: mesh.xs, ys: mesh.ys, values: values, isRegular: true)
+            XCTAssertThrowsError(try ContourPlot.fitted(response: "Z", x: column, y: column, mesh: malformed,
+                                                        probability: false, settings: settings))
+        }
+        for count in [Int.min, -1, 0, 1, 12, Int.max] {
+            settings.levelCount = count
+            XCTAssertThrowsError(try ContourPlot.fitted(response: "Z", x: column, y: column, mesh: mesh,
+                                                        probability: false, settings: settings),
+                                 "levelCount=\(count)") { error in
+                XCTAssertTrue(error is SigmaError)
+            }
+        }
+    }
+
+    func testResamplingValidatesLimitsBeforeAllocationAndPreservesLinearMesh() throws {
+        let mesh = FittedGraphMesh(xs: [0, 2], ys: [0, 4], values: [[0, 4], [2, 6]], isRegular: true)
+        let horizontal = try mesh.resampled(x: 3, y: nil, cancellation: {})
+        XCTAssertEqual(horizontal.xs, [0, 1, 2])
+        XCTAssertEqual(horizontal.ys, [0, 4])
+        XCTAssertEqual(horizontal.values, [[0, 2, 4], [2, 4, 6]])
+        let both = try mesh.resampled(x: 2, y: 3, cancellation: {})
+        XCTAssertEqual(both.xs, [0, 2])
+        XCTAssertEqual(both.ys, [0, 2, 4])
+        XCTAssertEqual(both.values, [[0, 4], [1, 5], [2, 6]])
+        for count in [-1, 0, 1, WorkbookReading.maxCells + 1, Int.max] {
+            XCTAssertThrowsError(try mesh.resampled(x: count, y: nil, cancellation: {}), "x=\(count)")
+        }
+        XCTAssertThrowsError(try mesh.resampled(x: nil, y: -1, cancellation: {}))
+        XCTAssertThrowsError(try mesh.resampled(x: 1_000, y: 1_001, cancellation: {}))
+    }
+
+    func testAutomaticContourLevelsMatchMinitab() throws {
+        let cases: [(Double, Double, [Double])] = [
+            (7, 19, [8, 10, 12, 14, 16, 18]),
+            (-4, 8, [-4, -2, 0, 2, 4, 6, 8]),
+            (0.0022, 0.0038, [0.0024, 0.0027, 0.003, 0.0033, 0.0036]),
+            (449, 451, [449, 449.5, 450, 450.5, 451]),
+            (-8.239855401666858e-10, -3.886097202469088e-11, [-7.5e-10, -6e-10, -4.5e-10, -3e-10, -1.5e-10]),
+            (167.32334554699605, 167.32434554699606, [167.3234, 167.3236, 167.3238, 167.324, 167.3242]),
+            (2.5, 2.5, [2, 2.2, 2.4, 2.6, 2.8, 3])
+        ]
+        for (low, high, expected) in cases {
+            let csv = "X,Y,Z\n0,0,\(low)\n1,0,\(low)\n0,1,\(high)\n1,1,\(high)"
+            let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Surface")
+            let output = try SessionCommands.execute("CONTOURPLOT C3*C2*C1.", workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(output.issue)
+            let run = try XCTUnwrap(output.reports.first)
+            let graph = try XCTUnwrap(ContourPlot.plots(in: run.minitabTables ?? []).first?.plot)
+            let levels = try XCTUnwrap(graph.settings.levels)
+            XCTAssertEqual(levels.count, expected.count, "\(low)...\(high)")
+            for (calculated, reference) in zip(levels, expected) {
+                XCTAssertEqual(calculated, reference, accuracy: max(abs(low), abs(high)) * 1e-12, "\(low)...\(high)")
+            }
+        }
+    }
+
     func testRegularMeshRetainsObservationsAndRoundTrips() throws {
         let book = try DelimitedWorkbook.read(Data("X,Y,Quality\n0,0,0\n2,0,4\n0,2,6\n2,2,10".utf8), name: "Surface")
         let sheet = book.sheets[0]
@@ -10,6 +75,8 @@ final class ContourPlotTests: XCTestCase {
         XCTAssertNil(output.issue)
         XCTAssertEqual(output.workbook, book)
         let report = try XCTUnwrap(output.reports.first)
+        let graph = try XCTUnwrap(ContourPlot.plots(in: report.minitabTables ?? []).first?.plot)
+        XCTAssertEqual(graph.levels, [2, 4, 6, 8])
         XCTAssertEqual(report.minitabSourceColumns, ["C3", "C2", "C1"])
         let tables = try XCTUnwrap(report.minitabTables)
         XCTAssertEqual(tables[1].rows, [[.missing, .number(0), .number(2)],
@@ -110,6 +177,28 @@ final class ContourPlotTests: XCTestCase {
         for (actual, reference) in zip(contour.mesh.flatMap { $0 }, expected) {
             XCTAssertEqual(actual, reference, accuracy: 1e-12)
         }
+    }
+
+    func testAkimaRejectsInvalidInputsAndOversizedGridBeforeAllocation() {
+        let basePoints: [SIMD2<Double>] = [SIMD2<Double>(0, 0), SIMD2<Double>(1, 0), SIMD2<Double>(0, 1)]
+        let baseValues = [0.0, 1.0, 2.0]
+        func reject(points: [SIMD2<Double>]? = nil, z: [Double]? = nil,
+                    xs: [Double]? = nil, ys: [Double]? = nil, outside: Double? = nil) {
+            XCTAssertThrowsError(try AkimaMesh.interpolate(points: points ?? basePoints, z: z ?? baseValues,
+                                                           xs: xs ?? [0, 1], ys: ys ?? [0, 1],
+                                                           outside: outside ?? 0, cancellation: {}))
+        }
+        reject(points: [])
+        reject(z: [0, 1])
+        reject(points: [SIMD2<Double>(0, 0), SIMD2<Double>(Double.nan, 0), SIMD2<Double>(0, 1)])
+        reject(z: [0.0, .nan, 2.0])
+        reject(z: [0, 1, WorkbookReading.minitabMissingNumber])
+        reject(xs: [])
+        reject(xs: [1, 0])
+        reject(outside: Double.nan)
+        reject(outside: WorkbookReading.minitabMissingNumber)
+        let oversized = (0...1_000).map { Double($0) }
+        reject(xs: oversized, ys: oversized)
     }
 
     func testAkimaMatchesMinitabOnAnIrregularMesh() throws {

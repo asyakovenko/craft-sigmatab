@@ -245,9 +245,9 @@ final class WorksheetEditingTests: XCTestCase {
     }
 
     func testWSAVEReplacesStandardMissingValuesByColumnType() throws {
-        let sheet = Worksheet(id: 0, name: "Missing", rowCount: 2, columns: [
-            Column(id: "C1", name: "Number", kind: .numeric, values: [.number(1.5), .missing]),
-            Column(id: "C2", name: "Text", kind: .text, values: [.text("present"), .missing])
+        let sheet = Worksheet(id: 0, name: "Missing", rowCount: 3, columns: [
+            Column(id: "C1", name: "Number", kind: .numeric, values: [.number(1.5), .missing, .number(3)]),
+            Column(id: "C2", name: "Text", kind: .text, values: [.text("present"), .missing, .text(" ")])
         ])
         let book = Workbook(name: sheet.name, sheets: [sheet])
         let command = """
@@ -262,7 +262,7 @@ final class WorksheetEditingTests: XCTestCase {
                                                  execDirectory: FileManager.default.temporaryDirectory)
         XCTAssertNil(result.issue)
         let bytes = try XCTUnwrap(result.worksheetExports.first?.data)
-        XCTAssertEqual(String(data: bytes, encoding: .utf8), "Number,Text\r\n1.5,present\r\n-99,\"нет, данных\"\r\n")
+        XCTAssertEqual(String(data: bytes, encoding: .utf8), "\"Number\",\"Text\"\r\n1.5,\"present\"\r\n-99,\r\n3,\"нет, данных\"\r\n")
         XCTAssertEqual(result.workbook.sheets.first?.columns.map(\.values), sheet.columns.map(\.values))
         let utf16 = command.replacingOccurrences(of: "U8CSV;", with: "UTEXT;\n  FIELD;\n    SEMICOLON;\n  DECSP;\n    COMMA;")
             .replacingOccurrences(of: "-99;", with: "-9.5;")
@@ -272,14 +272,14 @@ final class WorksheetEditingTests: XCTestCase {
         XCTAssertNil(unicode.issue)
         let utf16Data = try XCTUnwrap(unicode.worksheetExports.first?.data)
         XCTAssertTrue(utf16Data.starts(with: [0xFF, 0xFE]))
-        XCTAssertEqual(String(data: utf16Data, encoding: .utf16), "Number;Text\r\n1,5;present\r\n-9,5;NA\r\n")
+        XCTAssertEqual(String(data: utf16Data, encoding: .utf16), "\"Number\";\"Text\"\r\n1,5;\"present\"\r\n-9,5;\r\n3;\"NA\"\r\n")
         let textOnly = command.replacingOccurrences(of: "NUMERIC '*' -99;", with: "")
             .replacingOccurrences(of: "нет, данных", with: "NA")
         let onlyText = try SessionCommands.execute(textOnly, workbook: book, sheetID: sheet.id,
                                                    execDirectory: FileManager.default.temporaryDirectory)
         XCTAssertNil(onlyText.issue)
         XCTAssertEqual(String(data: try XCTUnwrap(onlyText.worksheetExports.first?.data), encoding: .utf8),
-                       "Number,Text\r\n1.5,present\r\n,NA\r\n")
+                       "\"Number\",\"Text\"\r\n1.5,\"present\"\r\n*,\r\n3,\"NA\"\r\n")
         let dateSheet = Worksheet(id: 0, name: "Date", rowCount: 2, columns: [
             Column(id: "C1", name: "Date", kind: .dateSerial, values: [.number(1), .missing], dateDisplay: .date)
         ])
@@ -289,7 +289,7 @@ final class WorksheetEditingTests: XCTestCase {
                                                      execDirectory: FileManager.default.temporaryDirectory)
         XCTAssertNil(dateResult.issue)
         XCTAssertEqual(String(data: try XCTUnwrap(dateResult.worksheetExports.first?.data), encoding: .utf8),
-                       "Date\r\n1.0\r\n*\r\n")
+                       "\"Date\"\r\n1899-12-31\r\n*\r\n")
         for invalid in [command.replacingOccurrences(of: "NUMERIC '*' -99;", with: "NUMERIC 'x' -99;"),
                         command.replacingOccurrences(of: "TEXT ' ' 'нет, данных'.", with: "TEXT 'other' 'NA'."),
                         command.replacingOccurrences(of: "TEXT ' ' 'нет, данных'.", with: "NUMERIC '*' 0."),
@@ -299,6 +299,80 @@ final class WorksheetEditingTests: XCTestCase {
                                                        execDirectory: FileManager.default.temporaryDirectory)
             XCTAssertNotNil(rejected.issue)
             XCTAssertTrue(rejected.worksheetExports.isEmpty)
+        }
+    }
+
+    func testWSAVETextReplacementUsesLiteralSpaceOnly() throws {
+        let sheet = Worksheet(id: 1, name: "Text", rowCount: 5, columns: [
+            Column(id: "C1", name: "Label", kind: .text,
+                   values: [.text(" "), .missing, .text(""), .text("  "), .text("tail")])
+        ])
+        let workbook = Workbook(name: "Text", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            WSAVE "text";
+            FTYPE;
+            U8CSV;
+            MISSING;
+            TEXT ' ' 'NA'.
+            """, workbook: workbook, sheetID: sheet.id, execDirectory: FileManager.default.temporaryDirectory)
+        XCTAssertNil(result.issue)
+        let data = try XCTUnwrap(result.worksheetExports.first?.data)
+        XCTAssertEqual(data, Data("\u{FEFF}\"Label\"\r\n\"NA\"\r\n\r\n\r\n\"  \"\r\n\"tail\"\r\n".utf8))
+        XCTAssertEqual(result.workbook, workbook)
+    }
+
+    func testWSAVEPreservesDatesAndUsesNativeTextConventions() throws {
+        var dates = Column(id: "C3", name: "Day", kind: .dateSerial,
+                           values: [.number(45000), .missing, .number(45002)], dateDisplay: .date)
+        dates.importedDateFormat = .init(modern: [0x02042093, 0x401, 0, 0, 0x2e], legacy14: nil, legacy17: nil)
+        let sheet = Worksheet(id: 1, name: "Mixed", rowCount: 3, columns: [
+            Column(id: "C1", name: "Number", kind: .numeric, values: [.number(1.5), .missing, .number(6)]),
+            Column(id: "C2", name: "Label", kind: .text, values: [.text("А;Б"), .text("двойная \"кавычка\""), .missing]),
+            dates
+        ])
+        let workbook = Workbook(name: "Mixed", sheets: [sheet])
+        let result = try SessionCommands.execute("""
+            WSAVE "mixed";
+            FTYPE;
+            U8CSV;
+            FIELD;
+            SEMICOLON;
+            DECSP;
+            COMMA;
+            TDELIMITER;
+            DOUBLEQUOTE.
+            """, workbook: workbook, sheetID: sheet.id, execDirectory: FileManager.default.temporaryDirectory)
+        XCTAssertNil(result.issue)
+        let data = try XCTUnwrap(result.worksheetExports.first?.data)
+        XCTAssertEqual(data, Data("\u{FEFF}\"Number\";\"Label\";\"Day\"\r\n1,5;\"А;Б\";15.03.2023\r\n*;\"двойная \"\"кавычка\"\"\";*\r\n6;;17.03.2023\r\n".utf8))
+    }
+
+    func testWSAVELegacyFormatsMatchRussianWindowsWithoutBOM() throws {
+        let columns = [
+            Column(id: "C1", name: "Number", kind: .numeric, values: [.number(1.5), .missing]),
+            Column(id: "C2", name: "Label", kind: .text, values: [.text("А;Б"), .text("中文 🧪")])
+        ]
+        let sheet = Worksheet(id: 0, name: "Mixed", rowCount: 2, columns: columns)
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let root = FileManager.default.temporaryDirectory
+        for (format, suffix, separator) in [("CSV", "csv", ","), ("TEXT", "txt", "\t")] {
+            let result = try SessionCommands.execute("WSAVE 'legacy';\nFTYPE;\n\(format).",
+                                                      workbook: book, sheetID: sheet.id, execDirectory: root)
+            XCTAssertNil(result.issue)
+            let export = try XCTUnwrap(result.worksheetExports.first)
+            XCTAssertEqual(export.destination.pathExtension, suffix)
+            var expected = Data("\"Number\"\(separator)\"Label\"\r\n1.5\(separator)\"".utf8)
+            expected.append(contentsOf: [0xC0, 0x3B, 0xC1])
+            expected.append(contentsOf: "\"\r\n*\(separator)\"?? ??\"\r\n".utf8)
+            XCTAssertEqual(export.data, expected)
+        }
+        for option in ["FIELD", "TDELIMITER"] {
+            for mark in ["漢", "?"] {
+                let command = "WSAVE 'legacy';\nFTYPE;\nCSV;\n\(option);\nCUSTOM '\(mark)'."
+                let result = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id, execDirectory: root)
+                XCTAssertNotNil(result.issue)
+                XCTAssertTrue(result.worksheetExports.isEmpty)
+            }
         }
     }
 
@@ -320,9 +394,9 @@ final class WorksheetEditingTests: XCTestCase {
             let export = try XCTUnwrap(result.worksheetExports.first)
             XCTAssertEqual(export.destination.pathExtension, suffix)
             XCTAssertEqual(export.data.starts(with: [0xFF, 0xFE]), unicode)
-            XCTAssertFalse(export.data.starts(with: [0xEF, 0xBB, 0xBF]))
+            XCTAssertEqual(export.data.starts(with: [0xEF, 0xBB, 0xBF]), !unicode)
             XCTAssertEqual(String(data: export.data, encoding: unicode ? .utf16 : .utf8),
-                           "Доля\(separator)\"Текст; тип\t2\"\r\n1.5\(separator)\"Объём; O'Brian 🧪\"\r\n")
+                           "\"Доля\"\(separator)\"Текст; тип\t2\"\r\n1.5\(separator)\"Объём; O'Brian 🧪\"\r\n")
             let reopened = try DelimitedWorkbook.read(export.data, name: "Unicode")
             XCTAssertEqual(reopened.sheets[0].columns.map(\.values), columns.map(\.values))
             XCTAssertEqual(reopened.sheets[0].columns.map(\.name), columns.map(\.name))
@@ -354,7 +428,7 @@ final class WorksheetEditingTests: XCTestCase {
             .replacingOccurrences(of: "SINGLEQUOTE", with: "CUSTOM \"'\"")
         let custom = try SessionCommands.execute(customized, workbook: book, sheetID: sheet.id, execDirectory: root)
         XCTAssertNil(custom.issue)
-        XCTAssertEqual(try XCTUnwrap(custom.worksheetExports.first).data, Data("1,5|'Объём; O''Brian 🧪'\r\n".utf8))
+        XCTAssertEqual(try XCTUnwrap(custom.worksheetExports.first).data, Data("\u{FEFF}1,5|'Объём; O''Brian 🧪'\r\n".utf8))
         let impossible = try SessionCommands.execute(command.replacingOccurrences(of: "SINGLEQUOTE", with: "NONE"),
                                                      workbook: book, sheetID: sheet.id, execDirectory: root)
         XCTAssertNotNil(impossible.issue)
@@ -498,6 +572,66 @@ final class WorksheetEditingTests: XCTestCase {
         XCTAssertNotEqual(copyID, sheet.id)
         XCTAssertEqual(book.sheets[1].columns, sheet.columns)
         XCTAssertThrowsError(try sheet.insertRows(count: Int.max, at: 0))
+    }
+
+    func testMoveColumnsPreservesIdentifiersAndOrderAcrossInsertion() throws {
+        var sheet = makeSheet()
+        let original = sheet.columns
+        try sheet.addColumn(name: "New", kind: .numeric)
+        try sheet.moveColumns(["C3"], before: "C2")
+        XCTAssertEqual(sheet.columns.map(\.id), ["C1", "C3", "C2"])
+        try sheet.moveColumns(["C2", "C1"], before: "C3")
+        XCTAssertEqual(Array(sheet.columns.prefix(2)), original)
+        try sheet.moveColumns(["C1"], before: nil)
+        XCTAssertEqual(sheet.columns.map(\.id), ["C2", "C3", "C1"])
+        let snapshot = sheet
+        try sheet.moveColumns(["C1"], before: nil)
+        XCTAssertThrowsError(try sheet.moveColumns(["C1"], before: "C1"))
+        XCTAssertThrowsError(try sheet.moveColumns(["C1", "C9"], before: nil))
+        XCTAssertThrowsError(try sheet.moveColumns([], before: "C1"))
+        XCTAssertThrowsError(try sheet.moveColumns(["C1"], before: "C9"))
+        XCTAssertEqual(sheet, snapshot)
+    }
+
+    func testInsertCellsShiftsOnlySelectedColumnsAndReusesPadding() throws {
+        var sheet = makeSheet()
+        sheet.columns[1].storedRowCount = 4
+        try sheet.insertCells(rows: [1, 2], columns: ["C2"])
+        XCTAssertEqual(sheet.rowCount, 6)
+        XCTAssertEqual(sheet.columns[0].values, makeSheet().columns[0].values + [.missing, .missing])
+        XCTAssertEqual(sheet.columns[1].values, [.text("a"), .missing, .missing, .text("b"), .text("c"), .text("d")])
+        XCTAssertEqual(sheet.columns[1].storedRowCount, 6)
+        try sheet.insertCells(rows: [0], columns: ["C1"])
+        XCTAssertEqual(sheet.rowCount, 6)
+        XCTAssertEqual(sheet.columns[0].numbers, [nil, 2, 3, nil, 2, nil])
+        let original = sheet
+        XCTAssertThrowsError(try sheet.insertCells(rows: [1], columns: ["C1", "C9"]))
+        XCTAssertThrowsError(try sheet.insertCells(rows: [0, 2], columns: ["C1"]))
+        XCTAssertThrowsError(try sheet.insertCells(rows: [6], columns: ["C1"]))
+        XCTAssertThrowsError(try sheet.insertCells(rows: [0], columns: ["C1", "C1"]))
+        XCTAssertEqual(sheet, original)
+    }
+
+    func testTypedTextPasteDoesNotSilentlyClearNumbersOrDates() throws {
+        let row = IndexSet(integer: 0)
+        for kind in [Column.Kind.numeric, .dateSerial] {
+            var sheet = Worksheet(id: 1, name: "Target", rowCount: 1, columns: [
+                Column(id: "C1", name: "First", kind: .numeric, values: [.number(3)]),
+                Column(id: "C2", name: "Second", kind: kind, values: [.number(42)])
+            ])
+            let original = sheet
+            for literal in ["*", " * ", "   "] {
+                XCTAssertThrowsError(try sheet.pasteCells("7\t" + literal, rows: row, columns: ["C1"],
+                                                          sourceKinds: [.numeric, .text]))
+                XCTAssertEqual(sheet, original)
+            }
+            try sheet.pasteCells("*", rows: row, columns: ["C2"])
+            XCTAssertEqual(sheet.columns[1].values, [.missing])
+            sheet = original
+            try sheet.pasteCells("7\t\"\"", rows: row, columns: ["C1"], sourceKinds: [.numeric, .text])
+            XCTAssertEqual(sheet.columns[0].values, [.number(7)])
+            XCTAssertEqual(sheet.columns[1].values, [.missing])
+        }
     }
 
     func testClipboardBlockEditingPreservesSelectionShapeAndAtomicity() throws {

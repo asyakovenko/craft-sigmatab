@@ -752,7 +752,23 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             let run = project.runs[index]
             let source = project.isOutdated(run) ? nil : project.workbook.sheets.first { $0.id == run.worksheetID }
             let preview = command.rebuildPreview(source: source, treeBudget: treeBudget)
-            if !preview.graphs.isEmpty { project.runs[index].minitabGraphs = preview.graphs }
+            let historicalMarginal = source == nil && run.minitabGraphs?.contains(where: { $0.marginalHistogram == true && $0.xy != nil }) == true
+            if historicalMarginal {
+                if let graphs = run.minitabGraphs, graphs.count == 1,
+                   preview.graphs.count == 1,
+                   let oldHistograms = graphs[0].histograms, oldHistograms.count == 2,
+                   let linkedHistograms = preview.graphs[0].histograms, linkedHistograms.count == 2,
+                   zip(oldHistograms, linkedHistograms).allSatisfy({ $0.xAxis == $1.xAxis && $0.panels == $1.panels }),
+                   let restored = command.restoringHistoricalMarginalReferences(graphs[0]) {
+                    project.runs[index].minitabGraphs = [restored]
+                } else {
+                    for graphIndex in 0..<(project.runs[index].minitabGraphs?.count ?? 0) {
+                        if project.runs[index].minitabGraphs?[graphIndex].marginalHistogram == true {
+                            project.runs[index].minitabGraphs?[graphIndex].xy?.marginalReferencesIncomplete = true
+                        }
+                    }
+                }
+            } else if !preview.graphs.isEmpty { project.runs[index].minitabGraphs = preview.graphs }
             if preview.actions.contains(.printForm) { project.runs[index].offersCollectionForm = true }
             if preview.actions.contains(.checklist) { project.runs[index].offersExperimentChecklist = true }
             if preview.actions.contains(.fitScreening) { project.runs[index].offersScreeningModel = true }

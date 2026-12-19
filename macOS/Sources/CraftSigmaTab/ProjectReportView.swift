@@ -18,6 +18,7 @@ struct ProjectReportView<AnalysisContent: View>: View {
     let project: SigmaProject
     let workspace: Workspace
     var isPrinting = false
+    var analysisPDF: ((AnalysisRun) throws -> PDFDocument)? = nil
     let analysisContent: (AnalysisRun) -> AnalysisContent
 
     private typealias Item = SigmaProject.Report.Item
@@ -40,27 +41,9 @@ struct ProjectReportView<AnalysisContent: View>: View {
     }
 
     @State private var draft: TextDraft?
-    @State private var contentHeight: CGFloat = 0
 
     var body: some View {
-        let zoom = workspace.zoom(for: .report(report.id))
-        Group {
-            if zoom == 100 {
-                ScrollView { reportContent }
-            } else {
-                let scale = CGFloat(zoom) / 100
-                GeometryReader { viewport in
-                    ScrollView([.horizontal, .vertical]) {
-                        reportContent
-                            .frame(width: viewport.size.width)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
-                            .scaleEffect(scale, anchor: .topLeading)
-                            .frame(width: viewport.size.width * scale, height: contentHeight * scale, alignment: .topLeading)
-                    }
-                }
-            }
-        }
+        WorkspaceZoomScrollView(zoom: workspace.zoom(for: .report(report.id))) { reportContent }
         .dropDestination(for: ReportAnalysisReference.self) { references, _ in
             let valid = references.filter { reference in
                 reference.projectID == workspace.projectID && project.runs.contains { $0.id == reference.runID }
@@ -117,6 +100,12 @@ struct ProjectReportView<AnalysisContent: View>: View {
         let hasPaginatedOutput = report.items.contains {
             if case .output(_, .figure, _) = $0.content { return true }
             if case .output(_, .table, _) = $0.content { return true }
+            if case .output(let id, .graph(let index), _) = $0.content,
+               let graphs = project.runs.first(where: { $0.id == id })?.minitabGraphs,
+               graphs.indices.contains(index), printableMarginalGraphWithReferenceList(graphs[index]) != nil { return true }
+            if case .analysis(let id, _) = $0.content, analysisPDF != nil,
+               let graphs = project.runs.first(where: { $0.id == id })?.minitabGraphs,
+               graphs.contains(where: { !(MinitabImportedGraphView.marginalReferenceRows($0) ?? []).isEmpty }) { return true }
             return false
         }
         guard hasPaginatedOutput else { return try WorkspacePrinting.report(reportContent) }
@@ -124,17 +113,34 @@ struct ProjectReportView<AnalysisContent: View>: View {
             .view(AnyView(Text(report.title).font(.custom("Helvetica", size: 28).weight(.semibold)).accessibilityAddTraits(.isHeader)), keepTogether: false)
         ]
         for (index, item) in report.items.enumerated() {
-            if case .output(let id, .table(let tableIndex), let caption) = item.content,
+            if case .analysis(let id, let caption) = item.content, let analysisPDF,
+               let run = project.runs.first(where: { $0.id == id }),
+               run.minitabGraphs?.contains(where: { !(MinitabImportedGraphView.marginalReferenceRows($0) ?? []).isEmpty }) == true {
+                parts.append(.document(try analysisPDF(run)))
+                if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
+                if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
+            } else if case .output(let id, .table(let tableIndex), let caption) = item.content,
                let tables = project.runs.first(where: { $0.id == id })?.minitabTables,
                tables.indices.contains(tableIndex) {
                 parts.append(.table(tables[tableIndex]))
+                if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
+                if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
+            } else if case .output(let id, .graph(let graphIndex), let caption) = item.content,
+                      let graphs = project.runs.first(where: { $0.id == id })?.minitabGraphs,
+                      graphs.indices.contains(graphIndex),
+                      let graphParts = printableMarginalGraphWithReferenceList(graphs[graphIndex]) {
+                parts += graphParts
                 if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
                 if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
             } else if case .output(let id, .figure, let caption) = item.content,
                let run = project.runs.first(where: { $0.id == id }),
                let figure = ResultOutputExport.reportFigure(run) {
                 parts.append(.view(AnyView(Text(run.title).font(.custom("Helvetica", size: 13).weight(.semibold))), keepTogether: false))
-                parts += printableFigure(figure, run: run).map { .view($0.view, keepTogether: $0.keepTogether) }
+                if case .ecdf(let tables) = figure, let ecdfParts = printableECDFWithReferenceLists(tables, run: run) {
+                    parts += ecdfParts
+                } else {
+                    parts += printableFigure(figure, run: run).map { .view($0.view, keepTogether: $0.keepTogether) }
+                }
                 if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
                 if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
             } else {
@@ -142,6 +148,68 @@ struct ProjectReportView<AnalysisContent: View>: View {
             }
         }
         return try WorkspacePrinting.reportParts(parts)
+    }
+
+    private func printableMarginalGraphWithReferenceList(_ graph: MinitabProjectGraph) -> [WorkspacePrinting.ReportPart]? {
+        guard let rows = MinitabImportedGraphView.marginalReferenceRows(graph), !rows.isEmpty else { return nil }
+        return [.view(AnyView(MinitabImportedGraphView(graph: graph, showMarginalReferenceList: false)), keepTogether: false),
+                .coloredTextRows(rows)]
+    }
+
+    private func printableECDFWithReferenceLists(_ tables: [MinitabProjectTable], run: AnalysisRun) -> [WorkspacePrinting.ReportPart]? {
+        let panels = EmpiricalCDF.panels(in: tables)
+        let plots = panels.isEmpty ? EmpiricalCDF(tables: tables).map { [$0] } ?? [] : panels.map(\.plot)
+        guard let first = plots.first, plots.contains(where: { ECDFReferenceLabels.visible(in: $0).count > 1 }) else { return nil }
+        var parts: [WorkspacePrinting.ReportPart] = []
+        if !first.subtitles.isEmpty {
+            parts.append(.view(AnyView(ECDFPanelHeader(plot: first, showTitle: false)), keepTogether: false))
+        }
+        func appendLabels(_ index: Int, _ range: Range<Int>) {
+            let plot = plots[index]
+            let labels = ECDFReferenceLabels.visible(in: plot)
+            guard labels.count > 1 else { return }
+            let selected = labels.filter { range.contains($0.series) }
+            guard !selected.isEmpty else { return }
+            let multiple = plot.series.count > 1
+            let headers = multiple ? ["Ряд", "Значение"] : ["Значение"]
+            let rows = selected.map { multiple ? [$0.name, $0.text] : [$0.text] }
+            let title = panels.isEmpty || panels[index].name.isEmpty
+                ? "Процентильные линии" : "Процентильные линии — \(panels[index].name)"
+            parts.append(.textRows(title: title, headers: headers, rows: rows))
+        }
+        if plots.contains(where: { $0.series.count > 10 }) {
+            for index in plots.indices {
+                let plot = plots[index]
+                for start in stride(from: 0, to: plot.series.count, by: 10) {
+                    let range = start..<min(start + 10, plot.series.count)
+                    let chart = VStack(alignment: .leading, spacing: 5) {
+                        if !panels.isEmpty, !panels[index].name.isEmpty { Text(panels[index].name).font(.custom("Helvetica", size: 12)) }
+                        EmpiricalCDFView(plot: plot, inputs: run.inputs, brushing: nil, legendRange: range,
+                                         showAnnotations: false, showReferenceList: false)
+                    }
+                    parts.append(.view(AnyView(chart), keepTogether: true))
+                    appendLabels(index, range)
+                }
+            }
+        } else {
+            let columns = panels.isEmpty ? 1 : min(3, max(1, panels[0].layout.columns ?? 1))
+            for start in stride(from: 0, to: plots.count, by: columns) {
+                let end = min(start + columns, plots.count)
+                let chart = HStack(alignment: .top, spacing: 14) {
+                    ForEach(start..<end, id: \.self) { index in
+                        VStack(alignment: .leading, spacing: 5) {
+                            if !panels.isEmpty, !panels[index].name.isEmpty { Text(panels[index].name).font(.custom("Helvetica", size: 12)) }
+                            EmpiricalCDFView(plot: plots[index], inputs: run.inputs, brushing: nil,
+                                             showAnnotations: false, showReferenceList: false)
+                        }.frame(minWidth: 220, maxWidth: .infinity, alignment: .topLeading)
+                    }
+                }
+                parts.append(.view(AnyView(chart), keepTogether: true))
+                for index in start..<end { appendLabels(index, 0..<plots[index].series.count) }
+            }
+        }
+        if !first.footnotes.isEmpty { parts.append(.view(AnyView(ECDFPanelFootnotes(plot: first)), keepTogether: false)) }
+        return parts
     }
 
     private func printableFigure(_ figure: ResultOutputExport.Part, run: AnalysisRun) -> [(view: AnyView, keepTogether: Bool)] {
@@ -161,12 +229,13 @@ struct ProjectReportView<AnalysisContent: View>: View {
                             if !panels.isEmpty, !panels[index].name.isEmpty { Text(panels[index].name).font(.custom("Helvetica", size: 12)) }
                             EmpiricalCDFView(plot: plots[index], inputs: run.inputs, brushing: nil,
                                               legendRange: range, showAnnotations: false)
-                        }), true))
+                        }), ECDFReferenceLabels.visible(in: plots[index]).count <= 1))
                     }
                 }
             } else {
                 for start in stride(from: 0, to: plots.count, by: columns) {
                     let end = min(start + columns, plots.count)
+                    let keepTogether = !plots[start..<end].contains { ECDFReferenceLabels.visible(in: $0).count > 1 }
                     parts.append((AnyView(HStack(alignment: .top, spacing: 14) {
                         ForEach(start..<end, id: \.self) { index in
                             VStack(alignment: .leading, spacing: 5) {
@@ -174,7 +243,7 @@ struct ProjectReportView<AnalysisContent: View>: View {
                                 EmpiricalCDFView(plot: plots[index], inputs: run.inputs, brushing: nil, showAnnotations: false)
                             }.frame(minWidth: 220, maxWidth: .infinity, alignment: .topLeading)
                         }
-                    }), true))
+                    }), keepTogether))
                 }
             }
             if !first.footnotes.isEmpty { parts.append((AnyView(ECDFPanelFootnotes(plot: first)), false)) }

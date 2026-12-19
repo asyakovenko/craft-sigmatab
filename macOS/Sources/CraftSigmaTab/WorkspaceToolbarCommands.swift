@@ -10,6 +10,14 @@ struct WorkspaceToolbarCommands: Commands {
     private var router: WorkspaceToolbarRouter { .init(workspace: workspace, openWindow: openWindow) }
 
     var body: some Commands {
+        CommandGroup(after: .pasteboard) {
+            Button("Найти на листе…") { router.run(.command(.find)) }
+                .keyboardShortcut("f")
+                .disabled(!router.canRun(.command(.find)))
+            Button("Найти далее") { router.run(.command(.findNext)) }
+                .keyboardShortcut("g")
+                .disabled(!router.canRun(.command(.findNext)))
+        }
         CommandGroup(after: .sidebar) {
             Menu("Панели инструментов") {
                 ForEach(WorkspaceToolbar.allCases) { toolbar in

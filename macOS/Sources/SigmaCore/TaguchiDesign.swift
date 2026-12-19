@@ -129,8 +129,9 @@ public enum TaguchiDesign {
 
     public static func factorLabel(_ index: Int) -> String {
         let alphabet = Array("ABCDEFGHJKLMNOPQRSTUVWXYZ")
-        guard index >= alphabet.count else { return String(alphabet[index]) }
-        return String(alphabet[(index / alphabet.count) - 1]) + String(alphabet[index % alphabet.count])
+        let label = alphabet[index % alphabet.count]
+        guard index >= alphabet.count else { return String(label) }
+        return String(repeating: label.lowercased(), count: 2)
     }
 
     static func validLevels(_ values: [Cell], kind: Column.Kind, maximum: Int = 8) -> Bool {

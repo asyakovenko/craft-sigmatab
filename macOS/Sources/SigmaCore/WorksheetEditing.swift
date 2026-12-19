@@ -278,6 +278,10 @@ extension Worksheet {
                     }
                     parsed = cell
                 } else { parsed = try Self.cellValue(value, for: column) }
+                if parsed == .missing, !value.isEmpty, column.kind != .text,
+                   sourceKinds?.count == width, sourceKinds?[source] == .text {
+                    throw SigmaError.invalid("В столбце «\(column.name)» текст станет пропуском. Выберите текстовый столбец.")
+                }
                 column.values[row] = parsed
                 Self.applyPercentageFormat(value, to: &column, whenEmpty: wasEmpty)
                 if parsed != .missing { wasEmpty = false }
@@ -303,7 +307,7 @@ extension Worksheet {
         recordColumnEdit([column.id])
     }
 
-    private mutating func recordColumnEdit(_ ids: [String]?) {
+    fileprivate mutating func recordColumnEdit(_ ids: [String]?) {
         let previous = dataRevision
         dataRevision = UUID()
         guard let ids, let design = minitabIdentity?.stockDesign, design.compatibleRevision == previous else { return }
@@ -329,6 +333,31 @@ extension Worksheet {
             }
         }
         rowCount += count
+        dataRevision = UUID()
+    }
+
+    public mutating func insertCells(rows: IndexSet, columns ids: [String]) throws {
+        guard let start = rows.first, let last = rows.last, last < rowCount,
+              rows.count == last - start + 1, !ids.isEmpty, Set(ids).count == ids.count else {
+            throw SigmaError.invalid("Выберите непрерывный диапазон ячеек для вставки.")
+        }
+        let indices = try ids.map { id in
+            try requireUnassigned(id)
+            return try columnIndex(id)
+        }
+        let end = indices.map { columns[$0].dataRowCount }.max() ?? 0
+        guard end > start else { return }
+        let growth = max(0, rows.count - (rowCount - end))
+        try insertRows(count: growth, at: rowCount)
+        let blanks = Array(repeating: Cell.missing, count: rows.count)
+        for index in indices {
+            // Only trailing padding is removed. The longest shifted column determines growth.
+            columns[index].values.removeLast(rows.count)
+            columns[index].values.insert(contentsOf: blanks, at: start)
+            if let stored = columns[index].storedRowCount, stored > start {
+                columns[index].storedRowCount = stored + rows.count
+            }
+        }
         dataRevision = UUID()
     }
 
@@ -379,6 +408,25 @@ extension Worksheet {
         let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
         columns.append(Column(id: id, name: label.isEmpty ? id : label, kind: kind,
                               values: Array(repeating: .missing, count: rowCount)))
+        dataRevision = UUID()
+    }
+
+    public mutating func moveColumns(_ ids: Set<String>, before destination: String?) throws {
+        let moving = columns.filter { ids.contains($0.id) }
+        guard !ids.isEmpty, moving.count == ids.count else {
+            throw SigmaError.invalid("Выберите существующие столбцы для перемещения.")
+        }
+        var remaining = columns.filter { !ids.contains($0.id) }
+        if let destination {
+            guard let index = remaining.firstIndex(where: { $0.id == destination }) else {
+                throw SigmaError.invalid("Выберите столбец назначения вне перемещаемой группы.")
+            }
+            remaining.insert(contentsOf: moving, at: index)
+        } else {
+            remaining.append(contentsOf: moving)
+        }
+        guard !zip(columns, remaining).allSatisfy({ $0.id == $1.id }) else { return }
+        columns = remaining
         dataRevision = UUID()
     }
 
@@ -661,18 +709,34 @@ extension Workbook {
                 sheet.dataRevision = previous.dataRevision
             }
         }
+        if sheet.dataRevision == previous.dataRevision {
+            let constantIDs = Set(previous.constants?.keys.map { $0 } ?? [])
+                .union(sheet.constants?.keys.map { $0 } ?? [])
+            let changedExisting = constantIDs.contains { id in
+                guard let old = previous.resolvedConstant(id) else { return false }
+                guard let current = sheet.resolvedConstant(id) else { return true }
+                return old.value != current.value || old.text != current.text
+            }
+            if changedExisting {
+                let settings = sheet.minitabIdentity?.taguchiSettings
+                sheet.recordColumnEdit([])
+                if let settings, settings.compatibleRevision == previous.dataRevision {
+                    sheet.minitabIdentity?.taguchiSettings?.compatibleRevision = sheet.dataRevision
+                }
+            }
+        }
         var replacement = sheets
         replacement[index] = sheet
         try Self.checkDimensions(replacement)
         sheets = replacement
     }
 
-    mutating func setFormulaCalculation(manual: Bool, cancellation: () throws -> Void) throws {
+    public mutating func setFormulaCalculation(manual: Bool, cancellation: () throws -> Void) throws {
         if !manual { try recalculateFormulas(cancellation: cancellation) }
         manualFormulaCalculation = manual ? true : nil
     }
 
-    mutating func recalculateFormulas(cancellation: () throws -> Void) throws {
+    public mutating func recalculateFormulas(cancellation: () throws -> Void) throws {
         let calculated = try sheets.map { sheet in
             var draft = sheet
             try draft.refreshFormulas(previous: sheet, manual: false, recalculateAll: true, cancellation: cancellation)

@@ -3,6 +3,40 @@ import CryptoKit
 @testable import SigmaCore
 
 final class BinnedScatterPlotTests: XCTestCase {
+    func testSmallNativeBinnedScatterUsesTheSavedGrid() throws {
+        let cycles = [12.1, 11.6, 12.4, 11.9, 12.7, 11.8, 12.2, 12.1, 11.4, 12.6, 12, 11.7,
+                      11.6, 11.7, 11.2, 11.5, 11.9, 11.3, 11.8, 11.4, 11.7, 11, 11.2, 11.6]
+        let column = Column(id: "C1", name: "Cycle time", kind: .numeric, values: cycles.map(Cell.number))
+        let sample = Column(id: "C2", name: "Sample", kind: .numeric,
+                            values: [11, 12.1, 11.6, 12.4, 11.9, 12.7, 11.8, 12.7].map(Cell.number))
+        let sheet = Worksheet(id: 0, name: "Cycles", rowCount: cycles.count, columns: [column, sample])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let command = "NPLOT C1 * C1 C2 * C2;\nBINNED"
+        let result = try SessionCommands.execute(command + ".", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let plots = result.reports.flatMap { BinnedScatterPlot.plots(in: $0.minitabTables ?? []).map(\.plot) }
+        XCTAssertEqual(plots.count, 2)
+        let plot = try XCTUnwrap(plots.first)
+        let samplePlot = try XCTUnwrap(plots.last)
+        XCTAssertEqual([plot.x.lower, plot.y.lower], [11, 11])
+        XCTAssertEqual([plot.x.step, plot.y.step], [0.2, 0.2])
+        XCTAssertEqual([plot.x.count, plot.y.count], [9, 9])
+        XCTAssertEqual(plot.bins.map(\.x), Array(0..<9))
+        XCTAssertEqual(plot.bins.map(\.y), Array(0..<9))
+        XCTAssertEqual(plot.bins.map(\.count), [1, 3, 3, 6, 4, 3, 1, 1, 2])
+        XCTAssertEqual(samplePlot.x.lower, 10.8)
+        XCTAssertEqual(samplePlot.x.step, 0.4)
+        XCTAssertEqual(samplePlot.x.count, 5)
+
+        let shared = try SessionCommands.execute(command + ";\nGRADIENT;\nDIVERGING;\nSAME 1 2.",
+                                                 workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(shared.issue)
+        let sharedPlots = shared.reports.flatMap { BinnedScatterPlot.plots(in: $0.minitabTables ?? []).map(\.plot) }
+        XCTAssertEqual(sharedPlots.count, 2)
+        XCTAssertTrue(sharedPlots.allSatisfy { $0.x.lower == 11 && $0.x.step == 0.2 && $0.x.count == 9 })
+        XCTAssertTrue(sharedPlots.allSatisfy { $0.y.lower == 11 && $0.y.step == 0.2 && $0.y.count == 9 })
+    }
+
     func testOversizedCrossProductStopsBeforeBuildingGraphs() throws {
         let book = try DelimitedWorkbook.read(Data("X,Y\n1,2".utf8), name: "Large")
         let ys = Array(repeating: "C2", count: 232).joined(separator: " ")
@@ -19,7 +53,9 @@ final class BinnedScatterPlotTests: XCTestCase {
     }
 
     func testBinnedCommandAcceptsPairsAndColorVariable() throws {
-        let book = try DelimitedWorkbook.read(Data("X,Y,Color\n0,0,2\n1,1,4\n1,1,6\n2,4,8".utf8), name: "Bins")
+        let book = try DelimitedWorkbook.read(
+            Data("X,Y,Color\n0,0,2\n1,1,4\n1,1,6\n2,4,8\n1,1,\n100,100,".utf8), name: "Bins"
+        )
         let result = try SessionCommands.execute("NPLOT C2*C1;\nBINNED;\nMEAN C3;\nGRADIENT;\nSEQUENTIAL 1.",
                                                  workbook: book, sheetID: 0)
         XCTAssertNil(result.issue)
@@ -27,6 +63,7 @@ final class BinnedScatterPlotTests: XCTestCase {
         XCTAssertEqual(result.reports.first?.minitabSourceColumns, ["C2", "C1", "C3"])
         let plot = try XCTUnwrap(BinnedScatterPlot.plots(in: result.reports.first?.minitabTables ?? []).first?.plot)
         XCTAssertEqual(plot.observations, 4)
+        XCTAssertEqual([plot.x.upper, plot.y.upper], [2, 4])
         XCTAssertEqual(plot.bins.first { $0.count == 2 }?.value, 5)
         XCTAssertEqual(plot.gradient, .ascending)
         XCTAssertEqual(plot.colorRange, 2...8)
@@ -51,7 +88,8 @@ final class BinnedScatterPlotTests: XCTestCase {
         XCTAssertEqual(result.reports.count, 2)
         let panels = result.reports.flatMap { BinnedScatterPlot.plots(in: $0.minitabTables ?? []).map(\.plot) }
         XCTAssertEqual(panels.count, 10)
-        XCTAssertTrue(panels.allSatisfy { $0.x.logBase == 10 && $0.y.lower == 1 && $0.y.upper == 30 })
+        XCTAssertTrue(panels.allSatisfy { $0.x.logBase == 10 && $0.x.step == 0.5 && $0.x.count == 4 })
+        XCTAssertTrue(panels.allSatisfy { $0.y.lower == 0 && $0.y.step == 10 && $0.y.count == 3 })
         XCTAssertTrue(panels.allSatisfy { $0.colorRange == 1...2 })
         XCTAssertTrue(panels.contains { $0.panel == "Group = —" })
         let project = SigmaProject(workbook: result.workbook, runs: result.reports)

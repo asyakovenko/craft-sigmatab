@@ -155,10 +155,12 @@ public struct ContourPlot: Sendable {
     }
 
     private static func contourLevels(_ values: [Double], requested: Int?) throws -> [Double] {
-        let low = values.min()!, high = values.max()!
+        let count = requested ?? 5
+        guard (2...11).contains(count), let low = values.min(), let high = values.max() else {
+            throw Statistics.rangeError
+        }
         let range = high - low
         guard range.isFinite else { throw Statistics.rangeError }
-        let count = requested ?? 5
         if low == high {
             let span = max(abs(low) * 0.05, 1)
             return (0..<count).map { low + span * (Double($0) / Double(count - 1) - 0.5) }
@@ -181,6 +183,12 @@ public struct ContourPlot: Sendable {
 
     static func fitted(response: String, x: Column, y: Column, mesh: FittedGraphMesh,
                        probability: Bool, settings: Settings, designPoints: [Sample] = []) throws -> ContourPlot {
+        guard FittedGraphMesh.validAxis(mesh.xs), FittedGraphMesh.validAxis(mesh.ys),
+              mesh.ys.count <= WorkbookReading.maxCells / mesh.xs.count,
+              mesh.values.count == mesh.ys.count,
+              mesh.values.allSatisfy({ $0.count == mesh.xs.count && $0.allSatisfy(\.isFinite) }) else {
+            throw Statistics.rangeError
+        }
         var options = settings
         if options.levels == nil {
             let values = mesh.values.flatMap { $0 }
@@ -247,7 +255,15 @@ public struct ContourPlot: Sendable {
         }
         guard !samples.isEmpty else { throw invalid }
         var options = settings
-        if settings.levels == nil { options.levels = try contourLevels(samples.map(\.z), requested: settings.levelCount) }
+        if settings.levels == nil {
+            let values = samples.map(\.z)
+            if settings.levelCount == nil, let low = values.min(), let high = values.max(),
+               let levels = GraphTickSelection.contourLevels(in: low...high), validLevels(levels) {
+                options.levels = levels
+            } else {
+                options.levels = try contourLevels(values, requested: settings.levelCount)
+            }
+        }
         guard options.levels.map(validLevels) == true, (2...200).contains(options.xMesh), (2...200).contains(options.yMesh),
               (1...12).contains(options.distancePower), options.colors.count <= 12, options.colors.allSatisfy(BubblePlot.validColor),
               options.showsArea || options.showsLines || options.showsSymbols else {

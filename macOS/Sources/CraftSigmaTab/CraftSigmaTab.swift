@@ -43,7 +43,20 @@ struct CraftSigmaTabApp: App {
             }
         } catch {
             alert.messageText = "Не удалось проверить обновления"
-            alert.informativeText = "Проверьте подключение к интернету и повторите попытку."
+            alert.informativeText = switch error {
+            case ReleaseUpdate.CheckError.invalidInstalledVersion:
+                "Не удалось определить номер установленной версии Craft SigmaTab."
+            case ReleaseUpdate.CheckError.noCompatibleRelease:
+                "В каталоге нет совместимого выпуска для этого Mac."
+            case is DecodingError:
+                "Не удалось прочитать каталог выпусков. Формат ответа GitHub не распознан."
+            case let urlError as URLError where urlError.code == .notConnectedToInternet:
+                "Проверьте подключение к интернету и повторите попытку."
+            case let urlError as URLError where urlError.code == .timedOut:
+                "Истекло время ожидания ответа GitHub. Повторите попытку позже."
+            default:
+                "Не удалось получить каталог выпусков с GitHub. Повторите попытку позже."
+            }
             alert.runModal()
         }
     }
@@ -78,17 +91,20 @@ struct CraftSigmaTabApp: App {
             WorkspaceView(workspace: workspace)
                 .frame(minWidth: 930, minHeight: 580)
                 .sheet(isPresented: $workspace.showsProjectDescription) {
-                    DescriptionForm(title: "Описание проекта", description: workspace.project?.workbook.projectDescription ?? .init()) { description in
-                        workspace.changeWorkbook("Описание проекта") { book in
-                            book.projectDescription = description == .init() ? nil : description
-                            return workspace.activeSheetID
+                    if let book = workspace.project?.workbook {
+                        DescriptionForm.project(book, projectURL: workspace.projectURL) { [projectID = workspace.projectID] description in
+                            guard workspace.projectID == projectID else { return }
+                            workspace.changeWorkbook("Описание проекта") { book in
+                                book.projectDescription = description == .init() ? nil : description
+                                return workspace.activeSheetID
+                            }
                         }
                     }
                 }
                 .sheet(item: $describedWorksheet) { destination in
                     if workspace.projectID == destination.id,
                        let sheet = workspace.project?.workbook.sheets.first(where: { $0.id == destination.sheetID }) {
-                        DescriptionForm(title: "Описание · " + sheet.name, description: sheet.sheetDescription) { description in
+                        DescriptionForm.worksheet(sheet, projectURL: workspace.projectURL) { description in
                             guard workspace.projectID == destination.id else { return }
                             workspace.editSheet(sheet.id, action: "Описание листа") { $0.sheetDescription = description }
                         }
@@ -245,6 +261,8 @@ struct CraftSigmaTabApp: App {
                     Button("CSV…") { workspace.exportDelimited(tabSeparated: false) }
                     Button("TSV…") { workspace.exportDelimited(tabSeparated: true) }
                 }.disabled(workspace.activeSheet?.columns.isEmpty != false || workspace.loading)
+                Button("Экспортировать книгу Excel…", action: workspace.exportExcelWorkbook)
+                    .disabled(workspace.project?.workbook.sheets.isEmpty != false || workspace.loading || workspace.sessionTask != nil)
                 Button("Экспортировать лист Minitab…", action: workspace.exportMinitabWorksheet)
                     .disabled(workspace.activeSheet == nil || workspace.loading)
                 Button("Экспортировать проект Minitab…", action: workspace.exportMinitabProject)
@@ -289,6 +307,9 @@ struct CraftSigmaTabApp: App {
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Очистить ячейки") {
                     NSApp.sendAction(#selector(WorksheetTableView.clearCells(_:)), to: nil, from: nil)
+                }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Удалить ячейки") {
+                    NSApp.sendAction(#selector(WorksheetTableView.deleteCells(_:)), to: nil, from: nil)
                 }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Изменить последний диалог", action: openWindow.reopen)
                     .keyboardShortcut("e", modifiers: .control)
@@ -362,10 +383,15 @@ struct CraftSigmaTabApp: App {
                 }
                 Menu("Регрессия") {
                     Menu("Регрессия") {
-                        Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id:"MOVERCONT") } }
-                        Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots") } }
+                        Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "predict-linear") } }
+                        Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id: "regression-factorial-plots") } }
+                        Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-linear") } }
+                        Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-linear") } }
+                        Button(OverlaidContour.title + "…") { if workspace.commitEditing() { openWindow(id: "MOVERCONT") } }
+                        Button(ResponseOptimizer.title + "…") { if workspace.commitEditing() { openWindow(id: "MMOPT-linear") } }
                     }
                     Menu("Бинарная логистическая регрессия") {
+                        Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "predict-binary") } }
                         Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-binary") } }
                         Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-binary") } }
                         Button(ResponseOptimizer.title + "…") { if workspace.commitEditing() { openWindow(id: "MMOPT-binary") } }
@@ -373,6 +399,7 @@ struct CraftSigmaTabApp: App {
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id:"regression-factorial-plots-binary") } }
                     }
                     Menu("Регрессия Пуассона") {
+                        Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "predict-poisson") } }
                         Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-poisson") } }
                         Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-poisson") } }
                         Button(ResponseOptimizer.title + "…") { if workspace.commitEditing() { openWindow(id: "MMOPT-poisson") } }
@@ -403,6 +430,8 @@ struct CraftSigmaTabApp: App {
                 Menu("Дисперсионный анализ") {
                     Button(AnalysisOfMeans.title + "…") { if workspace.commitEditing() { openWindow(id: "ANOM") } }
                     Menu("Общая линейная модель") {
+                        Button("Сравнение средних…") { if workspace.commitEditing() { openWindow(id: "compare-glm") } }
+                        Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "predict-glm") } }
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id: "regression-factorial-plots-glm") } }
                         Button(ContourPlot.title + "…") { if workspace.commitEditing() { openWindow(id: "RMCONTOUR-glm") } }
                         Button(ScatterPlot3D.surfaceTitle + "…") { if workspace.commitEditing() { openWindow(id: "MSURFACE-glm") } }
@@ -410,6 +439,8 @@ struct CraftSigmaTabApp: App {
                         Button(ResponseOptimizer.title + "…") { if workspace.commitEditing() { openWindow(id: "MMOPT-glm") } }
                     }
                     Menu("Модель со смешанными эффектами") {
+                        Button("Сравнение средних…") { if workspace.commitEditing() { openWindow(id: "compare-mixed") } }
+                        Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "predict-mixed") } }
                         Button("Факторные графики…") { if workspace.commitEditing() { openWindow(id: "factorial-plots-mixed") } }
                     }
                     Button(GeneralMANOVA.title + "…") { if workspace.commitEditing() { openWindow(id: "MANOVA") } }
@@ -477,6 +508,7 @@ struct CraftSigmaTabApp: App {
                         Button(ExistingFactorialDesign.screeningTitle + "…") {
                             if workspace.commitEditing() { openWindow(id: "CDSD") }
                         }
+                        Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "predict-screening") } }
                         Button(FactorialEffectsPlot.screeningTitle + "…") {
                             if workspace.commitEditing() { openWindow(id: "factorial-plots-screening") }
                         }
@@ -503,6 +535,7 @@ struct CraftSigmaTabApp: App {
                         Button(OptimalFactorialDesign.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "OPTDES-factorial") }
                         }
+                        Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "predict-factorial") } }
                         Button(FactorialCubePlot.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "factorial-cube") }
                         }
@@ -520,11 +553,21 @@ struct CraftSigmaTabApp: App {
                         }
                     }
                     Menu("Поверхности отклика") {
+                        Button("Прогноз…") { if workspace.commitEditing() { openWindow(id: "predict-surface") } }
+                        Button(FactorialEffectsPlot.surfaceTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "factorial-plots-response-surface") }
+                        }
+                        Button(ContourPlot.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "response-surface-contour") }
+                        }
+                        Button(ScatterPlot3D.surfaceTitle + "…") {
+                            if workspace.commitEditing() { openWindow(id: "response-surface-3d") }
+                        }
                         Button(OverlaidContour.title + "…") {
                             if workspace.commitEditing() { openWindow(id: "response-surface-overlaid-contour") }
                         }
-                        Button(FactorialEffectsPlot.surfaceTitle + "…") {
-                            if workspace.commitEditing() { openWindow(id: "factorial-plots-response-surface") }
+                        Button(ResponseOptimizer.title + "…") {
+                            if workspace.commitEditing() { openWindow(id: "MMOPT-surface") }
                         }
                         Button(BinaryFactorialAnalysis.surfaceTitle + "…") {
                             if workspace.commitEditing() { openWindow(id: "BRSREG") }
@@ -785,6 +828,10 @@ struct CraftSigmaTabApp: App {
                 .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
             }
             CommandMenu("Вычисления") {
+                Button("Назначить формулу столбцу…") {
+                    if workspace.commitEditing() { openWindow(id: "assign-column-formula") }
+                }
+                .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button("Калькулятор…") {
                     if workspace.commitEditing() { openWindow(id: "calculator") }
                 }
@@ -884,15 +931,8 @@ struct CraftSigmaTabApp: App {
             WorkspaceToolbarCommands(workspace: workspace, openWindow: presentWindow)
             CommandGroup(replacing: .help) {
                 Button("Справка Craft SigmaTab") { presentWindow(id: "craft-help") }
-                Button("Сообщить о проблеме") {
-                    guard let page = URL(string: "https://gitverse.ru/ayakovenko/craft-sigmatab/issues") else { return }
-                    if !NSWorkspace.shared.open(page) {
-                        let alert = NSAlert()
-                        alert.messageText = "Не удалось открыть страницу проекта"
-                        alert.informativeText = page.absoluteString
-                        alert.runModal()
-                    }
-                }
+                    .keyboardShortcut(KeyEquivalent("\u{F704}"), modifiers: .shift) // Shift-F1
+                Button("Сообщить о проблеме") { presentWindow(id: "craft-report-problem") }
                 Button("Проверить обновления…") {
                     Task { await checkForUpdates() }
                 }
@@ -911,18 +951,18 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button(CARTRegression.title + "…") { presentWindow(id: "RTREE") }
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
-                Menu(TreeNetRegression.title) {
+                Menu(TreeNetRegression.menuTitle) {
                     Button("Построить модель…") { presentWindow(id: "BRTREE") }
-                    Button(TreeNetRegression.discoveryTitle + "…") { presentWindow(id: "BRTREE-predictors") }
+                    Button("Отбор предикторов…") { presentWindow(id: "BRTREE-predictors") }
                 }
                 .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
-                Button(RandomForestClassification.title + "…") { presentWindow(id: "RCFOREST") }
+                Button(RandomForestClassification.menuTitle + "…") { presentWindow(id: "RCFOREST") }
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
-                Button(RandomForestRegression.title + "…") { presentWindow(id: "RRFOREST") }
+                Button(RandomForestRegression.menuTitle + "…") { presentWindow(id: "RRFOREST") }
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Button(MARSRegression.title + "…") { presentWindow(id: "MARS") }
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
-                Menu(TreeNetClassification.title) {
+                Menu(TreeNetClassification.menuTitle) {
                     Button("Построить модель…") { presentWindow(id: "BCTREE") }
                     Button("Отбор предикторов…") { presentWindow(id: "BCTREE-predictors") }
                 }
@@ -954,6 +994,13 @@ struct CraftSigmaTabApp: App {
             CraftHelpView()
         }
         .defaultPosition(.center)
+        Window("Сообщить о проблеме", id: "craft-report-problem") {
+            CraftSupportLinks()
+                .fixedSize()
+                .padding()
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
         Window(WorksheetExternalCommandView.title, id: "worksheet-external-command") {
             WorksheetExternalCommandView()
         }
@@ -984,22 +1031,22 @@ struct CraftSigmaTabApp: App {
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-        Window(TreeNetRegression.title, id: "BRTREE") {
+        Window(TreeNetRegression.menuTitle, id: "BRTREE") {
             TreeNetRegressionWindow(workspace: workspace)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-        Window(TreeNetRegression.discoveryTitle, id: "BRTREE-predictors") {
+        Window(TreeNetRegression.predictorMenuTitle, id: "BRTREE-predictors") {
             TreeNetRegressionWindow(workspace: workspace, discoversPredictors: true)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-        Window(RandomForestClassification.title, id: "RCFOREST") {
+        Window(RandomForestClassification.menuTitle, id: "RCFOREST") {
             TreeNetRegressionWindow(workspace: workspace, classification: true, forest: true)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-        Window(RandomForestRegression.title, id: "RRFOREST") {
+        Window(RandomForestRegression.menuTitle, id: "RRFOREST") {
             TreeNetRegressionWindow(workspace: workspace, forest: true)
         }
         .windowResizability(.contentSize)
@@ -1009,12 +1056,12 @@ struct CraftSigmaTabApp: App {
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-        Window(TreeNetClassification.title, id: "BCTREE") {
+        Window(TreeNetClassification.menuTitle, id: "BCTREE") {
             TreeNetRegressionWindow(workspace: workspace, classification: true)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
-        Window(TreeNetClassification.discoveryTitle, id: "BCTREE-predictors") {
+        Window(TreeNetClassification.predictorMenuTitle, id: "BCTREE-predictors") {
             TreeNetRegressionWindow(workspace: workspace, discoversPredictors: true, classification: true)
         }
         .windowResizability(.contentSize)
@@ -1164,6 +1211,18 @@ struct CraftSigmaTabApp: App {
             StabilityWorksheetDialog(workspace: workspace)
                 .id(workspace.projectID)
         }.windowResizability(.contentSize)
+        Window("Контурный график регрессии", id: "RMCONTOUR-linear") {
+            OverlaidContourDialog(workspace: workspace, family: .linear, mode: .contour)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Трёхмерная поверхность регрессии", id: "MSURFACE-linear") {
+            OverlaidContourDialog(workspace: workspace, family: .linear, mode: .surface)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Оптимизация отклика регрессии", id: "MMOPT-linear") {
+            RegressionOptimizerWindow(workspace: workspace, family: .linear, windowID: "MMOPT-linear")
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         Window(OverlaidContour.title,id:"MOVERCONT") {
             OverlaidContourDialog(workspace:workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
@@ -1228,6 +1287,46 @@ struct CraftSigmaTabApp: App {
             RegressionFactorialPlotsDialog(workspace: workspace, family: .poisson)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
+        Window("Прогноз · Регрессия", id: "predict-linear") {
+            SavedModelWindow(workspace: workspace, task: .predict(.linear))
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Прогноз · Бинарная логистическая регрессия", id: "predict-binary") {
+            SavedModelWindow(workspace: workspace, task: .predict(.binary))
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Прогноз · Регрессия Пуассона", id: "predict-poisson") {
+            SavedModelWindow(workspace: workspace, task: .predict(.poisson))
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Прогноз · Общая линейная модель", id: "predict-glm") {
+            SavedModelWindow(workspace: workspace, task: .predict(.generalLinear))
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Прогноз · Смешанные эффекты", id: "predict-mixed") {
+            SavedModelWindow(workspace: workspace, task: .predictMixed)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Прогноз · Отсеивающий план", id: "predict-screening") {
+            SavedModelWindow(workspace: workspace, task: .predict(.definitiveScreening))
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Прогноз · Факторный план", id: "predict-factorial") {
+            SavedModelWindow(workspace: workspace, task: .predictFactorial)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Прогноз · Поверхность отклика", id: "predict-surface") {
+            SavedModelWindow(workspace: workspace, task: .predict(.responseSurface))
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Сравнение средних · Общая линейная модель", id: "compare-glm") {
+            SavedModelWindow(workspace: workspace, task: .compareGLM)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window("Сравнение средних · Модель со смешанными эффектами", id: "compare-mixed") {
+            SavedModelWindow(workspace: workspace, task: .compareMixed)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
         Window("Факторные графики общей линейной модели", id: "regression-factorial-plots-glm") {
             RegressionFactorialPlotsDialog(workspace: workspace, family: .generalLinear)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
@@ -1289,6 +1388,18 @@ struct CraftSigmaTabApp: App {
         }.windowResizability(.contentSize)
         Window(ResponseOptimizer.title + " · Факторный план", id: "MMOPT-factorial") {
             RegressionOptimizerWindow(workspace: workspace, windowID: "MMOPT-factorial")
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ResponseOptimizer.title + " · Поверхность отклика", id: "MMOPT-surface") {
+            RegressionOptimizerWindow(workspace: workspace, family: .responseSurface, windowID: "MMOPT-surface")
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ContourPlot.title, id: "response-surface-contour") {
+            OverlaidContourDialog(workspace: workspace, family: .responseSurface, mode: .contour)
+                .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
+        }.windowResizability(.contentSize)
+        Window(ScatterPlot3D.surfaceTitle, id: "response-surface-3d") {
+            OverlaidContourDialog(workspace: workspace, family: .responseSurface, mode: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
         Window(OverlaidContour.title, id: "response-surface-overlaid-contour") {
@@ -1585,6 +1696,11 @@ struct CraftSigmaTabApp: App {
             StandardizeDialog(workspace: workspace)
         }
         .windowResizability(.contentSize)
+        Window("Назначить формулу столбцу", id: "assign-column-formula") {
+            CalculatorDialog(workspace: workspace, columnFormula: true)
+                .id("\(workspace.projectID)-\(workspace.activeSheetID ?? -1)")
+        }
+        .windowResizability(.contentSize)
         Window("Калькулятор", id: "calculator") {
             CalculatorDialog(workspace: workspace)
         }
@@ -1699,7 +1815,7 @@ final class Workspace {
     var preferences: ApplicationPreferences { preferenceProfiles.effective }
 
     func savePreferenceProfiles(_ profiles: PreferenceProfiles) throws {
-        let data = try JSONEncoder().encode(profiles)
+        let data = try profiles.encodedForStorage()
         UserDefaults.standard.set(data, forKey: Self.preferenceProfilesKey)
         preferenceProfiles = profiles
     }
@@ -1714,7 +1830,12 @@ final class Workspace {
     private static let projectType = UTType(exportedAs: "app.craft.sigmatab.project", conformingTo: .json)
     var project: SigmaProject?
     var projectID = UUID() {
-        didSet { if projectID != oldValue { timeSeriesCursors.removeAll() } }
+        didSet {
+            if projectID != oldValue {
+                timeSeriesCursors.removeAll()
+                showsProjectDescription = false
+            }
+        }
     }
     private var timeSeriesCursors: [UUID: [String: Int]] = [:]
     private var brushedSelections: [Int: SessionCommands.BrushedSelection] = [:]
@@ -1983,6 +2104,9 @@ final class Workspace {
         do {
             var workbook = Workbook(name: "Новый проект", sheets: [])
             _ = try workbook.addSheet(name: "Лист 1")
+            if preferences.automaticFormulas == false {
+                try workbook.setFormulaCalculation(manual: true, cancellation: {})
+            }
             load(SigmaProject(workbook: workbook), url: nil)
         } catch { self.error = error.localizedDescription }
     }
@@ -2149,26 +2273,37 @@ final class Workspace {
     @discardableResult
     func save(asCopy: Bool = false) -> Bool {
         guard commitEditing() else { return false }
-        guard let project else { return false }
-        let target: URL
+        guard let name = project?.workbook.name else { return false }
+        let savingID = projectID
+        let selected: URL
         if let projectURL, !asCopy {
-            target = projectURL
+            selected = projectURL
         } else {
             let panel = NSSavePanel()
             panel.title = "Сохранить проект Craft SigmaTab"
             panel.directoryURL = configuredDirectory(preferences.fileDirectory)
             panel.allowedContentTypes = [Self.projectType]
-            panel.nameFieldStringValue = project.workbook.name + ".sigmatab"
+            panel.nameFieldStringValue = name + ".sigmatab"
             guard panel.runModal() == .OK, let url = panel.url else { return false }
-            target = url.pathExtension.isEmpty ? url.appendingPathExtension("sigmatab") : url
+            selected = url
         }
+        let target = selected.pathExtension.isEmpty ? selected.appendingPathExtension("sigmatab") : selected
         guard target.pathExtension.lowercased() == "sigmatab" else {
             error = "Сохранять можно только в файл .sigmatab."
             return false
         }
+        guard savingID == projectID, var snapshot = project else { return false }
         do {
-            let data = try fileProtection?.encode(project) ?? project.encode()
-            try data.write(to: target, options: .atomic)
+            if preferences.calculateBeforeSaving == true {
+                try snapshot.workbook.recalculateFormulas(cancellation: {})
+            }
+            let data = try fileProtection?.encode(snapshot) ?? snapshot.encode()
+            try Self.writeDocument(data, to: target, selected: selected)
+            if let current = project, snapshot.workbook != current.workbook {
+                let previousSelection = selection
+                applyWorkbook(snapshot.workbook, focus: activeSheetID, action: "Пересчитать формулы перед сохранением")
+                selection = previousSelection
+            }
             projectURL = target
             dirty = false
             rememberRecentFile(target)
@@ -2204,6 +2339,14 @@ final class Workspace {
         }
     }
 
+    func exportExcelWorkbook() {
+        guard !loading, sessionTask == nil, commitEditing(), let workbook = project?.workbook, !workbook.sheets.isEmpty else { return }
+        exportFile(name: workbook.name, suffix: "xlsx", title: "Экспорт книги Excel",
+                   details: ["В книгу войдут все листы в порядке проекта, с заголовками и значениями формул."]) {
+            try ExcelWorksheetWriting.encode(workbook.sheets)
+        }
+    }
+
     func exportMinitabWorksheet() {
         guard !loading, commitEditing(), let sheet = activeSheet, let project else { return }
         do { try MinitabWorksheetWriting.validateExport(sheet) }
@@ -2232,7 +2375,7 @@ final class Workspace {
         guard !loading, commitEditing(), let project else { return }
         do { try MinitabProjectWriting.validateExport(project) }
         catch { self.error = error.localizedDescription; return }
-        var details = ["Проверенные файлы MPX пока не открываются в Minitab 22.6. Сохраните также проект в формате .sigmatab.",
+        var details = ["Часть ранее проверенных файлов MPX открывалась в Minitab 22.6, но полная совместимость ещё не подтверждена. Сохраните также проект в формате .sigmatab.",
                        "MPX сохраняет листы, историю команд, таблицы результатов и поддерживаемые графики."]
         if project.workbook.sheets.contains(where: { $0.formulas?.isEmpty == false }) {
             details.append("В файл войдут назначенные формулы, их значения и режим пересчёта.")
@@ -2385,6 +2528,23 @@ final class Workspace {
         return ext == suffix || (suffix == "html" && ext == "htm") ? url : url.appendingPathExtension(suffix)
     }
 
+    nonisolated static func writeDocument(_ data: Data, to target: URL, selected: URL) throws {
+        guard target != selected else {
+            try data.write(to: target, options: .atomic)
+            return
+        }
+        // The save panel did not confirm replacement at the suffixed path.
+        let temporary = target.deletingLastPathComponent().appendingPathComponent(".sigmatab-\(UUID().uuidString).tmp")
+        try data.write(to: temporary, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard renamex_np(temporary.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
+            if errno == EEXIST {
+                throw SigmaError.invalid("Файл «\(target.lastPathComponent)» уже существует. Выберите его явно для замены или укажите другое имя.")
+            }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
     private func exportFile(name: String, suffix: String, title: String, details: [String],
                                encode: @escaping @Sendable () throws -> Data) {
         let panel = NSSavePanel()
@@ -2402,7 +2562,7 @@ final class Workspace {
             defer { loading = false }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try encode().write(to: target, options: .atomic)
+                    try Self.writeDocument(encode(), to: target, selected: url)
                 }.value
             } catch {
                 self.error = "Не удалось создать файл \(suffix.uppercased()). \(error.localizedDescription)"
@@ -2592,8 +2752,20 @@ final class Workspace {
         runSession(sessionInput, execDirectory: directory)
     }
 
+    // Alternatives resolve the first matching object number but allocate new IDs across all reports.
+    nonisolated static func alternativeModels(_ runs: [AnalysisRun], sourceID: UUID) throws -> [AnalysisRun] {
+        guard let index = runs.firstIndex(where: { $0.id == sourceID }) else {
+            throw SigmaError.invalid("Исходный отчёт больше недоступен. Выберите модель заново.")
+        }
+        if index == 0 { return runs }
+        var ordered = runs
+        let source = ordered.remove(at: index)
+        ordered.insert(source, at: 0)
+        return ordered
+    }
+
     func runSession(_ text: String, action: String = "Команды сессии", newSheet: String? = nil,
-                    modelIDs: Set<UUID>? = nil, execDirectory: URL? = nil) {
+                    modelIDs: Set<UUID>? = nil, alternativeSourceID: UUID? = nil, execDirectory: URL? = nil) {
         if let sessionTask {
             sessionTask.cancel()
             return
@@ -2619,7 +2791,10 @@ final class Workspace {
                 } else {
                     inputID = sheet.id
                 }
-                let models = modelIDs.map { ids in snapshot.runs.filter { ids.contains($0.id) } } ?? snapshot.runs
+                var models = modelIDs.map { ids in snapshot.runs.filter { ids.contains($0.id) } } ?? snapshot.runs
+                if let alternativeSourceID {
+                    models = try Self.alternativeModels(models, sourceID: alternativeSourceID)
+                }
                 let result = try await SessionCommands.executeInBackground(text, workbook: input, sheetID: inputID,
                                                                            availableModels: models,
                                                                            precedingHistory: snapshot.sessionHistory,

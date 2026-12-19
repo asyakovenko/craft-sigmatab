@@ -26,6 +26,33 @@ public actor ODBCImport {
         try ODBCEnvironment().names(using: "SQLDataSources")
     }
 
+    static func fileDriver(_ data: Data) throws -> String {
+        let utf16 = data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF])
+        guard data.count <= 65_536, !utf16 || data.count.isMultiple(of: 2),
+              let text = String(data: data, encoding: utf16 ? .utf16 : .utf8), !text.contains("\0") else {
+            throw SigmaError.invalid("Не удалось прочитать файл источника ODBC.")
+        }
+
+        var inODBC = false
+        var drivers: [String] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            let value = line.trimmingCharacters(in: .whitespaces)
+            if value.hasPrefix("[") { inODBC = value.lowercased() == "[odbc]"; continue }
+            guard inODBC else { continue }
+            let parts = value.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2 else { continue }
+            let key = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
+            if ["driver64", "setup", "setup64", "filedsn", "savefile"].contains(key) {
+                throw SigmaError.invalid("В файле DSN обнаружен недопустимый параметр ODBC.")
+            }
+            if key == "driver" { drivers.append(parts[1].trimmingCharacters(in: .whitespaces)) }
+        }
+        guard drivers.count == 1, !drivers[0].isEmpty else {
+            throw SigmaError.invalid("Укажите в файле DSN имя зарегистрированного драйвера ODBC.")
+        }
+        return drivers[0]
+    }
+
     public func tables() throws -> [Table] {
         try connection.statement { statement in
             let tables: @convention(c) (Handle?, UnsafeRawPointer?, Int16, UnsafeRawPointer?, Int16,
@@ -205,26 +232,9 @@ private final class ODBCEnvironment {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let data = try file.read(upToCount: 65_537) ?? Data()
-        guard data.count <= 65_536, let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
-            throw SigmaError.invalid("Не удалось прочитать файл источника ODBC.")
-        }
-
-        var inODBC = false
-        var drivers: [String] = []
-        for line in text.split(whereSeparator: \.isNewline) {
-            let value = line.trimmingCharacters(in: .whitespaces)
-            if value.hasPrefix("[") { inODBC = value.lowercased() == "[odbc]"; continue }
-            guard inODBC else { continue }
-            let parts = value.split(separator: "=", maxSplits: 1)
-            guard parts.count == 2 else { continue }
-            let key = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
-            if ["driver64", "setup", "setup64", "filedsn", "savefile"].contains(key) {
-                throw SigmaError.invalid("В файле DSN обнаружен недопустимый параметр ODBC.")
-            }
-            if key == "driver" { drivers.append(parts[1].trimmingCharacters(in: .whitespaces)) }
-        }
+        let driver = try ODBCImport.fileDriver(data)
         let installed = try names(using: "SQLDrivers")
-        guard drivers.count == 1, installed.contains(where: { $0.caseInsensitiveCompare(drivers[0]) == .orderedSame }) else {
+        guard installed.contains(where: { $0.caseInsensitiveCompare(driver) == .orderedSame }) else {
             throw SigmaError.invalid("Укажите в файле DSN имя зарегистрированного драйвера ODBC.")
         }
     }

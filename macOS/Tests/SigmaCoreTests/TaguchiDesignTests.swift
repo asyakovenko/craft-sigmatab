@@ -2,6 +2,66 @@ import XCTest
 @testable import SigmaCore
 
 final class TaguchiDesignTests: XCTestCase {
+    func testMinitabFactorLevelsRespectDecimalCommaWithoutBreakingListsOrText() throws {
+        func factor(_ source: String, levels: Any) throws -> MinitabTaguchiDesignFormat.RawDesign.Factor {
+            let object: [String: Any] = ["ColumnID": 1, "LevelVals": source, "LevelValsFiltered": source,
+                                         "Column": "1", "Levels": levels]
+            return try JSONDecoder().decode(MinitabTaguchiDesignFormat.RawDesign.Factor.self,
+                                            from: JSONSerialization.data(withJSONObject: object))
+        }
+        let numeric = Column(id: "C1", name: "A", kind: .numeric, values: [.number(1), .number(2.5)])
+        XCTAssertEqual(try factor("1,0 2,5", levels: "2").values(for: numeric, displayCoded: false), [.number(1), .number(2.5)])
+        XCTAssertEqual(try factor("1,2", levels: "2").values(for: numeric, displayCoded: false), [.number(1), .number(2)])
+        let text = Column(id: "C1", name: "A", kind: .text, values: [.text("1,0"), .text("2,5")])
+        XCTAssertEqual(try factor("\"1,0\" \"2,5\"", levels: "2").values(for: text, displayCoded: false), [.text("1,0"), .text("2,5")])
+        XCTAssertEqual(try factor("1,0 2,5", levels: "").values(for: numeric, displayCoded: false), [.number(1), .number(2.5)])
+        XCTAssertEqual(try factor("1,2", levels: 2).values(for: numeric, displayCoded: false), [.number(1), .number(2)])
+        let zeroOne = Column(id: "C1", name: "A", kind: .numeric, values: [.number(0), .number(1)])
+        XCTAssertEqual(try factor("0,0 1,0", levels: "").values(for: zeroOne, displayCoded: false), [.number(0), .number(0), .number(1), .number(0)])
+    }
+
+    func testMinitabDynamicSignalLevelsWithDecimalComma() throws {
+        var book = Workbook(name: "DOE", sheets: [])
+        let id = try book.addSheet(name: "Input")
+        let result = try SessionCommands.execute("OADESIGN 4 2 2;\nDESIGN;\nSNAME \"Signal\";\nSLEVEL 1:5/2.", workbook: book, sheetID: id)
+        XCTAssertNil(result.issue)
+        let sheet = result.worksheet
+        let layout = try XCTUnwrap(sheet.taguchiPlan)
+        let document = try MinitabTaguchiDesignFormat.encode(layout, sheet: sheet)
+        var raw = try XCTUnwrap(document["OADesign"] as? [String: Any])
+        var signal = try XCTUnwrap(raw["OASignalFactor"] as? [String: Any])
+        signal["LevelVals"] = "1,0 3,0 5,0"
+        signal["LevelValsFiltered"] = "1,0 3,0 5,0"
+        raw["OASignalFactor"] = signal
+        let decoded = try JSONDecoder().decode(MinitabTaguchiDesignFormat.RawDesign.self,
+                                               from: JSONSerialization.data(withJSONObject: raw))
+        XCTAssertEqual(decoded.layout(for: sheet.columns), layout)
+    }
+
+    func testMinitabDynamicZeroSignalLevelsWithDecimalComma() throws {
+        var book = Workbook(name: "DOE", sheets: [])
+        let id = try book.addSheet(name: "Input")
+        let result = try SessionCommands.execute("OADESIGN 4 2 2;\nDESIGN;\nSNAME \"Signal\";\nSLEVEL 0:1.", workbook: book, sheetID: id)
+        XCTAssertNil(result.issue)
+        let sheet = result.worksheet
+        let layout = try XCTUnwrap(sheet.taguchiPlan)
+        let document = try MinitabTaguchiDesignFormat.encode(layout, sheet: sheet)
+        var raw = try XCTUnwrap(document["OADesign"] as? [String: Any])
+        var signal = try XCTUnwrap(raw["OASignalFactor"] as? [String: Any])
+        signal["LevelVals"] = "0,0 1,0"
+        signal["LevelValsFiltered"] = "0,0 1,0"
+        raw["OASignalFactor"] = signal
+        let decoded = try JSONDecoder().decode(MinitabTaguchiDesignFormat.RawDesign.self,
+                                               from: JSONSerialization.data(withJSONObject: raw))
+        XCTAssertEqual(decoded.layout(for: sheet.columns), layout)
+        signal["LevelVals"] = "0,1"
+        signal["LevelValsFiltered"] = "0,1"
+        raw["OASignalFactor"] = signal
+        let commaList = try JSONDecoder().decode(MinitabTaguchiDesignFormat.RawDesign.self,
+                                                 from: JSONSerialization.data(withJSONObject: raw))
+        XCTAssertEqual(commaList.layout(for: sheet.columns), layout)
+    }
+
     func testDesignPreservesPreparedEmptyColumnsAndReusesANewSheet() throws {
         var fresh = Workbook(name: "DOE", sheets: [])
         let id = try fresh.addSheet(name: "Template")
@@ -35,6 +95,15 @@ final class TaguchiDesignTests: XCTestCase {
             XCTAssertTrue(result.issue?.contains("1–3") == true, result.issue ?? "")
             XCTAssertEqual(result.workbook, book)
         }
+    }
+
+    func testWideDesignUsesMinitabDefaultFactorLabels() throws {
+        var workbook = Workbook(name: "DOE", sheets: [])
+        let sheetID = try workbook.addSheet(name: "Input")
+        let result = try SessionCommands.execute("OADESIGN 32 2 31;\nDESIGN.", workbook: workbook, sheetID: sheetID)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.map(\.name),
+                       "A B C D E F G H J K L M N O P Q R S T U V W X Y Z aa bb cc dd ee ff".split(separator: " ").map(String.init))
     }
 
     func testAllPublishedArraysAreBalancedAndOrthogonal() throws {
@@ -178,6 +247,14 @@ final class TaguchiDesignTests: XCTestCase {
                            ["A:Material", "B:Diameter", "C:Dimples", "D:Thickness", "AB"])
         }
 
+        let beforeSettings = try XCTUnwrap(try design(XCTUnwrap(original.sheets.first))["OAAnalysis"] as? [String: Any])
+        let initialized = try SessionCommands.execute("LET K1=1", workbook: original, sheetID: 0)
+        XCTAssertNil(initialized.issue)
+        let updated = try SessionCommands.execute("LET K1=2", workbook: initialized.workbook, sheetID: 0)
+        XCTAssertNil(updated.issue)
+        let afterSettings = try XCTUnwrap(try design(updated.worksheet)["OAAnalysis"] as? [String: Any])
+        XCTAssertTrue(NSDictionary(dictionary: beforeSettings).isEqual(to: afterSettings))
+
         var changed = try XCTUnwrap(saved.workbook.sheets.first)
         try changed.editCell(row: 0, columnID: "C5", text: "999")
         let edited = try design(changed)
@@ -281,7 +358,13 @@ final class TaguchiDesignTests: XCTestCase {
             XCTAssertTrue(restored.settings.storage.isEmpty)
             XCTAssertEqual(restored.responseIDs, inputs.responseIDs)
             XCTAssertEqual(restored.settings.graphs, settings.graphs)
-            XCTAssertEqual(resultSheet.columns, withStorage.columns)
+            var columns = resultSheet.columns
+            XCTAssertEqual(columns.count, withStorage.columns.count)
+            guard columns.count == withStorage.columns.count else { continue }
+            for index in columns.indices where withStorage.columns[index].importedAutoNumericFormat == nil {
+                columns[index].importedAutoNumericFormat = nil
+            }
+            XCTAssertEqual(columns, withStorage.columns)
         }
 
         var renamed = sheet
@@ -315,6 +398,15 @@ final class TaguchiDesignTests: XCTestCase {
             let data = try XCTUnwrap(document["Data"] as? [String: Any])
             let design = try XCTUnwrap(data["DOE"] as? [String: Any])
             let settings = try XCTUnwrap(design["OAAnalysis"] as? [String: Any])
+            let withConstant = try SessionCommands.execute("LET K1=1", workbook: run.workbook, sheetID: id)
+            XCTAssertNil(withConstant.issue)
+            let changedConstant = try SessionCommands.execute("LET K1=2", workbook: withConstant.workbook, sheetID: id)
+            XCTAssertNil(changedConstant.issue)
+            let afterConstant = try MinitabWorksheetWriting.document(changedConstant.worksheet)
+            let afterData = try XCTUnwrap(afterConstant["Data"] as? [String: Any])
+            let afterDesign = try XCTUnwrap(afterData["DOE"] as? [String: Any])
+            let afterSettings = try XCTUnwrap(afterDesign["OAAnalysis"] as? [String: Any])
+            XCTAssertTrue(NSDictionary(dictionary: settings).isEqual(to: afterSettings))
             XCTAssertEqual(settings["GFitted"] as? Bool, dynamic)
             XCTAssertEqual(settings["DisplayPlots"] as? Int, dynamic ? 0 : 1)
             XCTAssertEqual(settings["IntRows"] as? String, dynamic ? "C2 C1" : "")
@@ -348,6 +440,35 @@ final class TaguchiDesignTests: XCTestCase {
                 XCTAssertEqual(copy.columns.map(\.name), run.worksheet.columns.map(\.name))
                 XCTAssertEqual(copy.columns.map(\.kind), run.worksheet.columns.map(\.kind))
                 XCTAssertEqual(copy.columns.map(\.values), run.worksheet.columns.map(\.values))
+            }
+            if dynamic {
+                var imported = run.worksheet
+                let original = try XCTUnwrap(imported.minitabIdentity?.taguchiSettings)
+                var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: original.document) as? [String: Any])
+                fields.merge(["UseRef": true, "UseEachRef": true, "SignalRef": "3",
+                              "ResponseRef": "4.5", "EachSignalRef": "7"], uniquingKeysWith: { _, new in new })
+                func setFields() throws {
+                    imported.minitabIdentity?.taguchiSettings = .init(
+                        document: try JSONSerialization.data(withJSONObject: fields), columnNames: original.columnNames,
+                        rowCount: original.rowCount, layout: original.layout, compatibleRevision: original.compatibleRevision)
+                }
+                try setFields()
+                XCTAssertEqual(TaguchiAnalysis.importedInputs(in: imported)?.settings.reference, .average(signal: 7))
+                XCTAssertEqual(TaguchiAnalysis.importedInputs(in: imported)?.settings.hasConflictingReference, true)
+                XCTAssertEqual(TaguchiAnalysis.importedInputs(in: imported)?.settings.conflictingFixedReference, .fixed(signal: 3, response: 4.5))
+                fields["UseEachRef"] = false
+                try setFields()
+                XCTAssertEqual(TaguchiAnalysis.importedInputs(in: imported)?.settings.reference, .fixed(signal: 3, response: 4.5))
+                XCTAssertEqual(TaguchiAnalysis.importedInputs(in: imported)?.settings.hasConflictingReference, false)
+                XCTAssertNil(TaguchiAnalysis.importedInputs(in: imported)?.settings.conflictingFixedReference)
+                fields["UseEachRef"] = true
+                fields["UseRef"] = false
+                try setFields()
+                XCTAssertEqual(TaguchiAnalysis.importedInputs(in: imported)?.settings.hasConflictingReference, false)
+                fields["UseRef"] = true
+                fields["UseSignalFactor"] = false
+                try setFields()
+                XCTAssertEqual(TaguchiAnalysis.importedInputs(in: imported)?.settings.hasConflictingReference, false)
             }
             let rerunCommand = "ROBUST \(response) = C1 C2;\n " + (dynamic ? "DYNAMIC C3;\n NOREF." : "HIGHER.")
             let reopenedBook = try SigmaProject.decode(project.encode()).workbook

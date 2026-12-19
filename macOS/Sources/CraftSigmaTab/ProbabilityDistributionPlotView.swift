@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ProbabilityDistributionPlotView: View {
     let plot: ProbabilityDistributionPlot
+    var shadeLabels: [MinitabDistributionPlot.ShadeLabel] = []
 
     var body: some View {
         let labels = plot.series.enumerated().map { index, series in
@@ -38,6 +39,14 @@ struct ProbabilityDistributionPlotView: View {
                             .foregroundStyle(by: .value("Распределение", label))
                     }
                 }
+            }
+            ForEach(shadeLabels.indices, id: \.self) { index in
+                let label = shadeLabels[index]
+                PointMark(x: .value("X", label.x), y: .value("Высота", label.height ?? 0))
+                    .foregroundStyle(Color.clear)
+                    .annotation(position: label.height == nil ? .bottom : .top, spacing: 2) {
+                        Text(label.text).font(.caption2).monospacedDigit()
+                    }
             }
         }
         .chartXScale(domain: low...high)

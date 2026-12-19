@@ -74,6 +74,26 @@ final class ProbabilityDistributionPlotTests: XCTestCase {
         XCTAssertTrue(invalid.issue?.contains("границы области") == true)
     }
 
+    func testMiddleProbabilityCommandUsesTheTwoOutsideTails() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "DPLOT")
+        let command = "DPLOT;\nDISTRIBUTION;\nNORMAL 0 1;\nSHADE 4;\nSHTYPE 1;\nSHVALUE "
+        for (input, lower, upper, mass) in [
+            ("0.1 0.2", -1.2815515655446004, 0.8416212335729143, 0.7),
+            ("0.25 0.25", -0.6744897501960817, 0.6744897501960817, 0.5),
+            ("0.4 0.1", -0.2533471031357997, 1.2815515655446004, 0.5)
+        ] {
+            let result = try SessionCommands.execute(command + input + ".", workbook: workbook, sheetID: 0)
+            XCTAssertNil(result.issue, input)
+            let row = try XCTUnwrap(result.reports.first?.minitabTables?.last?.rows.first)
+            XCTAssertEqual(try XCTUnwrap(row[0].number), lower, accuracy: 1e-10, input)
+            XCTAssertEqual(try XCTUnwrap(row[1].number), upper, accuracy: 1e-10, input)
+            XCTAssertEqual(try XCTUnwrap(row[2].number), mass, accuracy: 1e-12, input)
+        }
+        let invalid = try SessionCommands.execute(command + "0.25 0.75.", workbook: workbook, sheetID: 0)
+        XCTAssertNotNil(invalid.issue)
+        XCTAssertTrue(invalid.reports.isEmpty)
+    }
+
     func testAllDistributionsCanBeComparedOrShownSeparately() throws {
         let workbook = try DelimitedWorkbook.read(Data("X,P\n1,1".utf8), name: "DPLOT")
         let options = """
@@ -97,5 +117,122 @@ final class ProbabilityDistributionPlotTests: XCTestCase {
         let separate = try SessionCommands.execute(command + ";\nSEPARATE.", workbook: workbook, sheetID: 0)
         XCTAssertNil(separate.issue)
         XCTAssertEqual(separate.reports.count, blocks.count)
+    }
+
+    func testVisibleDensityBoundsMatchTheNineSavedMinitabCurves() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "DPLOT")
+        // D65-Domain-Middle-1218.MPX, GraphModels[0].XDataMin/XDataMax, in figure order.
+        let normal = (-3.0621656852009425, 3.0622635179866418)
+        let cases: [(String, (Double, Double))] = [
+            ("NORMAL 0 1", normal),
+            ("NORMAL -12 2.5", (-19.655414213002214, -4.344341205033489)),
+            ("NORMAL 12 0.25;\nSHADE 4;\nSHTYPE 2;\nSHVALUE 11.5 12.5", (11.234458578699712, 12.765565879496762)),
+            ("NORMAL 12000 1", (11996.937834314836, 12003.062263518186)),
+            ("T 3", (-5.206183579805301, 5.216595950536573)),
+            ("LOGISTIC -4 2", (-16.12923745135842, 8.147228186498733)),
+            ("NORMAL 0 1;\nSHADE 4;\nSHTYPE 1;\nSHVALUE 0.1 0.2", normal),
+            ("NORMAL 0 1;\nSHADE 4;\nSHTYPE 1;\nSHVALUE 0.25 0.25", normal),
+            ("NORMAL 0 1;\nSHADE 3;\nSHTYPE 1;\nSHVALUE 0.01", normal)
+        ]
+        for (options, (lower, upper)) in cases {
+            let result = try SessionCommands.execute("DPLOT;\nDISTRIBUTION;\n\(options).", workbook: workbook, sheetID: 0)
+            XCTAssertNil(result.issue, options)
+            let plot = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(ProbabilityDistributionPlot.init))
+            let points = try XCTUnwrap(plot.series.first?.points)
+            XCTAssertEqual(try XCTUnwrap(points.first?.x), lower, accuracy: 1e-7, options)
+            XCTAssertEqual(try XCTUnwrap(points.last?.x), upper, accuracy: 1e-7, options)
+        }
+    }
+
+    func testAutomaticBarRangeMatchesMinitabPeakCutoff() throws {
+        // Minitab 22.6, D65-Bars-1219.MPX and D65-Cuts-1219.MPX.
+        let cases: [(ContinuousDistribution, Double, Double, ClosedRange<Int>)] = [
+            (.binomial, 100, 0.1, 2...20), (.poisson, 50, 1, 29...74),
+            (.geometric, 0.9951, 1, 1...1), (.geometric, 0.995, 1, 1...2),
+            (.geometric, 0.9949, 1, 1...2), (.geometric, 0.1, 1, 1...51)
+        ]
+        for (kind, first, second, expected) in cases {
+            let distribution = ProbabilityDistributionPlot.Distribution(
+                kind: kind, first: first, second: second, third: 0, table: nil,
+                countTrials: kind == .geometric, label: "DPLOT")
+            let tables = try distribution.tables(shade: nil, cancellation: {})
+            let plot = try XCTUnwrap(ProbabilityDistributionPlot(tables: tables))
+            XCTAssertEqual(plot.series.first?.points.map(\.x), expected.map(Double.init))
+        }
+    }
+
+    func testDiscreteGridIncludesFarTailAndPreservesSmallMass() throws {
+        for trials in [false, true] {
+            let distribution = ProbabilityDistributionPlot.Distribution(
+                kind: .geometric, first: 0.5, second: 1, third: 0, table: nil, countTrials: trials, label: "Geometric")
+            for cutoff in [14.0, 14.5, 60.0] {
+                let tables = try distribution.tables(shade: .init(region: .right, byX: true, values: [cutoff]), cancellation: {})
+                let plot = try XCTUnwrap(ProbabilityDistributionPlot(tables: tables))
+                let points = try XCTUnwrap(plot.series.first?.points)
+                XCTAssertEqual(points.first { $0.shadedRegion == 1 }?.x, ceil(cutoff))
+                // Minitab 22.6, D65-Discrete-1219.MPX, figures 2 and 6 (total trials).
+                if trials && cutoff < 15 {
+                    XCTAssertEqual(points.map(\.x), (1...Int(ceil(cutoff))).map(Double.init))
+                    for point in points {
+                        XCTAssertEqual(point.height, pow(0.5, point.x), accuracy: 1e-12)
+                    }
+                }
+                let tail = pow(0.5, ceil(cutoff) - (trials ? 1 : 0))
+                let mass = try XCTUnwrap(tables.last?.rows.first?[2].number)
+                XCTAssertEqual(mass, tail, accuracy: tail * 1e-12)
+            }
+            let middle = try distribution.tables(shade: .init(region: .middle, byX: true, values: [60, 61]), cancellation: {})
+            let expected = 0.75 * pow(0.5, trials ? 59.0 : 60.0)
+            XCTAssertEqual(try XCTUnwrap(middle.last?.rows.first?[2].number), expected, accuracy: expected * 1e-12)
+            XCTAssertThrowsError(try distribution.tables(shade: .init(region: .right, byX: true, values: [5002]), cancellation: {}))
+        }
+    }
+
+    func testAutomaticDensityBoundsKeepAnExplicitFarTailCutoff() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "DPLOT")
+        let result = try SessionCommands.execute("DPLOT;\nDISTRIBUTION;\nNORMAL 0 1;\nSHADE 1;\nSHTYPE 2;\nSHVALUE 6.",
+                                                 workbook: workbook, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+        let plot = try XCTUnwrap(ProbabilityDistributionPlot(tables: tables))
+        let points = try XCTUnwrap(plot.series.first?.points)
+        XCTAssertTrue(points.contains { $0.x == 6 && $0.shadedRegion == 1 })
+        let row = try XCTUnwrap(tables.last?.rows.first)
+        XCTAssertEqual(try XCTUnwrap(row[2].number), 9.865876450376946e-10, accuracy: 1e-20)
+    }
+
+    func testImportedDistributionPlotRequiresSupportedShadeRegions() {
+        func plot(_ regions: [Int]) -> MinitabDistributionPlot {
+            let points = regions.enumerated().map {
+                ProbabilityDistributionPlot.Point(x: Double($0.offset), height: 1, shadedRegion: $0.element)
+            }
+            return MinitabDistributionPlot(points: points, shadeLabels: [], subtitles: [], footnotes: [])
+        }
+        for regions in [[0, 0], [1, 1], [0, 0, 1, 1], [1, 1, 0, 0], [0, 1, 1, 0], [1, 2, 2], [1, 0, 2]] {
+            XCTAssertTrue(plot(regions).isValid, "\(regions)")
+        }
+        for regions in [[1, 0, 1], [2, 0, 1], [0, 2], [1, 2, 0], [2, 2]] {
+            XCTAssertFalse(plot(regions).isValid, "\(regions)")
+        }
+    }
+
+    func testImportedDistributionPlotKeepsRepeatedXInsideOneShadeRegion() {
+        func plot(_ points: [ProbabilityDistributionPlot.Point]) -> MinitabDistributionPlot {
+            MinitabDistributionPlot(points: points, shadeLabels: [], subtitles: [], footnotes: [])
+        }
+        XCTAssertTrue(plot([
+            .init(x: 0, height: 1, shadedRegion: 0),
+            .init(x: 1, height: 1, shadedRegion: 0),
+            .init(x: 1, height: 2, shadedRegion: 0),
+            .init(x: 2, height: 1, shadedRegion: 1),
+            .init(x: 2, height: 0.5, shadedRegion: 1),
+            .init(x: 3, height: 1, shadedRegion: 1),
+        ]).isValid)
+        XCTAssertFalse(plot([
+            .init(x: 0, height: 1, shadedRegion: 0),
+            .init(x: 1, height: 1, shadedRegion: 0),
+            .init(x: 1, height: 2, shadedRegion: 1),
+            .init(x: 2, height: 1, shadedRegion: 1),
+        ]).isValid)
     }
 }

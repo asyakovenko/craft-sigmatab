@@ -50,7 +50,11 @@ struct DistributionPlotSettings: Codable, Equatable {
         if let region {
             let inputLabel = byX ? "Значение X" : "Вероятность"
             var values = [try number(lower, inputLabel)]
-            if region == .middle { values.append(try number(upper, "Вторая граница")) }
+            if region == .middle {
+                let upperBound = try number(upper, "Вторая граница")
+                // Saved dialogs store the upper cumulative probability; DPLOT takes the right tail.
+                values.append(byX ? upperBound : 1 - upperBound)
+            }
             lines += ["SHADE \(region.rawValue)", "SHTYPE \(byX ? 2 : 1)",
                       "SHVALUE " + values.map { String($0) }.joined(separator: " ")]
         }
@@ -93,7 +97,8 @@ struct DistributionPlotFields: View {
                 Text("Значению X").tag(true)
                 Text("Вероятности").tag(false)
             }
-            let label = settings.byX ? "Значение X" : "Вероятность"
+            let label = settings.byX ? "Значение X"
+                : (region == .middle ? "Накопленная вероятность" : "Вероятность")
             field(region == .middle ? label + " 1" : label, text: $settings.lower)
             if region == .middle {
                 field(label + " 2", text: $settings.upper)

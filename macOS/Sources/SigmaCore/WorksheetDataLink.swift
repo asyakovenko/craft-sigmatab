@@ -25,6 +25,7 @@ public struct WorksheetDataLink: Codable, Equatable, Identifiable, Sendable {
     }
 
     public var hasValidDestination: Bool {
-        source.isFileURL && (1...2_048).contains(anchor) && (1...32).contains(priority)
+        source.isFileURL && source.baseURL == nil && ["", "localhost"].contains(source.host?.lowercased() ?? "")
+            && (1...2_048).contains(anchor) && (1...32).contains(priority)
     }
 }

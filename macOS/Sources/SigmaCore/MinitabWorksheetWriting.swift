@@ -5,6 +5,40 @@ public enum MinitabWorksheetWriting {
     static let version = 20200604.0
     private static let sheetID = "/sheets/0/sheet"
 
+    static func automaticNumericFormat(_ values: [Double]) -> (numeric: Int, decimals: Int, left: Int, subtype: Int) {
+        let present = values.lazy.filter { $0 != WorkbookReading.minitabMissingNumber && $0.isFinite }
+        let nonzero = present.map(abs).filter { $0 > 0 }
+        guard let smallest = nonzero.min(), let largest = nonzero.max() else { return (0, 0, 0, 0) }
+        // shortcut: six significant digits approximate Minitab, replace when its selection rules are verified.
+        let scientific = smallest < 1e-8 || largest >= 1e9
+        let order = Int(floor(log10(largest)))
+        let baseline = scientific ? 5 : (present.contains { $0 != $0.rounded() } ? min(16, max(0, 5 - Int(floor(log10(smallest))))) : 0)
+        let resolution = pow(10.0, Double(-baseline))
+        var decimals = baseline
+        for value in present where value != 0 {
+            if scientific {
+                // Keep the shortest round-trippable significant digits so nearby values stay distinguishable.
+                let mantissa = String(value).lowercased().split(separator: "e", maxSplits: 1)[0]
+                var digits = mantissa.filter(\.isNumber)
+                while digits.first == "0" { digits.removeFirst() }
+                while digits.last == "0" { digits.removeLast() }
+                decimals = min(16, max(decimals, digits.count - 1))
+            } else {
+                let fraction = abs(value - value.rounded(.towardZero))
+                guard fraction > 0, fraction < resolution else { continue }
+                let parts = String(value).lowercased().split(separator: "e", maxSplits: 1)
+                let exponent = parts.count == 2 ? (Int(parts[1]) ?? 0) : 0
+                let mantissa = parts[0].split(separator: ".", maxSplits: 1)
+                let places = max(0, (mantissa.count == 2 ? mantissa[1].count : 0) - exponent)
+                decimals = min(16, max(decimals, places))
+            }
+            if decimals == 16 { break }
+        }
+        if scientific { return (1, decimals, 1, 2) }
+        let left = max(1, order + 1)
+        return (0, decimals, left, 0)
+    }
+
     public static func encode(_ sheet: Worksheet, runs: [AnalysisRun] = [], manualFormulas: Bool = false) throws -> Data {
         try Workbook.checkDimensions([sheet])
         let metadata: [String: Any] = ["Version": version, "Worksheet": metadataLink(sheet, uri: sheetID)]
@@ -353,9 +387,11 @@ public enum MinitabWorksheetWriting {
                               "Class_Version": [2, 1]]) { _, new in new }
             } else {
                 let present = numbers.lazy.filter { $0 != WorkbookReading.minitabMissingNumber }
-                format.merge(["ClassId": 17, "Numeric": 0, "NumDecPlaces": 0, "PlacesToLeft": 0,
+                let automatic = automaticNumericFormat(numbers)
+                format.merge(["ClassId": 17, "Numeric": automatic.numeric, "NumDecPlaces": automatic.decimals, "PlacesToLeft": automatic.left,
                               "MinValue": present.min() ?? 0, "MaxValue": present.max() ?? 0, "Subtype": 0,
                               "ShowFullPrecision": false, "Class_Version": [3, 1]]) { _, new in new }
+                format["Subtype"] = automatic.subtype
             }
         }
         if column.kind == .numeric, column.currencyFormat == nil, column.fixedDecimalPlaces == nil, column.numericNotation == nil,

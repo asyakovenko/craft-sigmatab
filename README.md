@@ -47,11 +47,13 @@ macOS/build-app.sh
 open 'dist/macOS/Craft SigmaTab.app'
 ```
 
+Для подготовки пакета нужен Python 3 со стандартным модулем ctypes. Если в выходном каталоге уже есть файл, папка или ссылка с именем `Craft SigmaTab.app`, скрипт остановится до запуска Swift. Для повторной сборки укажите свободный каталог через `--output-dir`. Скрипт переносит проверенный пакет на итоговый путь одной операцией без перезаписи.
+
 Сборка создаёт приложение с локальной подписью; это не подписанный Apple Developer ID и не нотариально заверенный установщик. Проверки можно запустить командой `swift test --package-path macOS`. Часть проверок сравнивает результаты с внешними образцами Minitab и пропускается без них; сами образцы и учебные материалы в репозиторий не включены. Подробный пример настройки переменных для таких проверок приведён ниже.
 
 Для проверок импорта временных рядов используются локальные файлы `TimeSeriesRowsRange.mpx`, `TimeSeriesGapsExclude.mpx` и `TimeSeriesGapsChanged.mpx` в каталоге `macOS/Tests/Fixtures`. При отсутствии соответствующего файла тест явно пропускается; другие проверки продолжают выполняться. Эти файлы в публичный репозиторий не входят.
 
-Для дополнительных эталонов экспорта задайте соответствующие каталоги через `MINITAB_LINEPLOT_SAMPLES`, `MINITAB_TSPLOT_SAMPLES`, `MINITAB_AREA_SAMPLES`, `MINITAB_FISHBONE_SAMPLES`, `MINITAB_MULTIVARI_SAMPLES`, `MINITAB_SYMMETRY_SAMPLES` или `MINITAB_PARALLEL_SAMPLES`. Без заданного каталога соответствующий тест пропускается.
+Для дополнительных эталонов экспорта задайте соответствующие каталоги через `MINITAB_LINE_PLOT_SAMPLES`, `MINITAB_TSPLOT_SAMPLES`, `MINITAB_AREA_SAMPLES`, `MINITAB_FISHBONE_SAMPLES`, `MINITAB_MULTIVARI_SAMPLES`, `MINITAB_SYMMETRY_SAMPLES` или `MINITAB_PARALLEL_SAMPLES`. Без заданного каталога соответствующий тест пропускается.
 
 Для проверки расчётов достаточно Swift-тестов. Если проверке нужен графический интерфейс, создайте отдельный временный каталог для этого прогона и передайте его в `macOS/build-app.sh --output-dir "$test_dir"`. Скрипт выведет путь к `Craft SigmaTab.app` внутри этого каталога. Перед очисткой сохраните результаты и убедитесь, что тестовое приложение завершилось.
 
@@ -215,6 +217,8 @@ MINITAB_CART_CLASSIFICATION_PROJECT="$HOME/Documents/REA/Minitab-22/20261125-ana
 MINITAB_CART_CLASSIFICATION_MWX="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/cart-classification/HeartDiseaseBinary.MWX" \
 MINITAB_STABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/stability-study" \
 MINITAB_REGRESSION_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/linear-regression" \
+SIGMATAB_ILLNESS_ARCHIVES="$HOME/Documents/REA/Minitab-22/20261207-illness-all-candidates" \
+MINITAB_LINE_PLOT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/line-plot" \
 MINITAB_FITTED_LINE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/fitted-line" \
 MINITAB_LOGISTIC_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/binary-logistic-regression" \
 MINITAB_BINARY_LINE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/binary-fitted-line" \

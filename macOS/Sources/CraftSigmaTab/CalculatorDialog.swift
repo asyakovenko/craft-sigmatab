@@ -3,6 +3,9 @@ import SwiftUI
 
 struct CalculatorDialog: View {
     let workspace: Workspace
+    var columnFormula = false
+    private var windowID: String { columnFormula ? "assign-column-formula" : "calculator" }
+    private var usesFormula: Bool { columnFormula || assignFormula }
     @Environment(\.dismissWindow) private var dismissWindow
     @State private var destination = ""
     @State private var expression = ""
@@ -49,7 +52,7 @@ struct CalculatorDialog: View {
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 10) {
                 GridRow {
                     Text("Куда сохранить")
-                    TextField("C3, C3[2] или K1", text: $destination)
+                    TextField(columnFormula ? "Столбец, например C3" : "C3, C3[2] или K1", text: $destination)
                         .accessibilityLabel("Куда сохранить")
                         .focused($destinationFocused)
                 }
@@ -86,9 +89,14 @@ struct CalculatorDialog: View {
                 }
             }
             .disabled(running)
-            Toggle("Назначить формулу", isOn: $assignFormula)
-                .help("Пересчитывать столбец или константу при изменении входных данных")
-                .disabled(running)
+            if columnFormula {
+                Text("Столбец будет пересчитываться при изменении входных данных.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Toggle("Назначить формулу", isOn: $assignFormula)
+                    .help("Пересчитывать столбец или константу при изменении входных данных")
+                    .disabled(running)
+            }
             if running {
                 ProgressView("Вычисление…").controlSize(.small)
             } else if submitted, let issue = workspace.sessionIssue {
@@ -99,20 +107,26 @@ struct CalculatorDialog: View {
             }
             HStack {
                 Spacer()
-                Button("Закрыть", role: .cancel) { dismissWindow(id: "calculator") }
-                Button(assignFormula ? "Назначить" : "Вычислить") {
+                Button("Закрыть", role: .cancel) { dismissWindow(id: windowID) }
+                Button(usesFormula ? "Назначить" : "Вычислить") {
                     submitted = true
-                    let command = assignFormula ? "FORMULA" : "LET"
-                    workspace.runSession("\(command) \(destination) = \(expression)", action: "Калькулятор")
+                    let command = usesFormula ? "FORMULA" : "LET"
+                    workspace.runSession("\(command) \(destination) = \(expression)", action: columnFormula ? "Назначить формулу столбцу" : "Калькулятор")
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(running || workspace.loading || workspace.activeSheet == nil || !valid(destination) || !valid(expression))
+                .disabled(running || workspace.loading || workspace.activeSheet == nil || !validDestination || !valid(expression))
             }
         }
         .padding(22)
         .frame(width: 520)
         .onAppear { destinationFocused = true }
-        .onChange(of: workspace.projectID) { dismissWindow(id: "calculator") }
+        .onChange(of: workspace.projectID) { dismissWindow(id: windowID) }
+    }
+
+    private var validDestination: Bool {
+        guard columnFormula else { return valid(destination) }
+        let value = destination.trimmingCharacters(in: .whitespaces)
+        return value.wholeMatch(of: /[Cc][1-9][0-9]*/) != nil
     }
 
     private func valid(_ input: String) -> Bool {

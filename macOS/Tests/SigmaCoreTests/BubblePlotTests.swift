@@ -2,6 +2,37 @@ import XCTest
 @testable import SigmaCore
 
 final class BubblePlotTests: XCTestCase {
+    func testCustomScalesSurviveBubbleProjectsAndExport() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Size,Ticks\n2,111,1,2\n20,222,2,20\n200,333,3,200".utf8), name: "Scale")
+        let command = "BUBBLEPLOT C2*C1;\nBSIZE C3;\nSCALE 1;\nMIN 2;\nMAX 200;\nLOGS 10;\nTICK C4;\nNMINOR 1;\nHDISPLAY 1 1 1 1;\nSCALE 2;\nNMAJOR 3;\nLDISPLAY 1 1 1 1."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        XCTAssertTrue(run.minitabSourceColumns?.contains("C4") == true)
+        func check(_ run: AnalysisRun) throws {
+            let tables = try XCTUnwrap(run.minitabTables)
+            XCTAssertTrue(BubblePlot.safeForExport(tables))
+            let plot = try XCTUnwrap(BubblePlot.panels(in: tables).first?.plot)
+            XCTAssertEqual(plot.scatter.x.ticks, [2, 20, 200])
+            XCTAssertEqual(plot.scatter.x.minorTickCount, 1)
+            XCTAssertTrue(plot.scatter.x.highDisplay.majorLabels)
+            XCTAssertEqual(plot.scatter.y.majorTickCount, 3)
+            XCTAssertTrue(plot.scatter.y.lowDisplay.minorTicks)
+            XCTAssertEqual(plot.x.position(20), 0.5, accuracy: 1e-12)
+        }
+        try check(run)
+        let native = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+        try check(XCTUnwrap(native.runs.first))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(native).write(to: file)
+        try check(XCTUnwrap(WorkbookReading.openProject(file).runs.first))
+        for suffix in ["TICK 2 20;\nNMAJOR 3", "NMAJOR 3;\nTICK 2 20", "NMINOR -1"] {
+            let invalid = try SessionCommands.execute("BUBBLEPLOT C2*C1;\nBSIZE C3;\nSCALE 1;\n" + suffix + ".", workbook: book, sheetID: 0)
+            XCTAssertNotNil(invalid.issue, suffix)
+            XCTAssertTrue(invalid.reports.isEmpty)
+        }
+    }
     func testDataLabelsKeepFullTextAcrossProjects() throws {
         let long = String(repeating: "Деталь-", count: 24) + "🔧 конец"
         let book = try DelimitedWorkbook.read(Data("X,Y,Size,Label\n1,2,3,\(long)\n2,3,4,\n3,4,5,Коротко".utf8), name: "Labels")
@@ -37,6 +68,7 @@ final class BubblePlotTests: XCTestCase {
         XCTAssertEqual(result.reports.first?.minitabSourceColumns, ["C2", "C1", "C3"])
         let bubbles = try XCTUnwrap(BubblePlot.panels(in: result.reports.first?.minitabTables ?? []).first?.plot)
         XCTAssertEqual(bubbles.points.map(\.row), [1, 3])
+        XCTAssertEqual(bubbles.scatter.observationRows, [1, 3])
         XCTAssertEqual(bubbles.points.map(\.value), [2, 8])
         XCTAssertEqual(bubbles.diameterFraction(bubbles.points[1]), 0.20, accuracy: 1e-12)
         XCTAssertEqual(bubbles.diameterFraction(bubbles.points[0]), 0.10, accuracy: 1e-12)
@@ -68,6 +100,7 @@ final class BubblePlotTests: XCTestCase {
         let panels = BubblePlot.panels(in: tables).map(\.plot)
         XCTAssertEqual(panels.map(\.panel), ["Panel = A", "Panel = B"])
         XCTAssertEqual(panels.map { $0.points.map(\.row) }, [[1, 2], [3]])
+        XCTAssertEqual(panels.map { $0.scatter.observationRows }, [[1, 2], [3]])
         XCTAssertEqual(panels.map { $0.points.map(\.label) }, [["1", "2"], ["3"]])
         XCTAssertEqual(panels.map { $0.groupColors.map(\.code) }, [[25, 74], [74]])
         XCTAssertTrue(panels.allSatisfy { $0.maximumValue == 100 && $0.x.domain == 0...2 && $0.layout?.columns == 2 })
@@ -79,6 +112,7 @@ final class BubblePlotTests: XCTestCase {
                                                   workbook: book, sheetID: 0)
         let direct = try XCTUnwrap(BubblePlot.panels(in: absolute.reports.first?.minitabTables ?? []).first?.plot)
         XCTAssertEqual(direct.points.map(\.row), [2, 3, 4])
+        XCTAssertEqual(direct.scatter.observationRows, [2, 3, 4])
         XCTAssertEqual(direct.diameterFraction(try XCTUnwrap(direct.points.first)), 0.25, accuracy: 1e-12)
     }
 
@@ -105,6 +139,7 @@ final class BubblePlotTests: XCTestCase {
         let expected = reference.observations.filter { $0.size > 0 }
         XCTAssertEqual(bubbles.points.count, 29)
         XCTAssertEqual(bubbles.points.map(\.row), expected.map(\.row))
+        XCTAssertEqual(bubbles.scatter.observationRows, expected.map(\.row))
         XCTAssertEqual(bubbles.points.map(\.value), expected.map(\.size))
         XCTAssertEqual(bubbles.scatter.points.map(\.x), expected.map(\.x))
         XCTAssertEqual(bubbles.scatter.points.map(\.y), expected.map(\.y))

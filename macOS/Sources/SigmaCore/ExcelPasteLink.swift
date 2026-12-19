@@ -17,6 +17,7 @@ public struct ExcelPasteLink: Sendable {
               fields.dropFirst(3).allSatisfy(\.isEmpty),
               let range = String(data: Data(fields[2]), encoding: .ascii),
               range.wholeMatch(of: #/(?:R[1-9][0-9]*)?C[1-9][0-9]*(?::(?:R[1-9][0-9]*)?C[1-9][0-9]*)?/#) != nil,
+              (try? ExternalDataTransfer.Selection(range, rowCount: Int.max, columnCount: Int.max)) != nil,
               let name = Self.descriptorName(descriptor), let separator = name.lastIndex(of: "!"),
               separator != name.startIndex, name[name.index(after: separator)...] == range,
               let path = Self.nativePath(source), path.hasPrefix("/"), !path.contains("\0") else {
@@ -24,7 +25,8 @@ public struct ExcelPasteLink: Sendable {
         }
 
         let file = URL(fileURLWithPath: path).standardizedFileURL
-        guard file.pathExtension.lowercased() == "xlsx" else { throw Self.invalid }
+        guard file.pathExtension.lowercased() == "xlsx",
+              file.resolvingSymlinksInPath().pathExtension.lowercased() == "xlsx" else { throw Self.invalid }
         self.file = file
         self.worksheet = String(name[..<separator])
         self.range = range

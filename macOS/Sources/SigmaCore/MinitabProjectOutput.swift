@@ -103,6 +103,12 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             public let points: [ResidualScatter.Point]
         }
 
+        public struct ReferenceLabel: Codable, Equatable, Sendable {
+            public let text: String
+            public let color: String
+            public init(text: String, color: String) { self.text = text; self.color = color }
+        }
+
         public let xAxis: String
         public let yAxis: String
         public let series: [Series]
@@ -113,12 +119,58 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public var separatePanels: Bool? = nil
         public var xBounds: AxisBounds? = nil
         public var yBounds: AxisBounds? = nil
+        public var xTicks: [Double]? = nil
+        public var yTicks: [Double]? = nil
+        public var xGrid: Bool? = nil
+        public var yGrid: Bool? = nil
+        public var xGridRGBA: String? = nil
+        public var yGridRGBA: String? = nil
+        public var xAxisRGBA: String? = nil
+        public var yAxisRGBA: String? = nil
+        public var subtitles: [String]? = nil
+        public var footnotes: [String]? = nil
+        public var xReferenceValues: [Double]? = nil
+        public var yReferenceValues: [Double]? = nil
+        public var xReferenceColors: [String]? = nil
+        public var yReferenceColors: [String]? = nil
+        public var xReferenceLabels: [ReferenceLabel?]? = nil
+        public var yReferenceLabels: [ReferenceLabel?]? = nil
+        public var marginalReferencesIncomplete: Bool? = nil
+        public var xLowDisplay: MarginalPlot.AxisDisplay? = nil
+        public var xHighDisplay: MarginalPlot.AxisDisplay? = nil
+        public var yLowDisplay: MarginalPlot.AxisDisplay? = nil
+        public var yHighDisplay: MarginalPlot.AxisDisplay? = nil
+        public var markerRGBA: String? = nil
+        public var markerType: Int? = nil
+        public var markerSize: Double? = nil
 
         var isValid: Bool {
+            func validTicks(_ values: [Double]?) -> Bool {
+                values.map { (1...2048).contains($0.count) && $0.allSatisfy { $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber }
+                    && zip($0, $0.dropFirst()).allSatisfy(<) } ?? true
+            }
             guard !xAxis.isEmpty, !yAxis.isEmpty, (1...2).contains(series.count),
                   Set(series.map(\.label)).count == series.count,
                   referenceX?.isFinite != false, referenceY?.isFinite != false,
-                  xBounds?.isValid != false, yBounds?.isValid != false else { return false }
+                  xBounds?.isValid != false, yBounds?.isValid != false,
+                  validTicks(xTicks), validTicks(yTicks), markerRGBA.map(Histogram.validColor) != false,
+                  xGridRGBA.map(Histogram.validColor) != false, yGridRGBA.map(Histogram.validColor) != false,
+                  xAxisRGBA.map(Histogram.validColor) != false, yAxisRGBA.map(Histogram.validColor) != false,
+                  subtitles.map({ $0.count <= 2048 && $0.allSatisfy { !$0.isEmpty } }) != false,
+                  footnotes.map({ $0.count <= 2048 && $0.allSatisfy { !$0.isEmpty } }) != false,
+                  [xReferenceValues, yReferenceValues].allSatisfy({ values in
+                      values.map { $0.count <= 2048 && $0.allSatisfy { $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber } } ?? true
+                  }),
+                  [(xReferenceValues, xReferenceColors), (yReferenceValues, yReferenceColors)].allSatisfy({ values, colors in
+                      colors.map { $0.count == values?.count && $0.allSatisfy(Histogram.validColor) } ?? true
+                  }),
+                  [(xReferenceValues, xReferenceLabels), (yReferenceValues, yReferenceLabels)].allSatisfy({ values, labels in
+                      labels.map { $0.count == values?.count && $0.allSatisfy { label in
+                          label.map { !$0.text.isEmpty && Histogram.validColor($0.color) } ?? true
+                      } } ?? true
+                  }),
+                  markerType.map({ (1...30).contains($0) }) != false,
+                  markerSize.map({ $0.isFinite && (0.01...100).contains($0) }) != false else { return false }
             let missing = WorkbookReading.minitabMissingNumber
             var remaining = WorkbookReading.maxCells
             for sample in series {
@@ -172,6 +224,8 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
     public internal(set) var probabilityPlots: [ProbabilityPlot]? = nil
     public internal(set) var residualScatters: [ResidualScatter]? = nil
     public internal(set) var effectPareto: EffectPareto? = nil
+    public internal(set) var ecdfTables: [MinitabProjectTable]? = nil
+    public internal(set) var distributionPlot: MinitabDistributionPlot? = nil
 
     var isValid: Bool {
         (marginalHistogram != true || (xy != nil && histograms?.count == 2))
@@ -181,8 +235,10 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             && boxplots?.allSatisfy(\.isValid) != false && (boxplots?.count ?? 0) <= 16
             && individualValuePlots?.allSatisfy(\.isValid) != false && (individualValuePlots?.count ?? 0) <= 16
             && probabilityPlots?.allSatisfy(\.isValid) != false && (probabilityPlots?.count ?? 0) <= 16
-            && residualScatters?.allSatisfy(\.isValid) != false && (residualScatters?.count ?? 2) == 2
+            && residualScatters?.allSatisfy(\.isValid) != false && (1...2).contains(residualScatters?.count ?? 1)
             && effectPareto?.isValid != false
+            && ecdfTables.map(EmpiricalCDF.safeForExport) != false
+            && distributionPlot?.isValid != false
     }
 
     public struct ConfidenceInterval: Codable, Equatable, Sendable {
@@ -421,13 +477,17 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
         public let yAxis: String
         public let panels: [Panel]
         public let sharedY: Bool
+        public internal(set) var fillRGBA: String? = nil
 
-        var isValid: Bool { !panels.isEmpty && panels.count <= 32 && panels.allSatisfy(\.isValid) }
+        static func validColor(_ value: String) -> Bool {
+            value.utf8.count == 8 && value.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+        }
+        var isValid: Bool { !panels.isEmpty && panels.count <= 32 && panels.allSatisfy(\.isValid) && (fillRGBA.map(Self.validColor) ?? true) }
     }
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 27
+    static let currentPreviewVersion = 44
     let prefix: String
     let metadata: Data
     let members: [String: Data]
@@ -459,6 +519,31 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
               members.keys.allSatisfy({ key in
                   key.hasPrefix(prefix + "/") && (try? WorkbookReading.archiveKey(key)) == key
               }) else { throw WorkbookReading.archiveError }
+    }
+
+    func restoringHistoricalMarginalReferences(_ original: MinitabProjectGraph) -> MinitabProjectGraph? {
+        guard original.marginalHistogram == true, let xy = original.xy else { return nil }
+        let graphFiles = members.keys.filter { key in
+            key.hasPrefix(prefix + "/graphs/") && key.dropFirst(prefix.count).wholeMatch(of: #/\/graphs\/[0-9]+\/graph\.json/#) != nil
+        }
+        guard graphFiles.count == 1, let graphBytes = members[graphFiles[0]],
+              let graph = try? JSONDecoder().decode(MinitabProjectOutput.GraphDocument.self, from: graphBytes),
+              graph.figurePaths.count == 3 else { return nil }
+        let paths = graph.figurePaths.compactMap { value -> String? in
+            guard let path = try? WorkbookReading.archiveKey(value), path.hasPrefix(prefix + "/figures/"),
+                  let link = path.dropFirst(prefix.count).wholeMatch(of: #/(\/figures\/[0-9]+\/figure)\/Figure(?:\/.*)?/#) else { return nil }
+            return prefix + link.1 + ".json"
+        }
+        guard paths.count == 3, Set(paths).count == 3, paths.allSatisfy({ members[$0] != nil }) else { return nil }
+        struct LinkedScatter: Decodable { let Figure: MinitabResidualPlotDocument.Scatter }
+        let candidates = paths.compactMap { path -> MinitabProjectGraph.XY? in
+            guard let data = members[path], let figure = try? JSONDecoder().decode(LinkedScatter.self, from: data) else { return nil }
+            return figure.Figure.restoringMarginalReferences(in: xy)
+        }
+        guard candidates.count == 1 else { return nil }
+        var restored = original
+        restored.xy = candidates[0]
+        return restored
     }
 
     func rebuildPreview(source: Worksheet? = nil, treeBudget: BoostingTreeArchive.Budget)
@@ -683,6 +768,11 @@ final class MinitabProjectOutput: Decodable {
                     return embedded?.first?.scatter
                 }
 
+                var standaloneScatter: MinitabResidualPlotDocument.Scatter? {
+                    guard rows == 1, columns == 1 else { return nil }
+                    return predictiveScatter
+                }
+
                 func residualGrid(graphPath: String) -> (histogram: MinitabProjectGraph.Histogram, scatter: [MinitabProjectGraph.ResidualScatter])? {
                     guard rows == 2, columns == 2, let embedded, embedded.map(\.index) == Array(embedded.indices) else { return nil }
                     let classIDs = embedded.map(\.classID)
@@ -729,17 +819,36 @@ final class MinitabProjectOutput: Decodable {
 
                 private enum CodingKeys: String, CodingKey { case Figures, OutputElements, NumFigRows, NumFigCols }
             }
+            private struct Graphsheet: Decodable {
+                let Columns: [MinitabHistogramDocument.FigureData.Column]?
+            }
             let Title: String?
             let FigureList: [FigureGroup]?
             let AnnotationSet: MinitabBoxplotIntervalAnnotations.Set?
+            private let graphsheets: [Graphsheet]?
 
-            private enum CodingKeys: CodingKey { case Title, FigureList, AnnotationSet }
+            private enum CodingKeys: CodingKey { case Title, FigureList, AnnotationSet, Graphsheets }
 
             init(from decoder: any Decoder) throws {
                 let fields = try decoder.container(keyedBy: CodingKeys.self)
                 Title = try fields.decodeIfPresent(String.self, forKey: .Title)
                 FigureList = try fields.decodeIfPresent([FigureGroup].self, forKey: .FigureList)
                 AnnotationSet = try? fields.decode(MinitabBoxplotIntervalAnnotations.Set.self, forKey: .AnnotationSet)
+                if FigureList?.count == 1, FigureList?.first?.standaloneScatter != nil {
+                    graphsheets = try? fields.decode([Graphsheet].self, forKey: .Graphsheets)
+                } else {
+                    graphsheets = nil
+                }
+            }
+
+            func graphsheetColumn(_ reference: String, graphPath: String) -> [Double]? {
+                let prefix = "/" + graphPath + "/Graph/Graphsheets/"
+                guard reference.hasPrefix(prefix), let graphsheets,
+                      let path = reference.dropFirst(prefix.count).wholeMatch(of: #/([0-9]+)\/Columns\/([0-9]+)\/WorksheetVarBody/#),
+                      let sheet = Int(path.1), graphsheets.indices.contains(sheet),
+                      let columns = graphsheets[sheet].Columns, let column = Int(path.2), columns.indices.contains(column)
+                else { return nil }
+                return columns[column].values.NumericData
             }
         }
         struct GraphsheetLink: Decodable {
@@ -763,6 +872,10 @@ final class MinitabProjectOutput: Decodable {
     }
 
     struct Command: Decodable {
+        struct Extra: Decodable {
+            let historical: String?
+            enum CodingKeys: String, CodingKey { case historical = "CraftSigmaTab.Historical.v1" }
+        }
         struct GroupLink: Decodable {
             let Title: String?
             let Uri: String?
@@ -775,8 +888,9 @@ final class MinitabProjectOutput: Decodable {
         let InputWorksheet: String?
         let OutputGroups: [GroupLink]?
         let CommandLines: [Line]?
+        let ExtraInformation: Extra?
 
-        private enum CodingKeys: String, CodingKey { case Uri, Id, InputWorksheet, DependentColumns, OutputGroups, CommandLines }
+        private enum CodingKeys: String, CodingKey { case Uri, Id, InputWorksheet, DependentColumns, OutputGroups, CommandLines, ExtraInformation }
 
         init(from decoder: any Decoder) throws {
             let fields = try? decoder.container(keyedBy: CodingKeys.self)
@@ -786,6 +900,7 @@ final class MinitabProjectOutput: Decodable {
             InputWorksheet = try? fields?.decode(String.self, forKey: .InputWorksheet)
             OutputGroups = try? fields?.decode([GroupLink].self, forKey: .OutputGroups)
             CommandLines = try? fields?.decode([Line].self, forKey: .CommandLines)
+            ExtraInformation = try? fields?.decode(Extra.self, forKey: .ExtraInformation)
         }
     }
 
@@ -1255,7 +1370,7 @@ final class MinitabProjectOutput: Decodable {
             || cartClassification != nil || treeNetRegression != nil || treeNetClassification != nil || treeNetGraphs != nil
             || randomForestRegression != nil || randomForestClassification != nil
     }
-    private var damagedSnapshot = false
+    private(set) var damagedSnapshot = false
     private let treeBudget: BoostingTreeArchive.Budget
     private let listSeparator: String
 
@@ -1383,6 +1498,7 @@ final class MinitabProjectOutput: Decodable {
             || extra?.contains(.randomForestRegression) == true && randomForestRegression == nil
             || extra?.contains(.randomForestClassification) == true && randomForestClassification == nil
             || extra?.contains(.treeNetGraphs) == true && treeNetGraphs == nil
+            || extra?.contains(.individualPlotRows) == true && individualPlotRows == nil
             || extra?.contains(.reliability) == true && reliability == nil
     }
 
@@ -1399,17 +1515,22 @@ final class MinitabProjectOutput: Decodable {
               key.dropFirst(command.count).wholeMatch(of: #/\/graphs\/[0-9]+\/graph\.json/#) != nil,
               let bytes = read(key), let graph = try? decoder.decode(GraphDocument.self, from: bytes) else { return nil }
         var plot = MinitabProjectGraph(title: graph.Graph.Title ?? "")
-        if let groups = graph.Graph.FigureList, groups.count == 1 {
-            plot.xy = groups.first?.predictiveScatter?.predictiveXY(source: source, readBlob: readBlob)
-        }
         plot.reportCard = graph.Graph.FigureList?.compactMap(\.reportCard).first
         plot.detectionScale = graph.Graph.FigureList?.compactMap(\.detectionScale).first
         let embeddedProbabilityPlots = graph.Graph.FigureList?.flatMap(\.probabilityPlots).prefix(16) ?? []
         if !embeddedProbabilityPlots.isEmpty { plot.probabilityPlots = Array(embeddedProbabilityPlots) }
-        if let groups = graph.Graph.FigureList, groups.count == 1,
-           let residuals = groups.first?.residualGrid(graphPath: String(key.dropLast(5))) {
-            plot.histograms = [residuals.histogram]
-            plot.residualScatters = residuals.scatter
+        if let groups = graph.Graph.FigureList, groups.count == 1, let group = groups.first {
+            let path = String(key.dropLast(5))
+            if let residuals = group.residualGrid(graphPath: path) {
+                plot.histograms = [residuals.histogram]
+                plot.residualScatters = residuals.scatter
+            } else if let residual = group.standaloneScatter?.standaloneResidual(graphsheetColumn: {
+                graph.Graph.graphsheetColumn($0, graphPath: path)
+            }) {
+                plot.residualScatters = [residual]
+            } else {
+                plot.xy = group.predictiveScatter?.predictiveXY(source: source, readBlob: readBlob)
+            }
         }
         if let groups = graph.Graph.FigureList, groups.count == 1, var effects = groups.first?.effectPareto {
             effects.subtitle = graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle).first
@@ -1420,6 +1541,9 @@ final class MinitabProjectOutput: Decodable {
         if !tables.isEmpty { plot.tables = tables }
         struct LinkedScatter: Decodable { let Figure: MinitabResidualPlotDocument.Scatter }
         var marginalCandidate: MinitabProjectGraph.XY?
+        var marginalTickLinks: [String?]? = nil
+        var histogramTickKeys: [String] = []
+        var histogramTicks: [String: [Double]] = [:]
         var scatterCount = 0
         var figures = Set<String>()
         for value in graph.figurePaths.prefix(16) {
@@ -1428,16 +1552,38 @@ final class MinitabProjectOutput: Decodable {
                     .wholeMatch(of: #/(\/figures\/[0-9]+\/figure)\/Figure(?:\/.*)?/#) else { continue }
             let file = command + link.1 + ".json"
             guard figures.insert(file).inserted, let figure = read(file) else { continue }
-            if let histogram = (try? decoder.decode(MinitabHistogramDocument.self, from: figure))?.Figure.histogram {
+            if graph.figurePaths.count == 1,
+               let distribution = try? decoder.decode(MinitabDistributionPlotDocument.self, from: figure),
+               let saved = distribution.plot(path: String(file.dropLast(5)),
+                                              subtitles: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle) ?? [],
+                                              footnotes: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.footnote) ?? []) {
+                plot.distributionPlot = saved
+            } else if let histogram = (try? decoder.decode(MinitabHistogramDocument.self, from: figure))?.Figure.histogram {
                 if plot.histograms == nil { plot.histograms = [] }
                 plot.histograms?.append(histogram)
+                let key = "/" + String(file.dropLast(5)) + "/Figure/ScaleStates/0/AttrByModel/0/Value/TickPos/WorksheetVar/WorksheetVarBody"
+                histogramTickKeys.append(key)
+                if let scales = (try? decoder.decode(MinitabMarginalTickDocument.self, from: figure))?.Figure.ScaleStates,
+                   scales.first?.CalcScaleType == 3, let values = scales.first?.tick?.WorksheetVar?.values {
+                    histogramTicks[key] = values
+                }
             } else if let scatter = (try? decoder.decode(LinkedScatter.self, from: figure))?.Figure,
                       let xy = scatter.marginalXY(source: source, readBlob: readBlob) {
                 scatterCount += 1
                 marginalCandidate = xy
+                if let scales = (try? decoder.decode(MinitabMarginalTickDocument.self, from: figure))?.Figure.ScaleStates,
+                   scales.count >= 2 {
+                    marginalTickLinks = scales.prefix(2).map { $0.CalcScaleType == 2 ? $0.tick?.WorksheetVar?.reference : nil }
+                }
             } else if let probability = (try? decoder.decode(MinitabProbabilityPlotDocument.self, from: figure))?.Figure.plot {
                 if plot.probabilityPlots == nil { plot.probabilityPlots = [] }
                 if (plot.probabilityPlots?.count ?? 0) < 16 { plot.probabilityPlots?.append(probability) }
+            } else if graph.figurePaths.count == 1,
+                      let ecdf = try? decoder.decode(MinitabEmpiricalCDFDocument.self, from: figure),
+                      let tables = ecdf.tables(title: plot.title,
+                                             subtitles: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle) ?? [],
+                                             footnotes: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.footnote) ?? []) {
+                plot.ecdfTables = tables
             } else if let category = try? decoder.decode(MinitabCategoryPlotDocument.self, from: figure) {
                 let path = String(file.dropLast(5))
                 let parent = "/" + path + "/Figure/GraphModels/0"
@@ -1458,7 +1604,7 @@ final class MinitabProjectOutput: Decodable {
             }
         }
         if graph.figurePaths.count == 3, figures.count == 3, scatterCount == 1,
-           let xy = marginalCandidate, let histograms = plot.histograms, histograms.count == 2,
+           var xy = marginalCandidate, let histograms = plot.histograms, histograms.count == 2,
            histograms.allSatisfy({ histogram in
                guard histogram.panels.count == 1, histogram.panels[0].fit.isEmpty else { return false }
                var remaining = xy.series[0].points.count
@@ -1469,6 +1615,20 @@ final class MinitabProjectOutput: Decodable {
                return remaining == 0
            }),
            histograms[0].xAxis == xy.xAxis, histograms[1].xAxis == xy.yAxis {
+            if let links = marginalTickLinks, histogramTickKeys.count == 2 {
+                for axis in 0..<2 where links[axis] == histogramTickKeys[axis] {
+                    guard let values = histogramTicks[histogramTickKeys[axis]] else { continue }
+                    var withTicks = xy
+                    if axis == 0 { withTicks.xTicks = values } else { withTicks.yTicks = values }
+                    if withTicks.isValid { xy = withTicks }
+                }
+            }
+            let elements = graph.Graph.AnnotationSet?.GraphElements ?? []
+            let subtitles = elements.compactMap(\.subtitle)
+            let footnotes = elements.compactMap(\.footnote)
+            guard subtitles.count <= 2048, footnotes.count <= 2048 else { return nil }
+            if !subtitles.isEmpty { xy.subtitles = subtitles }
+            if !footnotes.isEmpty { xy.footnotes = footnotes }
             plot.xy = xy
             plot.marginalHistogram = true
         }

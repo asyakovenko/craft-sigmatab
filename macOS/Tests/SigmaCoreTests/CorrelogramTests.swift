@@ -78,4 +78,36 @@ final class CorrelogramTests: XCTestCase {
         try MinitabProjectWriting.encode(SigmaProject(workbook: workbook, runs: [report])).write(to: url)
         XCTAssertEqual(try WorkbookReading.openProject(url).runs.first?.minitabTables, tables)
     }
+
+    func testDecodesCorrelogramAndRejectsInvalidCells() throws {
+        let makeTable: ([[Cell]]) -> MinitabProjectTable = { rows in
+            MinitabProjectTable(
+                section: "GCORRELATION 0 NOSTATS",
+                title: nil,
+                headers: ["Переменная", "A", "B"],
+                rows: rows
+            )
+        }
+        let rows: [[Cell]] = [
+            [.text("B"), .number(-1), .missing],
+            [.text("C"), .number(0), .number(1)]
+        ]
+
+        let correlogram = try XCTUnwrap(Correlogram(table: makeTable(rows)))
+        XCTAssertEqual(correlogram.colorRange, -1.0...1.0)
+        XCTAssertFalse(correlogram.showsValues)
+        XCTAssertEqual(correlogram.coefficients, [[-1], [0, 1]])
+
+        var aboveRange = rows
+        aboveRange[1][2] = .number(1.5)
+        XCTAssertNil(Correlogram(table: makeTable(aboveRange)))
+
+        var belowRange = rows
+        belowRange[0][1] = .number(-1.5)
+        XCTAssertNil(Correlogram(table: makeTable(belowRange)))
+
+        var numberInsteadOfFreeCell = rows
+        numberInsteadOfFreeCell[0][2] = .number(0)
+        XCTAssertNil(Correlogram(table: makeTable(numberInsteadOfFreeCell)))
+    }
 }

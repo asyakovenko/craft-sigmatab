@@ -258,7 +258,7 @@ public enum TaguchiAnalysis {
                 if options.interactionPlots {
                     for term in interactions {
                         let pair = compactFactors.filter { term.predictorIDs.contains($0.id) }
-                        tables += try RawEffectsPlot.tables(response: response, factors: pair, interaction: true, full: false,
+                        tables += try RawEffectsPlot.tables(response: response, factors: Array(pair.reversed()), interaction: true, full: false,
                                                             title: nil, lower: nil, upper: nil, cancellation: cancellation)
                     }
                 } else if !interactions.isEmpty {

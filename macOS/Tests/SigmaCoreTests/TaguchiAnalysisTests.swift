@@ -132,6 +132,56 @@ final class TaguchiAnalysisTests: XCTestCase {
         XCTAssertEqual(try repeatResult.worksheet.matrixColumns(1), try result.worksheet.matrixColumns(1))
     }
 
+    func testGroupedROBUSTStoresEachModelInItsOwnColumns() throws {
+        let book = try sample("GolfBall")
+        let input = try XCTUnwrap(book.sheets.first)
+        let main = "ROBUST C5 C6 = C1-C4;\nNOMTWO;\n"
+        let grouped = """
+            AMEANS;
+              FITS C9;
+              RESIDUALS C11;
+              COEFFICIENTS C13;
+            ASN;
+              FITS C8;
+              RESIDUALS C10;
+              COEFFICIENTS C12;
+            SNRATIO C7.
+            """
+        let flat = """
+            ASN;
+            AMEANS;
+            SNRATIO C7;
+            FITS C8 C9;
+            RESIDUALS C10 C11;
+            COEFFICIENTS C12 C13.
+            """
+        let expected = try SessionCommands.execute(main + flat, workbook: book, sheetID: input.id)
+        let actual = try SessionCommands.execute(main + grouped, workbook: book, sheetID: input.id)
+        XCTAssertNil(expected.issue)
+        XCTAssertNil(actual.issue)
+        XCTAssertEqual(actual.worksheet.columns.map(\.id), (1...13).map { "C\($0)" })
+        XCTAssertEqual(actual.worksheet.columns, expected.worksheet.columns)
+        XCTAssertEqual(actual.lastColumnID, "C7")
+        XCTAssertNotEqual(expected.worksheet.columns[7].values, expected.worksheet.columns[8].values)
+        XCTAssertEqual(actual.worksheet.columns.suffix(2).map(\.dataRowCount), [5, 5])
+
+        let single = try SessionCommands.execute(main + "ASN;\nFITS C8;\nAMEANS.",
+                                                 workbook: book, sheetID: input.id)
+        XCTAssertNil(single.issue)
+        XCTAssertEqual(single.worksheet.columns.last, expected.worksheet.columns[7])
+
+        for invalid in [
+            grouped.replacingOccurrences(of: "FITS C9;", with: "FITS C9;\nFITS C14;"),
+            grouped.replacingOccurrences(of: "FITS C9;", with: "FITS C8;"),
+            grouped.replacingOccurrences(of: "SNRATIO C7.", with: "SNRATIO C7;\nFITS C14 C15.")
+        ] {
+            let rejected = try SessionCommands.execute(main + invalid, workbook: book, sheetID: input.id)
+            XCTAssertNotNil(rejected.issue)
+            XCTAssertEqual(rejected.worksheet, input)
+            XCTAssertTrue(rejected.reports.isEmpty)
+        }
+    }
+
     func testDesignWithReducedModelStoresCooksDistanceUsingNativeSpelling() throws {
         let book = try sample("GolfBall")
         let id = try XCTUnwrap(book.sheets.first?.id)
@@ -162,6 +212,26 @@ final class TaguchiAnalysisTests: XCTestCase {
                                                     workbook: book, sheetID: id)
         XCTAssertNotNil(duplicate.issue)
         XCTAssertEqual(duplicate.workbook, book)
+    }
+
+    func testDynamicSignalOnlyReferenceMatchesMinitabAndLegacyAlias() throws {
+        let book = try sample("BasilGrowth")
+        let id = try XCTUnwrap(book.sheets.first?.id)
+        let base = "ROBUST C7-C10 = C1-C5;\nDYNAMIC C6;\n%@;\nADJUST;\nLOGSTD;\nSNRATIO C11;\nTSN."
+        func run(_ reference: String) throws -> SessionCommands.Result {
+            try SessionCommands.execute(String(format: base, reference), workbook: book, sheetID: id)
+        }
+        let native = try run("SREF 7")
+        let legacy = try run("EACHREF 7")
+        let fixed = try run("SREF 7;\nYREF 0")
+        XCTAssertNil(native.issue)
+        XCTAssertNil(legacy.issue)
+        XCTAssertNil(fixed.issue)
+        let nativeValue = try XCTUnwrap(native.worksheet.columns.first { $0.id == "C11" }?.values.first?.number)
+        let legacyValue = try XCTUnwrap(legacy.worksheet.columns.first { $0.id == "C11" }?.values.first?.number)
+        XCTAssertEqual(nativeValue, -10.7464, accuracy: 0.0001)
+        XCTAssertEqual(nativeValue, legacyValue, accuracy: 1e-10)
+        XCTAssertNotEqual(nativeValue, fixed.worksheet.columns.first { $0.id == "C11" }?.values.first?.number)
     }
 
     func testDynamicFixedReferenceMatchesBasilGrowth() throws {
@@ -224,7 +294,8 @@ final class TaguchiAnalysisTests: XCTestCase {
         XCTAssertTrue(charts.showOrder)
         let layout = try XCTUnwrap(BalancedANOVA.residualReport(table))
         XCTAssertTrue(layout.fourPack)
-        XCTAssertNil(layout.orderAxis)
+        XCTAssertTrue(layout.connectsOrder)
+        XCTAssertEqual(layout.orderAxis?.values, (1...8).map { .number(Double($0)) })
 
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -253,6 +324,69 @@ final class TaguchiAnalysisTests: XCTestCase {
         XCTAssertEqual(individual.residuals, residuals)
     }
 
+    func testReducedModelGroupingSurvivesReopenWithoutResidualPlots() throws {
+        let workbook = try sample("GolfBall")
+        let sheetID = try XCTUnwrap(workbook.sheets.first?.id)
+        for count in 2...4 {
+            let design = count == 2 ? "" : "DESIGN C1-C\(count);\n"
+            let result = try SessionCommands.execute("ROBUST C5 C6 = C1 C2;\n\(design)HIGHER;\nTSN.",
+                                                     workbook: workbook, sheetID: sheetID)
+            XCTAssertNil(result.issue)
+            let reopened = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+            let inputs = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: reopened.workbook.sheets[0]))
+            XCTAssertEqual(inputs.factorIDs, ["C1", "C2"])
+            XCTAssertEqual(inputs.groupingIDs, (1...count).map { "C\($0)" })
+        }
+    }
+
+    func testResidualOrderMatchesMinitabWithTiesAndMissingValues() throws {
+        var workbook = try sample("GolfBall")
+        let sheetID = try XCTUnwrap(workbook.sheets.first?.id)
+        let sequence: [Cell] = [.number(30), .number(10), .number(80), .number(20), .missing,
+                                .number(70), .number(50), .number(40)]
+        workbook.sheets[0].columns.append(.init(id: "C10", name: "Sequence", kind: .numeric, values: sequence))
+        let prefix = "ROBUST C5 C6 = C1 C2;\nDESIGN C1-C4;\nHIGHER;\nASN;\nRTYPE 1;\n"
+        let expectedResiduals = [2.0429662014124395, 1.2360931886240816, -3.037211717275447, -0.24184767276108943,
+                                 4.906494789362689, -8.18555417939923, 8.015293452547187, -4.736234062510658]
+        for (command, expectedOrder, packed) in [
+            ("GORDER C10;\nGVARIABLE C10.", [3, 1, 7, 2, 8, 6, 5, 4], false),
+            ("GORDER C4.", [1, 5, 2, 6, 7, 3, 8, 4], false),
+            ("GFOURPACK C4.", [1, 5, 2, 6, 7, 3, 8, 4], true)
+        ] {
+            let result = try SessionCommands.execute(prefix + command, workbook: workbook, sheetID: sheetID)
+            XCTAssertNil(result.issue)
+            let reopened = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+            let restored = try XCTUnwrap(reopened.workbook.sheets.first)
+            let inputs = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: restored))
+            XCTAssertEqual(inputs.factorIDs, ["C1", "C2"])
+            XCTAssertEqual(inputs.groupingIDs, ["C1", "C2", "C3", "C4"])
+            XCTAssertEqual(inputs.residualOrderID, command.contains("C10") ? "C10" : "C4")
+            XCTAssertEqual(inputs.settings.residuals.fourPack, packed)
+            XCTAssertEqual(inputs.settings.residuals.variableIDs, command.contains("GVARIABLE") ? ["C10"] : [])
+            XCTAssertEqual(inputs.settings.residuals.plots.contains(.order), !packed)
+            let reset = try SessionCommands.execute(prefix + "GORDER.", workbook: reopened.workbook, sheetID: sheetID)
+            XCTAssertNil(reset.issue)
+            let defaults = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: reset.worksheet))
+            XCTAssertNil(defaults.residualOrderID)
+            XCTAssertTrue(defaults.settings.residuals.plots.contains(.order))
+            let table = try XCTUnwrap(reopened.runs.first?.minitabTables?.first { $0.section == BalancedANOVA.residualSection })
+            let layout = try XCTUnwrap(BalancedANOVA.residualReport(table))
+            XCTAssertTrue(layout.diagnostics.showOrder, command)
+            XCTAssertTrue(layout.connectsOrder, command)
+            XCTAssertEqual(layout.fourPack, packed, command)
+            XCTAssertEqual(layout.orderAxis?.values, expectedOrder.map { .number(Double($0)) }, command)
+            for (actual, expected) in zip(layout.residuals, expectedResiduals) {
+                XCTAssertEqual(try XCTUnwrap(actual), expected, accuracy: 1e-10, command)
+            }
+            if command.contains("GVARIABLE") {
+                let variable = try XCTUnwrap(layout.diagnostics.variables.first)
+                XCTAssertEqual(layout.diagnostics.variables.count, 1)
+                XCTAssertEqual(variable.name, "Sequence")
+                XCTAssertEqual(variable.values, sequence.map(\.number))
+            }
+        }
+    }
+
     func testDynamicResidualPlotsKeepOriginalRowsAndUseExplicitOrderColumn() throws {
         let original = try sample("BasilGrowth")
         let sheet = try XCTUnwrap(original.sheets.first)
@@ -278,9 +412,12 @@ final class TaguchiAnalysisTests: XCTestCase {
         XCTAssertEqual(residuals, stored.values.map(\.number))
         let activeRows = residuals.indices.filter { residuals[$0] != nil }
         XCTAssertEqual(activeRows, Array(stride(from: 0, to: sheet.rowCount, by: 4)))
-        let sequence = try XCTUnwrap(charts.variables.first { $0.name == "Sequence" })
-        XCTAssertEqual(activeRows.map { sequence.values[$0] }, activeRows.map { order.values[$0].number })
-        XCTAssertEqual(charts.variables.count, 2)
+        let individual = try XCTUnwrap(BalancedANOVA.residualReport(table))
+        let ranks = try XCTUnwrap(individual.orderAxis?.values)
+        XCTAssertTrue(individual.connectsOrder)
+        XCTAssertEqual(ranks.compactMap(\.number), (1...activeRows.count).map(Double.init))
+        XCTAssertTrue(ranks.indices.filter { ranks[$0] != .missing }.elementsEqual(activeRows))
+        XCTAssertEqual(charts.variables.map(\.name), [sheet.columns[5].name])
 
         let combined = try SessionCommands.execute(command.replacingOccurrences(of: "GORDER C20.", with: "GFOURPACK C20."),
                                                    workbook: book, sheetID: sheet.id)
@@ -291,9 +428,9 @@ final class TaguchiAnalysisTests: XCTestCase {
         let packed = try XCTUnwrap(BalancedANOVA.residualReport(combinedTable))
         XCTAssertTrue(packed.fourPack)
         XCTAssertTrue(packed.diagnostics.showOrder)
-        XCTAssertEqual(packed.orderAxis?.name, "Sequence")
-        XCTAssertEqual(packed.orderAxis?.values, order.values)
-        XCTAssertEqual(packed.diagnostics.variables.map(\.name), charts.variables.filter { $0.name != "Sequence" }.map(\.name))
+        XCTAssertTrue(packed.connectsOrder)
+        XCTAssertEqual(packed.orderAxis, individual.orderAxis)
+        XCTAssertEqual(packed.diagnostics.variables.map(\.name), charts.variables.map(\.name))
         XCTAssertEqual(packed.residuals, residuals)
 
         let conflict = try SessionCommands.execute(command.replacingOccurrences(of: "GORDER C20.", with: "GORDER C20;\nGFOURPACK."),
@@ -335,6 +472,41 @@ final class TaguchiAnalysisTests: XCTestCase {
         XCTAssertNil(baseline.issue)
         XCTAssertNotNil(invalid.issue)
         XCTAssertEqual(invalid.workbook, staticBook)
+    }
+
+    func testSeparateInteractionUsesFirstFactorAsAxisWithoutUnavailableResidualPlot() throws {
+        let input = Worksheet(id: 0, name: "Worksheet 1", rowCount: 0, columns: [])
+        let book = Workbook(name: "Taguchi", sheets: [input])
+        let result = try SessionCommands.execute("""
+            OADESIGN 8 2 2;
+              DESIGN.
+            SET C3
+              2 3 4 5 6 7 8 9
+            END.
+            ROBUST C3 = C1 C2 C1*C2;
+              LOWER;
+              TMEANS;
+              GMEANS;
+              ASN;
+              RTYPE 2;
+              GHISTOGRAM;
+              INTSEP;
+              SNRATIO C4.
+            """, workbook: book, sheetID: input.id)
+        XCTAssertNil(result.issue)
+        let report = try XCTUnwrap(result.reports.last)
+        let tables = try XCTUnwrap(report.minitabTables)
+        let panel = try XCTUnwrap(tables.first { $0.section == RawEffectsPlot.panelSection && $0.headers[1] != "" })
+        XCTAssertEqual(Array(panel.headers.prefix(2)), ["A", "B"])
+        XCTAssertEqual(panel.rows, [
+            [.number(1), .number(1), .number(2.5)],
+            [.number(1), .number(2), .number(4.5)],
+            [.number(2), .number(1), .number(6.5)],
+            [.number(2), .number(2), .number(8.5)],
+        ])
+        XCTAssertFalse(tables.contains { $0.section == BalancedANOVA.residualSection })
+        XCTAssertTrue(report.minitabOutputText?.contains { $0.contains("Графики остатков") } == true)
+        XCTAssertEqual(try XCTUnwrap(result.worksheet.columns.last?.values.first?.number), -8.129133566428555, accuracy: 1e-9)
     }
 
     func testInteractionMatrixRespectsSpecifiedAxesAndKeepsSelectedPairs() throws {

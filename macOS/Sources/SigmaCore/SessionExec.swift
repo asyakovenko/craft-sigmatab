@@ -20,7 +20,8 @@ enum SessionExec {
         let data = try WorkbookReading.fileData(url)
         let decoded: String?
         if data.starts(with: [0xFF, 0xFE]) || data.starts(with: [0xFE, 0xFF]) {
-            decoded = String(data: data, encoding: .utf16)
+            // Foundation silently drops a trailing half code unit. Never execute a truncated script.
+            decoded = data.count.isMultiple(of: 2) ? String(data: data, encoding: .utf16) : nil
         } else {
             decoded = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .windowsCP1252)
         }
