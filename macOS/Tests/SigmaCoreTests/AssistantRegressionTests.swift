@@ -3,6 +3,29 @@ import XCTest
 @testable import SigmaCore
 
 final class AssistantRegressionTests: XCTestCase {
+    func testRequestedLineSurvivesOverflowInOptionalQuadraticComparison() throws {
+        let y = Column(id: "C1", name: "Y", kind: .numeric, values: [2.0, 3, 6, 8, 9, 3].map(Cell.number))
+        let x = Column(id: "C2", name: "X", kind: .numeric,
+                       values: [0.0, 1e-170, 2e-170, 3e-170, 4e-170, 5e-170].map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "Small scale", rowCount: 6, columns: [y, x])
+        func run(_ choice: AssistantRegression.Choice) throws -> AnalysisRun {
+            try AssistantRegression.simple(response: y, predictor: x, choice: choice, alpha: 0.05,
+                                           timeOrder: false, sheet: sheet, lines: [], cancellation: {})
+        }
+        let result = try run(.linear)
+        let line = try XCTUnwrap(result.fittedLine)
+        XCTAssertEqual(line.options.degree, .linear)
+        XCTAssertEqual(line.observed.count, 6)
+        XCTAssertEqual(line.coefficients[1] * 1e-170, 5.0 / 7, accuracy: 1e-12)
+        let table = try XCTUnwrap(result.minitabTables?.first { $0.title == "Выбор модели" })
+        XCTAssertEqual(table.rows.count, 1)
+        XCTAssertEqual(table.rows.first?[3], .missing)
+        XCTAssertEqual(table.rows.first?[4], .text("Да"))
+        XCTAssertTrue(result.minitabTables?.last?.rows.last?.last?.text.contains("Квадратичная модель не оценена") == true)
+        XCTAssertThrowsError(try run(.quadratic))
+        XCTAssertThrowsError(try run(.automatic))
+    }
+
     func testAssistantRegressionSelectsModelAndPreservesReport() throws {
         let x = (1...24).map { Double($0) - 12 }
         let z = x.indices.map { Double($0 % 3) - 1 }

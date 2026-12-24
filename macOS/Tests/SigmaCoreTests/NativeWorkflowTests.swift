@@ -79,6 +79,23 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(overlay.map { $0.points.count }, [9, 8])
         XCTAssertEqual(try XCTUnwrap(overlay.first?.points.first?.height), 10.0 / 1024, accuracy: 1e-12)
         XCTAssertEqual(try XCTUnwrap(overlay.last?.points.first?.height), exp(-2.0), accuracy: 1e-12)
+        let command = "DPLOT;\nDISTRIBUTION;\nBINOMIAL 10 0.5;\nDISTRIBUTION;\nPOISSON 2."
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let result = try SessionCommands.execute(command, workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 1)
+        let saved = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+        let tables = try XCTUnwrap(saved.runs.first?.minitabTables)
+        let computed = try XCTUnwrap(ProbabilityDistributionPlot(tables: tables))
+        XCTAssertEqual(computed.series.count, overlay.count)
+        for (actual, native) in zip(computed.series, overlay) {
+            XCTAssertTrue(actual.discrete)
+            XCTAssertEqual(actual.points.map(\.x), native.points.map(\.x), native.name)
+            for (bar, point) in zip(actual.points, native.points) {
+                XCTAssertEqual(bar.height, point.height, accuracy: 1e-12, native.name)
+                XCTAssertEqual(bar.shadedRegion, point.shadedRegion)
+            }
+        }
         for i in project.runs.indices where project.runs[i].minitabGraphs?.first?.distributionPlot != nil {
             project.runs[i].minitabGraphs?[0].distributionPlot = nil
             project.runs[i].minitabGraphCommand?.previewVersion = 43
@@ -188,7 +205,7 @@ final class NativeWorkflowTests: XCTestCase {
         let sheetIndex = try XCTUnwrap(project.workbook.sheets.firstIndex { $0.id == original.worksheetID })
         try project.workbook.sheets[sheetIndex].editCell(row: 0, columnID: "C1", text: "99")
         project.runs[runIndex].minitabGraphs = [MinitabProjectGraph(title: try XCTUnwrap(original.minitabGraphs?.first?.title))]
-        project.runs[runIndex].minitabGraphCommand?.previewVersion = 41
+        project.runs[runIndex].minitabGraphCommand?.previewVersion = 44
         let reopened = try SigmaProject.decode(project.encode())
         let restored = reopened.runs[runIndex]
         XCTAssertTrue(reopened.isOutdated(restored))
@@ -214,6 +231,40 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertEqual(plot.series.map { $0.fit.count }, counts.map { _ in 228 }, file)
             XCTAssertEqual(plot.series.compactMap { $0.summary?.count }, counts, file)
             XCTAssertEqual(plot.series.flatMap(\.points).flatMap(\.sourceRows).sorted(), Array(1...32), file)
+        }
+    }
+
+    func testImportedECDFKeepsFinalObservationWithoutTrailingPlateau() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_OUTLIER"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_OUTLIER is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let tables = try XCTUnwrap(project.runs.flatMap { $0.minitabGraphs ?? [] }.first?.ecdfTables)
+        let curve = try XCTUnwrap(EmpiricalCDF(tables: tables)?.series.first)
+        XCTAssertEqual(curve.stepDomain?.upperBound, 100)
+        XCTAssertEqual(curve.points.last?.x, 100)
+        XCTAssertEqual(curve.points.last?.probability, 1)
+        XCTAssertEqual(curve.points.flatMap(\.sourceRows).sorted(), Array(1...32))
+        XCTAssertEqual(curve.summary?.count, 32)
+    }
+
+    func testImportedECDFPreservesNonnormalFitsWithoutNormalSummaries() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_ECDF_NATIVE_LOGNORMAL_FIXED_SCALE"] else {
+            throw XCTSkip("SIGMATAB_ECDF_NATIVE_LOGNORMAL_FIXED_SCALE is not set")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let plots = project.runs.flatMap { $0.minitabGraphs ?? [] }.compactMap {
+            $0.ecdfTables.flatMap(EmpiricalCDF.init(tables:))
+        }
+        let names = plots.compactMap { $0.subtitles.first?.trimmingCharacters(in: .whitespaces) }
+        XCTAssertEqual(names, ["Normal", "Normal", "Exponential", "Weibull", "Lognormal", "Lognormal", "Lognormal"])
+        for plot in plots.dropFirst(2) {
+            XCTAssertEqual(plot.series.count, 2)
+            XCTAssertEqual(plot.series.flatMap(\.points).flatMap(\.sourceRows).sorted(), Array(1...32))
+            for curve in plot.series {
+                XCTAssertNil(curve.summary)
+                XCTAssertEqual(curve.fit.count, 228)
+            }
         }
     }
 
@@ -397,6 +448,28 @@ final class NativeWorkflowTests: XCTestCase {
         let withoutSource = command.rebuildPreview(source: nil, treeBudget: .init())
         XCTAssertNil(withoutSource.graphs.first?.xy)
         XCTAssertEqual(withoutSource.graphs.first?.histograms?.count, 2)
+    }
+
+    func testImportedMarginalRejectsReusedSourceColumnNumber() throws {
+        guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D59_NATIVE"] else {
+            throw XCTSkip("SIGMATAB_D59_NATIVE is not set")
+        }
+        struct LinkedScatter: Decodable { let Figure: MinitabResidualPlotDocument.Scatter }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let run = try XCTUnwrap(project.runs.first)
+        let data = try XCTUnwrap(run.minitabGraphCommand?.members["commands/1/figures/4/figure.json"])
+        let linked = try JSONDecoder().decode(LinkedScatter.self, from: data).Figure
+        var sheet = try XCTUnwrap(project.workbook.sheets.first { $0.id == run.worksheetID })
+        let scatter = try XCTUnwrap(run.minitabGraphs?.first?.xy)
+        try sheet.moveColumns(["C1"], before: nil)
+        XCTAssertEqual(linked.marginalXY(source: sheet, readBlob: { _, _ in nil })?.series, scatter.series)
+        let removed = try XCTUnwrap(sheet.columns.last)
+        try sheet.deleteColumn(id: "C1")
+        try sheet.addColumn(name: removed.name, kind: .numeric)
+        let replacement = try XCTUnwrap(sheet.columns.lastIndex { $0.id == "C1" })
+        sheet.columns[replacement].values = removed.values
+        sheet.columns[replacement].storedRowCount = removed.storedRowCount
+        XCTAssertNil(linked.marginalXY(source: sheet, readBlob: { _, _ in nil }))
     }
 
     func testImportedMarginalGridRestoresEachValidAxisIndependently() throws {
@@ -2196,6 +2269,57 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
+    func testRepositoryReimportKeepsExerciseSheetsDistinctAfterReopening() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
+            throw XCTSkip("MINITAB_EXERCISES is not set")
+        }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: folder),
+                                                                 includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension.lowercased() == "mwx" }.sorted { $0.path < $1.path }
+        XCTAssertEqual(files.count, 37)
+        let sources = try files.map { file in
+            var source = try WorkbookReading.openProject(file)
+            let sheet = try XCTUnwrap(source.workbook.sheets.first)
+            for revision in [sheet.dataRevision, UUID()] {
+                source.runs.append(AnalysisRun(title: file.lastPathComponent, worksheet: sheet.name,
+                                               worksheetID: sheet.id, worksheetRevision: revision,
+                                               inputs: [], metrics: []))
+            }
+            return source
+        }
+        let seed = try DelimitedWorkbook.read(Data("Seed\n42\n".utf8), name: "Seed")
+        var book = seed
+        var runs = [AnalysisRun]()
+        for _ in 0..<2 {
+            for source in sources {
+                let added = try book.appendImportedWorksheets(from: source)
+                let ids = Set(book.sheets.suffix(source.workbook.sheets.count).map(\.id))
+                XCTAssertEqual(added.count, source.runs.count)
+                for run in added { XCTAssertTrue(ids.contains(try XCTUnwrap(run.worksheetID))) }
+                runs += added
+            }
+        }
+        let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: runs).encode())
+        let sheets = saved.workbook.sheets
+        XCTAssertEqual(sheets.first, seed.sheets.first)
+        let originals = sources.flatMap { $0.workbook.sheets }
+        XCTAssertEqual(sheets.count, 1 + 2 * originals.count)
+        XCTAssertEqual(Set(sheets.map(\.id)).count, sheets.count)
+        XCTAssertEqual(Set(sheets.map { $0.name.lowercased() }).count, sheets.count)
+        for (copy, original) in zip(sheets.dropFirst(), originals + originals) {
+            XCTAssertEqual(copy.columns, original.columns, original.name)
+            XCTAssertEqual(copy.rowCount, original.rowCount)
+            XCTAssertEqual(copy.matrices, original.matrices)
+            XCTAssertEqual(copy.constants, original.constants)
+        }
+        XCTAssertEqual(Set(saved.runs.map(\.id)).count, runs.count)
+        let expected = sources.flatMap { source in source.runs.map { source.isOutdated($0) } }
+        XCTAssertEqual(saved.runs.map { saved.isOutdated($0) }, expected + expected)
+        for run in saved.runs {
+            XCTAssertEqual(sheets.first { $0.id == run.worksheetID }?.name, run.worksheet)
+        }
+    }
+
     func testNativeImporterReadsLocalExerciseCorpus() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
             throw XCTSkip("MINITAB_EXERCISES is not set")
@@ -3233,7 +3357,15 @@ final class NativeWorkflowTests: XCTestCase {
         let quotas = try XCTUnwrap(project.workbook.sheets.first { $0.name == "Quotas" })
         let sales = try XCTUnwrap(quotas.columns.first { $0.name == "Sales" })
         let month = try XCTUnwrap(quotas.columns.first { $0.name == "Month" })
-        XCTAssertEqual(month.displayText(for: month.values[0]), "January 2018")
+        let russian = Locale.current.language.languageCode?.identifier == "ru"
+        let firstMonth = russian ? "Январь 2018" : "January 2018"
+        XCTAssertEqual(month.displayText(for: month.values[0]), firstMonth)
+        XCTAssertTrue(month.allowsAutomaticWidening)
+        var resized = month
+        let savedWidth = try XCTUnwrap(month.displayedWidthInCharacters)
+        try resized.setDisplayWidth(characters: savedWidth)
+        XCTAssertFalse(resized.allowsAutomaticWidening)
+        XCTAssertEqual(resized.displayedWidthInCharacters, savedWidth)
         XCTAssertEqual(WorksheetDates.parse("January 2018"), month.values[0].number)
         for (line, offset) in zip(series, [2, 0, 1, 3]) {
             XCTAssertEqual(line.timeAxis, "Month")
@@ -3243,8 +3375,8 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertEqual([axes.xMin, axes.xMax, axes.yMin, axes.yMax], [-1.375, 98.375, 4825, 14888])
             XCTAssertEqual(axes.positions, stride(from: offset + 1, through: 96, by: 4).map(Double.init))
             XCTAssertEqual(axes.ticks, [1, 10, 20, 30, 40, 50, 60, 70, 80, 90])
-            XCTAssertEqual(axes.labels.first, "January 2018")
-            XCTAssertEqual(axes.labels.last, "November 2019")
+            XCTAssertEqual(axes.labels.first, firstMonth)
+            XCTAssertEqual(axes.labels.last, russian ? "Ноябрь 2019" : "November 2019")
             XCTAssertEqual(line.stamps.count, 24)
             XCTAssertEqual(Set(line.stamps).count, 24)
             XCTAssertEqual(line.sourceRows, Array(stride(from: offset + 1, through: 96, by: 4)))
@@ -3352,6 +3484,50 @@ final class NativeWorkflowTests: XCTestCase {
         let record = try XCTUnwrap(try JSONSerialization.jsonObject(with: archive.metadata) as? [String: Any])
         XCTAssertEqual((record["DependentColumns"] as? [String])?.count, 3)
         XCTAssertEqual(exported.minitabCommandLines, run.minitabCommandLines)
+    }
+
+    func testImportedLegacyChartMatchesSavedSeriesAndWorksheetSums() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_MPX_GRAPH_SAMPLES"] else {
+            throw XCTSkip("MINITAB_MPX_GRAPH_SAMPLES is not set")
+        }
+        let url = URL(fileURLWithPath: folder).appendingPathComponent("Sales_CatchUp.MPX")
+        let project = try SigmaProject.decode(WorkbookReading.openProject(url).encode())
+        let bars = try XCTUnwrap(project.runs.first { $0.title == "Chart of Sum( Profit )" }?.minitabGraphs?.first?.bars)
+        let reference = try XCTUnwrap(project.runs.first { $0.title == "Bar Chart of Sum(Profit)" }?.minitabGraphs?.first?.bars)
+        XCTAssertEqual(bars.categories, reference.categories)
+        XCTAssertEqual(bars.labels, reference.labels)
+        XCTAssertEqual(bars.values, reference.values)
+        XCTAssertEqual(bars.seriesAxis, "Associate")
+        XCTAssertEqual(bars.categoryAxis, "Product")
+        XCTAssertEqual(bars.valueAxis, "Sum of Profit")
+        XCTAssertFalse(bars.stacked)
+        let columns = try XCTUnwrap(project.workbook.sheets.first).columns
+        let product = try XCTUnwrap(columns.first { $0.name == "Product" })
+        let associate = try XCTUnwrap(columns.first { $0.name == "Associate" })
+        let profit = try XCTUnwrap(columns.first { $0.name == "Profit" })
+        for (i, label) in bars.labels.enumerated() {
+            for (j, category) in bars.categories.enumerated() {
+                let sum = profit.values.indices.filter {
+                    product.values[$0].text == category && associate.values[$0].text == label
+                }.compactMap { profit.values[$0].number }.reduce(0, +)
+                XCTAssertEqual(bars.values[i][j], sum)
+            }
+        }
+    }
+
+    func testLegacyChartRejectsHeightsInconsistentWithTotals() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_MPX_GRAPH_SAMPLES"] else {
+            throw XCTSkip("MINITAB_MPX_GRAPH_SAMPLES is not set")
+        }
+        let url = URL(fileURLWithPath: folder).appendingPathComponent("Sales_CatchUp.MPX")
+        let archive = try Archive(data: Data(contentsOf: url), accessMode: .read)
+        var data = Data()
+        _ = try archive.extract(XCTUnwrap(archive["/commands/4/figures/5/figure.json"])) { data.append($0) }
+        let raw = try XCTUnwrap(String(data: data, encoding: .utf8))
+        let damaged = raw.replacingOccurrences(of: #""SumYNodesBelow":22292"#, with: #""SumYNodesBelow":22293"#)
+        XCTAssertNotEqual(raw, damaged)
+        let decoded = try JSONDecoder().decode(MinitabCategoryPlotDocument.LegacyBars.self, from: Data(damaged.utf8))
+        XCTAssertNil(decoded.bars)
     }
 
     func testRecreatesMinitabGroupedBarChartAndExportsNativeSeries() throws {
@@ -3769,6 +3945,62 @@ final class NativeWorkflowTests: XCTestCase {
         let imported = try WorkbookReading.openProject(output).runs.first
         XCTAssertEqual(imported?.controlCharts, charts)
         XCTAssertEqual(imported?.minitabCommandLines, run.minitabCommandLines)
+    }
+
+    func testLocalDEFTESTWidthsForEWMAAndMovingAverageMatchIndependentLimitsAndReportReplay() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n10\n14\n10".utf8), name: "Measurements")
+        let cases: [(String, ControlChartKind, Double, Double, Double, Double)] = [
+            ("EWMACHART", .ewma, 10, 10.64, 0.2, sqrt((1 - pow(0.8, 6.0)) / 9)),
+            ("MACHART", .movingAverage, 10, 34.0 / 3.0, 1, 1 / sqrt(3.0))
+        ]
+        for (verb, kind, firstValue, lastValue, firstHalf, lastHalf) in cases {
+            for width in [1.0, 6.0] {
+                let label = "\(verb) \(width)"
+                let command = ["\(verb) C1 1;", "MU 10;", "SIGMA 1;", "DEFTEST 1 \(width)."].joined(separator: "\n")
+                let output = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+                XCTAssertNil(output.issue, label)
+                let run = try XCTUnwrap(output.reports.first, label)
+                let charts = try XCTUnwrap(run.controlCharts, label)
+                let series = try XCTUnwrap(charts.first, label)
+                XCTAssertEqual(series.kind, kind, label)
+                XCTAssertEqual(series.points.count, 3, label)
+                let first = try XCTUnwrap(series.points.first, label)
+                let last = try XCTUnwrap(series.points.last, label)
+                XCTAssertEqual(try XCTUnwrap(first.value, label), firstValue, accuracy: 1e-12, label)
+                XCTAssertEqual(try XCTUnwrap(last.value, label), lastValue, accuracy: 1e-12, label)
+                let firstLimits = try XCTUnwrap(first.limits, label)
+                let lastLimits = try XCTUnwrap(last.limits, label)
+                XCTAssertEqual(firstLimits.center, 10, accuracy: 1e-12, label)
+                XCTAssertEqual(firstLimits.lower, 10 - width * firstHalf, accuracy: 1e-12, label)
+                XCTAssertEqual(firstLimits.upper, 10 + width * firstHalf, accuracy: 1e-12, label)
+                XCTAssertEqual(lastLimits.center, 10, accuracy: 1e-12, label)
+                XCTAssertEqual(lastLimits.lower, 10 - width * lastHalf, accuracy: 1e-12, label)
+                XCTAssertEqual(lastLimits.upper, 10 + width * lastHalf, accuracy: 1e-12, label)
+                XCTAssertEqual(series.signals.map(\.index), width == 1 ? [2, 3] : [], label)
+                let lines = try XCTUnwrap(run.minitabCommandLines, label)
+                XCTAssertTrue(lines.contains { $0.hasPrefix("DEFTEST 1 \(width)") }, label)
+                XCTAssertEqual(ControlChartTables.restore(tables: try XCTUnwrap(run.minitabTables), lines: lines),
+                               run.controlCharts, label)
+                let replay = try SessionCommands.execute(lines.joined(), workbook: book, sheetID: 0)
+                XCTAssertNil(replay.issue, label)
+                XCTAssertEqual(replay.reports.first?.controlCharts, run.controlCharts, label)
+                XCTAssertEqual(replay.reports.first?.minitabTables, run.minitabTables, label)
+                XCTAssertEqual(replay.reports.first?.minitabCommandLines, lines, label)
+            }
+        }
+    }
+
+    func testLocalDEFTESTRejectsWidthsOutsideOneThroughSixForEWMAAndMovingAverage() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n10\n14\n10".utf8), name: "Measurements")
+        for verb in ["EWMACHART", "MACHART"] {
+            for width in [0.5, 7.0] {
+                let command = ["\(verb) C1 1;", "MU 10;", "SIGMA 1;", "DEFTEST 1 \(width)."].joined(separator: "\n")
+                let output = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+                XCTAssertNotNil(output.issue, "\(verb) \(width)")
+                XCTAssertTrue(output.reports.isEmpty, "\(verb) \(width)")
+                XCTAssertEqual(output.workbook, book, "\(verb) \(width)")
+            }
+        }
     }
 
     func testProcessRunChartUsesDownwardTiesAndRowSubgroups() throws {

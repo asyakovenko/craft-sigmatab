@@ -2,6 +2,60 @@ import XCTest
 @testable import SigmaCore
 
 final class DotPlotTests: XCTestCase {
+    func testNativeDotPlotRetainsGroupOrderAndSourceRows() throws {
+        let json = #"""
+        {"Figure":{"ClassId":223,"Panels":[{"GraphModels":[0]}],"FigureState":{"Stack":false,"NoDotFootnote":false},
+        "AxisLabelStates":[{"AxisLabel":{"LabelText":{"WorksheetVar":{"WorksheetVarBody":{"VarData":{"VarDataBody":{"TextData":["C1"]}}}}}}},
+        {"AxisLabel":{"LabelText":{"WorksheetVar":{"WorksheetVarBody":{"VarData":{"VarDataBody":{"TextData":["Default Axis Label"]}}}}}},
+         "AxisLabels":[{"LabelText":{"WorksheetVar":{"WorksheetVarBody":{"VarData":{"VarDataBody":{"TextData":["C2"]}}}}}}]}],
+        "YTickLabels":[[["C1","C1"],["B","A"]]],
+        "GraphModels":[{"ClassId":224,"NumBins":2,"RealGroupCt":2,"DotWeight":1,"XDataMin":0,"XDataMax":2,
+        "MidPointCol":{"WorksheetVarBody":{"VarData":{"VarDataBody":{"NumericData":[0.5,1.5]}}}},
+        "BinCount":[[0,2],[1,0]],"BinPosCoord":[1,0,1],"GroupPosCoord":[0,1,0],"RowPosCoord":[1,3,5]}]}}
+        """#
+        func read(_ text: String) throws -> DotPlot? {
+            let document = try JSONDecoder().decode(DotPlot.NativeDocument.self, from: Data(text.utf8))
+            return document.tables()?.first.flatMap(DotPlot.init(table:))
+        }
+        let plot = try XCTUnwrap(read(json))
+        XCTAssertEqual(plot.axis, "C1")
+        XCTAssertEqual(plot.category, "C2")
+        XCTAssertEqual(plot.groups.map(\.label), ["A", "B"])
+        XCTAssertEqual(plot.groups.flatMap(\.bins).map(\.center), [1.5, 0.5])
+        XCTAssertEqual(plot.groups.flatMap(\.bins).map(\.observationRows), [[1, 5], [3]])
+        for (old, bad) in [("[1,3,5]", "[1,3,1]"), ("[1,3,5]", "[0,3,5]"), ("[0,2]", "[0,3]"),
+                           ("[1,0,1]", "[1,2,1]"), ("[0,1,0]", "[0,1]"), ("[0.5,1.5]", "[1.5,0.5]")] {
+            XCTAssertNil(try read(json.replacingOccurrences(of: old, with: bad)), bad)
+        }
+    }
+
+    func testNativeDotPlotResolvesPanelModelsByIndex() throws {
+        let json = #"""
+        {"Figure":{"ClassId":223,"FigureState":{"Stack":false,"NoDotFootnote":false},
+        "Panels":[{"GraphModels":[1],"PanelLabel":{"PanelLabel":"Blue"}},{"GraphModels":[0],"PanelLabel":{"PanelLabel":"Red"}}],
+        "AxisLabelStates":[{"AxisLabel":{"LabelText":{"WorksheetVar":{"WorksheetVarBody":{"VarData":{"VarDataBody":{"TextData":["C1"]}}}}}}},{}],
+        "YTickLabels":[[["C1"]],[["C1"]]],
+        "GraphModels":[{"ClassId":224,"NumBins":1,"RealGroupCt":1,"DotWeight":1,"XDataMin":0,"XDataMax":2,
+        "MidPointCol":{"WorksheetVarBody":{"VarData":{"VarDataBody":{"NumericData":[1]}}}},
+        "BinCount":[[1]],"BinPosCoord":[0],"GroupPosCoord":[0],"RowPosCoord":[1]},
+        {"ClassId":224,"NumBins":1,"RealGroupCt":1,"DotWeight":1,"XDataMin":2,"XDataMax":4,
+        "MidPointCol":{"WorksheetVarBody":{"VarData":{"VarDataBody":{"NumericData":[3]}}}},
+        "BinCount":[[1]],"BinPosCoord":[0],"GroupPosCoord":[0],"RowPosCoord":[2]}]}}
+        """#
+        func panels(_ source: String) throws -> [DotPlot]? {
+            let doc = try JSONDecoder().decode(DotPlot.NativeDocument.self, from: Data(source.utf8))
+            return doc.tables()?.compactMap(DotPlot.init(table:))
+        }
+        let plots = try XCTUnwrap(panels(json))
+        XCTAssertEqual(plots.map(\.title), ["Blue", "Red"])
+        XCTAssertEqual(plots.map(\.panelIndex), [0, 1])
+        XCTAssertEqual(plots.map { $0.panelLayout?.columns }, [2, 2])
+        XCTAssertEqual(plots.map { $0.groups.first?.bins.first?.observationRows }, [[2], [1]])
+        for key in [0, 2] {
+            XCTAssertNil(try panels(json.replacingOccurrences(of: #""GraphModels":[1]"#, with: "\"GraphModels\":[\(key)]")))
+        }
+    }
+
     func testDotPlotAxisLabelReadsTextColumnsAndKeepsTheirSources() throws {
         let sheet = Worksheet(id: 0, name: "Axes", rowCount: 3, columns: [
             Column(id: "C1", name: "Value", kind: .numeric, values: [.number(1), .number(2), .number(3)]),

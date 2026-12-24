@@ -378,7 +378,8 @@ final class EmpiricalCDFTests: XCTestCase {
     func testSharedAutomaticRangeMatchesOverlayForIdenticalData() throws {
         let data = "X,Y,Frequency,Group\n1,100,1,A\n2,200,2,A\n10,1000,1,B\n20,2000,1,B\n999,9999,0,B\n"
         let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Range")
-        for options in ["FREQUENCY C3", "FREQUENCY C3;\nDISTRIBUTION;\nNORMAL", "FREQUENCY C3;\nSCALE 1;\nMIN 0"] {
+        for options in ["CONNECT;\nFREQUENCY C3", "FREQUENCY C3;\nDISTRIBUTION;\nNORMAL",
+                        "CONNECT;\nFREQUENCY C3;\nSCALE 1;\nMIN 0", "FREQUENCY C3", "FREQUENCY C3;\nSCALE 1;\nMIN 0"] {
             let overlay = try SessionCommands.execute("ECDF C1 C2;\nOVERLAY;\n\(options).", workbook: book, sheetID: 0)
             XCTAssertNil(overlay.issue)
             let expected = try XCTUnwrap(overlay.reports.first?.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
@@ -397,7 +398,7 @@ final class EmpiricalCDFTests: XCTestCase {
                 let common = try XCTUnwrap(ranges.first)
                 XCTAssertTrue(ranges.allSatisfy { $0 == common }, layout + options)
                 // Separate fits use each group's parameters; the pooled fit has different quantiles.
-                if layout.isEmpty || !options.contains("DISTRIBUTION") {
+                if layout.isEmpty || options.hasPrefix("CONNECT;") {
                     XCTAssertEqual(common, expected.xDomain, layout + options)
                 }
             }
@@ -1544,6 +1545,60 @@ final class EmpiricalCDFTests: XCTestCase {
         XCTAssertEqual(historical.count, 3)
         XCTAssertEqual(historical.mean, 4)
         XCTAssertEqual(historical.standardDeviation, 2)
+    }
+
+    func testDefaultFitKeepsStepsWhenSampleDeviationOverflows() throws {
+        let limit = Double.greatestFiniteMagnitude
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: [.number(-limit), .number(limit)])
+        let sheet = Worksheet(id: 0, name: "X", rowCount: 2, columns: [column])
+        let book = Workbook(name: "X", sheets: [sheet])
+        let output = try SessionCommands.execute("ECDF C1.", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let tables = try XCTUnwrap(output.reports.first?.minitabTables)
+        XCTAssertTrue(EmpiricalCDF.safeForExport(tables))
+        let series = try XCTUnwrap(EmpiricalCDF(tables: tables)?.series.first)
+        XCTAssertEqual(series.points.map(\.x), [-limit, limit])
+        XCTAssertEqual(series.points.map(\.probability), [0.5, 1])
+        XCTAssertTrue(series.fit.isEmpty)
+        let explicit = try SessionCommands.execute("ECDF C1;\nDISTRIBUTION;\nNORMAL.", workbook: book, sheetID: 0)
+        XCTAssertNotNil(explicit.issue)
+    }
+
+    func testDefaultFitAfterExclusionMatchesMinitabAndExplicitConnectKeepsOnlySteps() throws {
+        // Minitab 22.6 D64.MPX, C1 with rows 1 and 3 excluded.
+        let values = [12.1, 11.6, 12.4, 11.9, 12.7, 11.8, 12.2, 12.1, 11.4, 12.6, 12, 11.7,
+                      11.6, 11.7, 11.2, 11.5, 11.9, 11.3, 11.8, 11.4, 11.7, 11, 11.2, 11.6]
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: values.map(Cell.number))
+        let sheet = Worksheet(id: 0, name: "D64", rowCount: values.count, columns: [column])
+        let book = Workbook(name: "D64", sheets: [sheet])
+        func curve(_ options: String) throws -> EmpiricalCDF.Series {
+            let result = try SessionCommands.execute("ECDF C1;\n" + options + "EXCLUDE;\nROWS 1 3.",
+                                                     workbook: book, sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: result.reports).encode())
+            return try XCTUnwrap(saved.runs.first?.minitabTables.flatMap(EmpiricalCDF.init)?.series.first)
+        }
+        let fitted = try curve("")
+        let summary = try XCTUnwrap(fitted.summary)
+        XCTAssertEqual(summary.count, 22)
+        XCTAssertEqual(summary.mean, 11.72272727272727, accuracy: 1e-12)
+        XCTAssertEqual(summary.standardDeviation, 0.4253086477929245, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(fitted.fit.first?.x), 10.733311404138533, accuracy: 1e-8)
+        XCTAssertEqual(try XCTUnwrap(fitted.fit.last?.x), 12.712143141316009, accuracy: 1e-8)
+        XCTAssertEqual(fitted.points.count, 14)
+        XCTAssertEqual(fitted.points.first { $0.x == 12.1 }?.sourceRows, [8])
+        let explicit = try curve("DISTRIBUTION;\nNORMAL;\n")
+        XCTAssertEqual(fitted.fit.map(\.x), explicit.fit.map(\.x))
+        XCTAssertEqual(fitted.fit.map(\.probability), explicit.fit.map(\.probability))
+        for point in fitted.fit {
+            let z = (11.72272727272727 - point.x) / (0.4253086477929245 * sqrt(2))
+            XCTAssertEqual(point.probability, 0.5 * erfc(z), accuracy: 1e-10)
+        }
+        let steps = try curve("CONNECT;\n")
+        XCTAssertTrue(steps.fit.isEmpty)
+        XCTAssertNil(steps.summary)
+        XCTAssertEqual(steps.points.map(\.probability), fitted.points.map(\.probability))
+        XCTAssertEqual(steps.points.map(\.sourceRows), fitted.points.map(\.sourceRows))
     }
 
     func testExcludedBrushedRowsDoNotEnterEmpiricalCurve() throws {

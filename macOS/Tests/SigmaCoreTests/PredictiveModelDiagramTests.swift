@@ -2,6 +2,103 @@ import XCTest
 @testable import SigmaCore
 
 final class PredictiveModelDiagramTests: XCTestCase {
+    func testPreviewUpgradeKeepsStoredFitsWhenCommandBlobsAreMissing() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
+            throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")
+        }
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let title = "Scatterplot of Response Fits vs Actual Values"
+        let indices = project.runs.indices.filter { i in
+            project.runs[i].minitabGraphs?.contains { $0.title == title && $0.xy != nil } == true
+        }
+        XCTAssertEqual(indices.count, 3)
+        for i in indices {
+            XCTAssertFalse(try XCTUnwrap(project.runs[i].minitabGraphCommand?.blobs).isEmpty)
+            project.runs[i].minitabGraphCommand?.blobs = nil
+            project.runs[i].minitabGraphCommand?.previewVersion = 63
+        }
+        let restored = try SigmaProject.decode(project.encode())
+        for i in indices {
+            let saved = project.runs[i].minitabGraphs?.first { $0.title == title }
+            let recovered = restored.runs[i].minitabGraphs?.first { $0.title == title }
+            XCTAssertTrue(recovered == saved)
+            XCTAssertNil(restored.runs[i].minitabGraphCommand?.blobs)
+        }
+    }
+
+    func testIncompletePreviewKeepsAllStoredGraphsInOrder() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
+            throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")
+        }
+        var project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let index = try XCTUnwrap(project.runs.firstIndex { $0.minitabGraphCommand?.prefix == "commands/25" })
+        let run = project.runs[index]
+        let saved = try XCTUnwrap(run.minitabGraphs)
+        XCTAssertEqual(saved.count, 8)
+        let command = try XCTUnwrap(run.minitabGraphCommand)
+        var members = command.members
+        XCTAssertNotNil(members.removeValue(forKey: "commands/25/graphs/32/graph.json"))
+        project.runs[index].minitabGraphCommand = .init(prefix: command.prefix, metadata: command.metadata,
+            members: members, previewVersion: 63, tableGroupPath: command.tableGroupPath,
+            blobs: command.blobs, packedTreeBytes: command.packedTreeBytes)
+        let partial = try XCTUnwrap(project.runs[index].minitabGraphCommand)
+        let source = project.workbook.sheets.first { $0.id == run.worksheetID }
+        XCTAssertEqual(partial.rebuildPreview(source: source, treeBudget: .init()).graphs.count, 7)
+        let restored = try SigmaProject.decode(project.encode())
+        let graphs = try XCTUnwrap(restored.runs[index].minitabGraphs)
+        XCTAssertEqual(graphs.map(\.title), saved.map(\.title))
+        XCTAssertTrue(graphs == saved)
+        XCTAssertTrue(try SigmaProject.decode(restored.encode()) == restored)
+    }
+
+    func testTreeNetSharedColumnsSplitIntoMachinePanels() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
+            throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let plots = project.runs.compactMap(\.minitabGraphCommand).flatMap {
+            $0.rebuildPreview(source: project.workbook.sheets.first, treeBudget: .init()).graphs
+        }.filter { $0.title == "Scatterplot of Fitted Strength" }.compactMap(\.xy)
+        XCTAssertEqual(plots.count, 2)
+        for plot in plots {
+            XCTAssertTrue(plot.isValid && plot.connected && plot.separatePanels == true)
+            XCTAssertEqual(plot.xAxis, "Mold Temperature")
+            XCTAssertEqual(plot.yAxis, "Marginal Average")
+            XCTAssertEqual(plot.footnotes, ["Panel variable: Machine"])
+            XCTAssertEqual(plot.series.map(\.label), ["1", "2", "3", "4"])
+            XCTAssertEqual(plot.series.map { $0.points.count }, [116, 133, 123, 120])
+            XCTAssertEqual(plot.series.compactMap { $0.points.first?.x }, [30.7, 31, 30.3, 32.3])
+        }
+        XCTAssertEqual(plots.compactMap { $0.series.last?.points.first?.y }, [334.26307322563156, 426.2554741509213])
+    }
+
+    func testTreeNetPartialDependenceFromGraphsheet() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
+            throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let graphs = project.runs.flatMap { $0.minitabGraphs ?? [] }
+            .filter { $0.title == "One-Predictor Partial Dependence Plot" }
+        let machines = graphs.compactMap(\.timeSeries)
+        XCTAssertEqual(machines.count, 2)
+        XCTAssertTrue(machines.allSatisfy {
+            $0.connected && $0.symbols && $0.timeAxis == "Machine" && $0.stamps == ["1", "2", "3", "4"]
+                && $0.valueAxis == "Fitted Strength (Marginal Average)"
+        })
+        XCTAssertEqual(machines.map(\.values), [
+            [353.04598275320853, 431.2023790595459, 527.7583949972451, 597.9414961230194],
+            [389.55636867996117, 446.25876812347775, 514.7847212855777, 568.969123994401]
+        ])
+        let plots = graphs.compactMap(\.xy)
+        XCTAssertEqual(plots.map(\.xAxis), Array(repeating: ["Mold Temperature", "Injection Pressure", "Cooling Temperature"], count: 2).flatMap { $0 })
+        XCTAssertTrue(plots.allSatisfy { $0.connected && $0.yAxis == "Fitted Strength (Marginal Average)" })
+        XCTAssertEqual(plots.flatMap { $0.series.map { $0.points.count } }, [471, 2, 2, 471, 2, 2])
+        let point = try XCTUnwrap(plots.first?.series.first?.points.first)
+        XCTAssertEqual(point.x, 30.3)
+        XCTAssertEqual(point.y, 307.7950968168167, accuracy: 1e-10)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testInjectionProcessDiagramKeepsPredictorMembershipAndRoundTrips() throws {
         guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
             throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")

@@ -7,6 +7,40 @@ import XCTest
 
 @MainActor
 final class MCPMutationTests: XCTestCase {
+    func testReplacingWriteGrantWithReadOnlyThenRevokingOnSameSheet() async throws {
+        let workspace = try demo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let scope = ["projectId": workspace.projectID.uuidString]
+        try workspace.shareMCPAccess(sheetID: sheet.id, canRun: true, canEdit: true)
+        defer { workspace.revokeMCPAccess() }
+        let writer = try XCTUnwrap(workspace.mcpGrant)
+        let before = try await call(writer.server.client, "describe_project", scope)
+        XCTAssertEqual(before.body["canEditCells"] as? Bool, true)
+
+        try workspace.shareMCPAccess(sheetID: sheet.id, canRun: false)
+        let reader = try XCTUnwrap(workspace.mcpGrant?.server.client)
+        let expired = try await call(writer.server.client, "describe_project", scope)
+        XCTAssertTrue(expired.wire.isError)
+        let oldAccess = await writer.access.call(.init(name: "list_projects", arguments: Data("{}".utf8)))
+        XCTAssertTrue(oldAccess.isError)
+        let current = try await call(reader, "describe_project", scope)
+        XCTAssertEqual(current.body["canEditCells"] as? Bool, false)
+        XCTAssertEqual(current.body["canRunAnalysis"] as? Bool, false)
+        let denied = try await call(reader, "update_cells", [
+            "projectId": workspace.projectID.uuidString, "sheetId": sheet.id,
+            "expectedRevision": try XCTUnwrap(current.body["revision"] as? String),
+            "requestId": "read-only", "cells": [["row": 1, "column": "C1", "value": 999]]
+        ])
+        XCTAssertEqual(denied.body["code"] as? String, "access_denied")
+        workspace.revokeMCPAccess()
+        XCTAssertNil(workspace.mcpGrant)
+        let revoked = try await call(reader, "describe_project", scope)
+        XCTAssertTrue(revoked.wire.isError)
+        XCTAssertEqual(workspace.activeSheet, sheet)
+        XCTAssertFalse(workspace.dirty)
+        XCTAssertFalse(workspace.canUndo)
+    }
+
     func testBatchRollbackFormulaRefreshUndoAndReplay() async throws {
         let workspace = try demo()
         let sheetID = try XCTUnwrap(workspace.activeSheet?.id)

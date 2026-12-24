@@ -45,7 +45,17 @@ struct ReleaseUpdate {
         }
     }
 
+    static func installedVersion(in info: [String: Any]?) -> String? {
+        for key in ["CraftSigmaTabReleaseVersion", "CFBundleShortVersionString"] {
+            guard let value = (info?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !value.isEmpty else { continue }
+            return value
+        }
+        return nil
+    }
+
     static func check(installed: String) async throws -> Self? {
+        guard Version(installed) != nil else { throw CheckError.invalidInstalledVersion }
         var request = URLRequest(url: catalog, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         let (data, response) = try await URLSession.shared.data(for: request)

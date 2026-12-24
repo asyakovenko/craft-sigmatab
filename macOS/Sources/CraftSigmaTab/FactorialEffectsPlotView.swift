@@ -3,6 +3,7 @@ import SigmaCore
 import SwiftUI
 
 struct FactorialEffectsPlotView: View {
+    @Environment(\.workspacePrintLayout) private var printLayout
     let tables: [MinitabProjectTable]
 
     var settings: MinitabProjectTable? = nil
@@ -60,6 +61,15 @@ struct FactorialEffectsPlotView: View {
                     if !tables[i].headers[1].isEmpty {
                         let means = tables[i].rows.compactMap { $0[2].number }
                         panel(tables[i],domain:(means.min() ?? lo)...(means.max() ?? hi))
+                    }
+                }
+            } else if main && printLayout {
+                let columns = tables.count > 4 ? 3 : 2
+                ForEach(Array(stride(from: 0, to: tables.count, by: columns)), id: \.self) { start in
+                    HStack {
+                        ForEach(start..<min(start + columns, tables.count), id: \.self) { index in
+                            panel(tables[index], domain: domain, reference: reference).frame(width: columns == 3 ? 200 : 250)
+                        }
                     }
                 }
             } else if main {
@@ -133,7 +143,10 @@ struct FactorialEffectsPlotView: View {
                             .foregroundStyle(by: .value(legend, series))
                         let point = PointMark(x: .value(axis, level), y: .value(measure, mean))
                             .foregroundStyle(by: .value(legend, series))
-                        if continuous, let x = table.rows[index][0].number {
+                        if !grouped && settings?.section == RawEffectsPlot.optionsSection && series == "Центр" {
+                            PointMark(x: .value(axis, level), y: .value(measure, mean))
+                                .symbol(.square).foregroundStyle(.red).accessibilityLabel("Центральная точка")
+                        } else if continuous, let x = table.rows[index][0].number {
                             LineMark(x:.value(axis,x),y:.value(measure,mean),series:.value(legend,series))
                                 .foregroundStyle(by:.value(legend,series)).lineStyle(by:.value(legend,series))
                         } else if settings != nil && grouped {

@@ -221,8 +221,13 @@ struct GraphBuilderDialog: View {
         }
         .padding(15)
         .dropDestination(for: String.self) { columns, _ in
-            for column in columns where sheet.columns.contains(where: { $0.id == column }) { toggle(column, on: true) }
-            return !columns.isEmpty
+            guard !columns.isEmpty, columns.allSatisfy({ id in sheet.columns.contains { $0.id == id } }) else {
+                fieldIssue = "Перетащите столбцы текущего листа."
+                return false
+            }
+            for column in columns { toggle(column, on: true) }
+            fieldIssue = nil
+            return true
         }
     }
 
@@ -274,7 +279,7 @@ struct GraphBuilderDialog: View {
                 if selectedReports.count > 1 {
                     Picker("Вариант", selection: $savedIndex) {
                         ForEach(selectedReports.indices, id: \.self) { index in
-                            Text(kind == .variability || kind == .wafer ? selectedReports[index].title
+                            Text(kind == .variability || kind == .wafer || kind == .histogram ? selectedReports[index].title
                                  : selectedReports[index].inputs.joined(separator: " · ")).tag(index)
                         }
                     }
@@ -293,7 +298,6 @@ struct GraphBuilderDialog: View {
 
     private func columnField(_ field: Field, kind: Kind) -> some View {
         let ids = input.columns[field, default: []]
-        let maximum = kind.interval(for: field).upperBound
         let repeatedAxes = kind == .binned && (field == .x || field == .response)
         let title = kind == .binned && field == .summary ? "Среднее для цвета" : field.rawValue
         return HStack(spacing: 7) {
@@ -323,21 +327,10 @@ struct GraphBuilderDialog: View {
                         .background(.quaternary, in: .capsule)
                         .draggable(repeatedAxes ? "\(id)|\(field.rawValue)|\(index)" : id)
                         .dropDestination(for: String.self) { items, _ in
-                            guard let moving = items.first, input.columns[field] == ids else { return false }
-                            let parts = moving.split(separator: "|", omittingEmptySubsequences: false)
-                            let source: Int?
-                            if repeatedAxes {
-                                guard parts.count == 3, parts[1] == field.rawValue,
-                                      let position = Int(parts[2]), ids.indices.contains(position),
-                                      ids[position] == parts[0] else { return false }
-                                source = position
-                            } else { source = ids.firstIndex(of: moving) }
-                            guard let source else { return false }
-                            if source == index { return true }
-                            var reordered = ids
-                            let column = reordered.remove(at: source)
-                            reordered.insert(column, at: source < index ? index - 1 : index)
-                            input.columns[field] = reordered
+                            guard items.count == 1, input.columns[field] == ids,
+                                  let reordered = Self.reorderedColumns(ids, dragging: items[0], to: index,
+                                                                        repeatedField: repeatedAxes ? field : nil) else { return false }
+                            if reordered != ids { input.columns[field] = reordered }
                             return true
                         }
                     }
@@ -350,13 +343,13 @@ struct GraphBuilderDialog: View {
             if editedField == field {
                 TextField("Имя или номер", text: $fieldText)
                     .frame(width: 116)
-                    .onSubmit { enter(field, maximum: maximum) }
+                    .onSubmit { enter(field) }
             }
             Menu {
                 Button("Ввести имя или номер…") { editedField = field; fieldText = "" }
                 Divider()
                 ForEach(sheet.columns.filter { kind.accepts($0, for: field) && (repeatedAxes || !ids.contains($0.id)) }) { column in
-                    Button("\(column.id)  \(column.name)") { assign(column.id, to: field, maximum: maximum) }
+                    Button("\(column.id)  \(column.name)") { _ = assign([column.id], to: field) }
                 }
             } label: {
                 Image(systemName: "plus")
@@ -366,8 +359,7 @@ struct GraphBuilderDialog: View {
         }
         .padding(.vertical, 2)
         .dropDestination(for: String.self) { columns, _ in
-            for column in columns { assign(column.components(separatedBy: "|").first ?? "", to: field, maximum: maximum) }
-            return !columns.isEmpty
+            assign(columns, to: field)
         }
     }
 
@@ -472,10 +464,15 @@ struct GraphBuilderDialog: View {
         case .pie: Toggle("Кольцевая диаграмма", isOn: $input.ring)
         case .pareto: Toggle("Накопительный процент", isOn: $input.cumulative)
         case .interval:
-            HStack {
-                Text("Уровень доверия, %")
-                TextField("Уровень доверия", value: $input.confidence, format: .number)
-                    .labelsHidden().frame(width: 90)
+            VStack(alignment: .leading) {
+                HStack {
+                    Text("Уровень доверия, %")
+                    TextField("Уровень доверия", value: $input.confidence, format: .number)
+                        .labelsHidden().frame(width: 90)
+                }
+                if !GraphBuilder.Input.confidenceRange.contains(input.confidence) {
+                    Text("Укажите уровень доверия от 1 до 99,99 %.").font(.callout).foregroundStyle(.red)
+                }
             }
         default: EmptyView()
         }
@@ -498,39 +495,103 @@ struct GraphBuilderDialog: View {
         }
     }
 
-    private func enter(_ field: Field, maximum: Int) {
-        let text = fieldText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let column = sheet.columns.first(where: { $0.id.caseInsensitiveCompare(text) == .orderedSame })
-                ?? sheet.columns.first(where: { $0.name.caseInsensitiveCompare(text) == .orderedSame }) else {
-            fieldIssue = "Столбец не найден."
-            return
+    nonisolated static func reorderedColumns(_ ids: [String], dragging token: String, to index: Int,
+                                             repeatedField: GraphBuilder.Field?) -> [String]? {
+        guard ids.indices.contains(index) else { return nil }
+        let source: Int
+        if let field = repeatedField {
+            let parts = token.split(separator: "|", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts[1] == field.rawValue,
+                  let position = Int(parts[2]), ids.indices.contains(position),
+                  ids[position] == parts[0] else { return nil }
+            source = position
+        } else {
+            guard let position = ids.firstIndex(of: token) else { return nil }
+            source = position
         }
-        assign(column.id, to: field, maximum: maximum)
-        if fieldIssue == nil { editedField = nil }
+        var reordered = ids
+        let column = reordered.remove(at: source)
+        reordered.insert(column, at: index)
+        return reordered
     }
 
-    private func assign(_ id: String, to field: Field, maximum: Int) {
-        guard let kind, let selected = sheet.columns.first(where: { $0.id == id }), kind.accepts(selected, for: field) else {
-            fieldIssue = "Тип столбца не подходит для поля «\(field.rawValue)»."
-            return
+    nonisolated static func columnID(_ input: String, in sheet: Worksheet) throws -> String {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw SigmaError.invalid("Введите имя или номер столбца.") }
+        let digits = text.dropFirst()
+        if text.uppercased().first == "C", !digits.isEmpty, digits.allSatisfy({ $0.isASCII && $0.isNumber }) {
+            guard let number = Int(digits), let column = sheet.columns.first(where: { $0.id == "C\(number)" }) else {
+                throw SigmaError.invalid("Столбец с таким номером не найден.")
+            }
+            return column.id
         }
-        let ids = input.columns[field, default: []]
-        if field == .category || field == .secondCategory { input.tableLayers.removeAll { $0 == id } }
-        if ids.contains(id) && !(kind == .binned && (field == .x || field == .response)) {
+        let matches = sheet.columns.filter { $0.name.caseInsensitiveCompare(text) == .orderedSame }
+        guard let column = matches.first else { throw SigmaError.invalid("Столбец не найден.") }
+        guard matches.count == 1 else {
+            throw SigmaError.invalid("На листе несколько столбцов «\(text)». Укажите номер, например \(column.id).")
+        }
+        return column.id
+    }
+
+    private func enter(_ field: Field) {
+        do {
+            if assign([try Self.columnID(fieldText, in: sheet)], to: field) { editedField = nil }
+        } catch { fieldIssue = error.localizedDescription }
+    }
+
+    private func assign(_ columns: [String], to field: Field) -> Bool {
+        guard let kind else { return false }
+        do {
+            input = try Self.assigning(columns, to: field, kind: kind, input: input, sheet: sheet)
             fieldIssue = nil
-            return
+            return true
+        } catch {
+            fieldIssue = error.localizedDescription
+            return false
         }
-        if maximum == 1 {
-            input.columns[field] = [id]
-        } else {
-            guard ids.count < maximum else { fieldIssue = "Допустимо столбцов: \(maximum)."; return }
-            input.columns[field] = ids + [id]
+    }
+
+    nonisolated static func assigning(_ columns: [String], to field: GraphBuilder.Field, kind: GraphBuilder.Kind,
+                                     input: GraphBuilder.Input, sheet: Worksheet) throws -> GraphBuilder.Input {
+        let maximum = kind.interval(for: field).upperBound
+        guard !columns.isEmpty, kind.fields.contains(field) else {
+            throw SigmaError.invalid("Выберите столбец и поле графика.")
         }
-        for role in kind.fields where role != field {
-            if kind == .binned { continue }
-            input.columns[role]?.removeAll { $0 == id }
+        guard maximum != 1 || columns.count == 1 else { throw SigmaError.invalid("Перетащите один столбец.") }
+        var updated = input
+        for token in columns {
+            let id: String
+            if token.contains("|") {
+                let parts = token.split(separator: "|", omittingEmptySubsequences: false)
+                guard kind == .binned, parts.count == 3,
+                      let source = GraphBuilder.Field(rawValue: String(parts[1])),
+                      source == .x || source == .response,
+                      let position = Int(parts[2]), String(position) == parts[2],
+                      let ids = input.columns[source], ids.indices.contains(position),
+                      ids[position] == parts[0] else {
+                    throw SigmaError.invalid("Положение столбца изменилось. Перетащите его ещё раз.")
+                }
+                id = String(parts[0])
+            } else {
+                id = token
+            }
+            guard let selected = sheet.columns.first(where: { $0.id == id }), kind.accepts(selected, for: field) else {
+                throw SigmaError.invalid("Тип столбца не подходит для поля «\(field.rawValue)».")
+            }
+            let ids = updated.columns[field, default: []]
+            if ids.contains(id) && !(kind == .binned && (field == .x || field == .response)) { continue }
+            if maximum == 1 {
+                updated.columns[field] = [id]
+            } else {
+                guard ids.count < maximum else { throw SigmaError.invalid("Допустимо столбцов: \(maximum).") }
+                updated.columns[field] = ids + [id]
+            }
+            if field == .category || field == .secondCategory { updated.tableLayers.removeAll { $0 == id } }
+            if kind != .binned {
+                for role in kind.fields where role != field { updated.columns[role]?.removeAll { $0 == id } }
+            }
         }
-        fieldIssue = nil
+        return updated
     }
 
     private func prepare(_ request: Request) async {
@@ -575,7 +636,7 @@ struct GraphBuilderDialog: View {
 
     @MainActor static func saveResults(_ reports: [AnalysisRun], selected: AnalysisRun,
                                        kind: GraphBuilder.Kind?, workspace: Workspace) {
-        if kind == .variability || kind == .wafer || kind == .binned {
+        if kind == .variability || kind == .wafer || kind == .binned || kind == .histogram {
             for result in reports { workspace.addResult(result) }
             workspace.selection = .result(selected.id)
         } else {

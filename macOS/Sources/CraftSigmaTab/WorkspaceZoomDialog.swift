@@ -23,6 +23,12 @@ struct WorkspaceZoomDialog: View {
         return value
     }
 
+    private func apply() {
+        guard let percent = Self.parsedPercent(input) else { return }
+        accept(percent)
+        dismiss()
+    }
+
     var body: some View {
         let percent = Self.parsedPercent(input)
         Form {
@@ -34,6 +40,7 @@ struct WorkspaceZoomDialog: View {
                 }
             }
             TextField("Размер, %", text: $input)
+                .onSubmit(apply)
                 .onChange(of: percent) { _, value in
                     if let value { sliderPercent = value }
                 }
@@ -46,11 +53,8 @@ struct WorkspaceZoomDialog: View {
             HStack {
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Применить") {
-                    guard let percent = Self.parsedPercent(input) else { return }
-                    accept(percent)
-                    dismiss()
-                }.keyboardShortcut(.defaultAction).disabled(percent == nil)
+                Button("Применить", action: apply)
+                    .keyboardShortcut(.defaultAction).disabled(percent == nil)
             }
         }
         .padding(20)

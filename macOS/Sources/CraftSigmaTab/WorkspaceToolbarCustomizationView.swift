@@ -20,7 +20,6 @@ struct WorkspaceToolbarCustomizationView: View {
     @State private var search = ""
     @State private var shortcutCommand = WorkspaceToolbar.Action.command(.open).id
     @State private var shortcutKey = ""
-    @State private var shortcutIssue = false
     let save: (WorkspaceToolbarLayout) -> Void
 
     init(layout: WorkspaceToolbarLayout, save: @escaping (WorkspaceToolbarLayout) -> Void) {
@@ -178,7 +177,8 @@ struct WorkspaceToolbarCustomizationView: View {
     }
 
     private var keyboardEditor: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let conflict = draft.shortcutConflict(shortcutKey, excluding: shortcutCommand)
+        return VStack(alignment: .leading, spacing: 12) {
             TextField("Поиск команды", text: $search)
             Picker("Команда", selection: $shortcutCommand) {
                 ForEach(filteredCatalog.filter { $0.id != shortcutCommand }) {
@@ -189,8 +189,7 @@ struct WorkspaceToolbarCustomizationView: View {
                 }
             }
             .onChange(of: shortcutCommand, initial: true) { _, command in
-                shortcutKey = draft.shortcuts[command] ?? ""
-                shortcutIssue = false
+                shortcutKey = draft.activeShortcut(for: command) ?? ""
             }
             HStack {
                 Text("⌘⌥")
@@ -202,22 +201,33 @@ struct WorkspaceToolbarCustomizationView: View {
                 }
                 .labelsHidden()
                 .frame(width: 145)
-                Button("Назначить") { shortcutIssue = !draft.assignShortcut(shortcutKey, to: shortcutCommand) }
-                    .disabled(shortcutKey.isEmpty)
+                Button("Назначить") { draft.assignShortcut(shortcutKey, to: shortcutCommand) }
+                    .disabled(shortcutKey.isEmpty || conflict != nil)
                 Button("Удалить сочетание") {
-                    draft.shortcuts.removeValue(forKey: shortcutCommand)
+                    draft.assignShortcut("", to: shortcutCommand)
                     shortcutKey = ""
-                    shortcutIssue = false
                 }.disabled(draft.shortcuts[shortcutCommand] == nil)
             }
-            if shortcutIssue {
-                Text("Эта клавиша уже назначена. Выберите другую.").foregroundStyle(.secondary)
+            if let conflict, !shortcutKey.isEmpty {
+                let owner = WorkspaceToolbar.actionsByID[conflict].map(catalogTitle) ?? "Недоступная команда"
+                Text("Сочетание ⌘⌥\(shortcutKey.uppercased()) занято командой «\(owner)». Выберите другую клавишу или удалите назначение.")
+                    .foregroundStyle(.secondary)
             }
             List {
                 ForEach(draft.shortcuts.keys.sorted(), id: \.self) { id in
-                    if let action = WorkspaceToolbar.actionsByID[id], let key = draft.shortcuts[id] {
+                    if let key = draft.shortcuts[id] {
                         HStack {
-                            Text(catalogTitle(action))
+                            if let action = WorkspaceToolbar.actionsByID[id] {
+                                Text(catalogTitle(action))
+                                if draft.activeShortcut(for: id) == nil {
+                                    Text("Выберите другую клавишу").foregroundStyle(.secondary)
+                                }
+                            } else {
+                                Text("Недоступная команда").help(id)
+                                Button("Удалить сочетание") { draft.assignShortcut("", to: id) }
+                                    .buttonStyle(.borderless)
+                                    .accessibilityLabel("Удалить сочетание ⌘⌥\(key.uppercased())")
+                            }
                             Spacer()
                             Text("⌘⌥\(key.uppercased())").monospaced()
                         }
@@ -227,7 +237,6 @@ struct WorkspaceToolbarCustomizationView: View {
             Button("Сбросить сочетания") {
                 draft.shortcuts.removeAll()
                 shortcutKey = ""
-                shortcutIssue = false
             }.disabled(draft.shortcuts.isEmpty)
         }
     }

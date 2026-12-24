@@ -356,6 +356,13 @@ public struct DotPlot {
                     ticks: stride(from: start, to: candidates.count, by: step).map { candidates[$0] })
     }
 
+    private static let panelHeaders = ["Номер панели", "Строк панели", "Столбцов панели", "Отступ"]
+
+    private static func headers(axis: String) -> [String] {
+        ["Номер группы", "Группа", axis, "Частота", "Нижняя граница", "Верхняя граница",
+         "Тип оси", "Расположение", "Скрыть пояснение", "Категории"]
+    }
+
     static func table(title: String, axis: String, category: String, date: Column.DateDisplay?,
                       groups: [(label: String, values: [Double])], edges: [Double], options: Options,
                       panelIndex: Int = 0, panelLayout: MinitabProjectGraph.IndividualValuePlot.PanelLayout? = nil,
@@ -396,9 +403,8 @@ public struct DotPlot {
                 if hasRows { rowCells.append(.text((source[offset] ?? []).map(String.init).joined(separator: " "))) }
             }
         }
-        var headers = ["Номер группы", "Группа", axis, "Частота", "Нижняя граница", "Верхняя граница",
-                       "Тип оси", "Расположение", "Скрыть пояснение", "Категории"]
-        if suffix.count == 10 { headers += ["Номер панели", "Строк панели", "Столбцов панели", "Отступ"] }
+        var headers = Self.headers(axis: axis)
+        if suffix.count == 10 { headers += DotPlot.panelHeaders }
         if let axis = Self.axis(for: edges, cutpoints: options.cutpointLabels), !rows.isEmpty {
             let json = String(decoding: try JSONEncoder().encode(axis), as: UTF8.self)
             headers.append("Шкала оси")
@@ -420,5 +426,119 @@ public struct DotPlot {
         let result = MinitabProjectTable(section: Self.section, title: title, headers: headers, rows: rows)
         guard Self(table: result) != nil else { throw Statistics.rangeError }
         return result
+    }
+}
+
+extension DotPlot {
+    struct NativeDocument: Decodable {
+        typealias Storage = MinitabHistogramDocument.FigureData
+        struct Model: Decodable {
+            let ClassId, NumBins, RealGroupCt, DotWeight: Int
+            let MidPointCol: Storage.Column
+            let XDataMin, XDataMax: Double
+            let BinCount: [[Int]]
+            let BinPosCoord, GroupPosCoord, RowPosCoord: [Int]
+        }
+        struct FigureData: Decodable {
+            struct State: Decodable { let Stack, NoDotFootnote: Bool }
+            struct Labels: Decodable {
+                let AxisLabel: Storage.AxisLabelState.Label?
+                let AxisLabels: [Storage.AxisLabelState.Label]?
+                var text: String? {
+                    if let value = AxisLabel?.LabelText?.WorksheetVar?.values.TextData?.first,
+                       !value.isEmpty, value != "Default Axis Label" { return value }
+                    guard AxisLabels?.count == 1,
+                          let value = AxisLabels?.first?.LabelText?.WorksheetVar?.values.TextData?.first,
+                          !value.isEmpty, value != "Default Axis Label" else { return nil }
+                    return value
+                }
+            }
+            let ClassId: Int
+            let GraphModels: [Model]
+            struct Panel: Decodable {
+                let GraphModels: [Int]
+                let PanelLabel: Storage.Panel.Label?
+            }
+            let Panels: [Panel]
+            let ShowPanelLabels: Bool?
+            let FigureState: State
+            let AxisLabelStates: [Labels]
+            let YTickLabels: [[[String]]]
+        }
+        let Figure: FigureData
+
+        func tables() -> [MinitabProjectTable]? {
+            let count = Figure.Panels.count
+            guard Figure.ClassId == 223, (1...32).contains(count), !Figure.FigureState.Stack,
+                  Figure.GraphModels.count == count, Figure.YTickLabels.count == count,
+                  Figure.AxisLabelStates.count == 2, let axis = Figure.AxisLabelStates[0].text else { return nil }
+            var tables: [MinitabProjectTable] = []
+            var used = Set<Int>()
+            for (index, panel) in Figure.Panels.enumerated() {
+                guard panel.GraphModels.count == 1, let key = panel.GraphModels.first,
+                      Figure.GraphModels.indices.contains(key), used.insert(key).inserted,
+                      let table = table(model: Figure.GraphModels[key], axis: axis, index: index) else { return nil }
+                tables.append(table)
+            }
+            return tables
+        }
+
+        private func table(model: Model, axis: String, index: Int) -> MinitabProjectTable? {
+            let ticks = Figure.YTickLabels[index]
+            let labels: [String]
+            let category: String
+            if ticks.count == 1, model.RealGroupCt == 1 {
+                labels = [""]
+                category = ""
+            } else {
+                guard ticks.count == 2, ticks[1].count == model.RealGroupCt,
+                      let name = Figure.AxisLabelStates[1].text else { return nil }
+                // Minitab stores vertical tick labels from bottom to top, opposite the model order.
+                labels = Array(ticks[1].reversed())
+                category = name
+            }
+            guard model.ClassId == 224, model.DotWeight == 1, (1...512).contains(model.RealGroupCt),
+                  let centers = model.MidPointCol.values.NumericData, centers.count == model.NumBins,
+                  !centers.isEmpty, zip(centers, centers.dropFirst()).allSatisfy(<),
+                  model.BinCount.count == model.RealGroupCt,
+                  model.BinCount.allSatisfy({ $0.count == centers.count }),
+                  (1...DotPlot.markerLimit).contains(model.RowPosCoord.count),
+                  model.RowPosCoord.count == model.GroupPosCoord.count,
+                  model.RowPosCoord.count == model.BinPosCoord.count,
+                  Set(model.RowPosCoord).count == model.RowPosCoord.count else { return nil }
+
+            var sources: [Int: [Int]] = [:]
+            for i in model.RowPosCoord.indices {
+                let group = model.GroupPosCoord[i], bin = model.BinPosCoord[i], row = model.RowPosCoord[i]
+                guard model.BinCount.indices.contains(group), centers.indices.contains(bin),
+                      (1...WorkbookReading.maxCells).contains(row) else { return nil }
+                sources[group * centers.count + bin, default: []].append(row)
+            }
+            let count = Figure.Panels.count
+            var headers = DotPlot.headers(axis: axis)
+            var layout: [Cell] = []
+            if count > 1 {
+                let columns = Int(ceil(sqrt(Double(count))))
+                headers += DotPlot.panelHeaders
+                layout = [.number(Double(index)), .number(Double((count + columns - 1) / columns)),
+                          .number(Double(columns)), .missing]
+            }
+            var rows: [[Cell]] = []
+            for (group, counts) in model.BinCount.enumerated() {
+                for (bin, count) in counts.enumerated() {
+                    let ids = sources[group * centers.count + bin] ?? []
+                    guard ids.count == count else { return nil }
+                    if count == 0 { continue }
+                    rows.append([.number(Double(group)), .text(labels[group]), .number(centers[bin]),
+                                 .number(Double(count)), .number(model.XDataMin), .number(model.XDataMax),
+                                 .text("numeric"), .number(0), .number(Figure.FigureState.NoDotFootnote ? 1 : 0),
+                                 .text(category)] + layout + [.text(ids.sorted().map(String.init).joined(separator: " "))])
+                }
+            }
+            let title = Figure.ShowPanelLabels == false ? nil : Figure.Panels[index].PanelLabel?.PanelLabel
+            let table = MinitabProjectTable(section: DotPlot.section, title: title == "" ? nil : title,
+                                            headers: headers + [DotPlot.observationHeader], rows: rows)
+            return DotPlot(table: table)?.groups.count == model.RealGroupCt ? table : nil
+        }
     }
 }

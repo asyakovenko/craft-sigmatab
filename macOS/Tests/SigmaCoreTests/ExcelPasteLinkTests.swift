@@ -20,6 +20,31 @@ final class ExcelPasteLinkTests: XCTestCase {
         XCTAssertThrowsError(try ExcelPasteLink(link: link, source: moniker("https://example.invalid/Book.xlsx"), descriptor: descriptor))
     }
 
+    func testRejectsMalformedNativePathBeforeValidPath() throws {
+        let link = Data("Excel\0/tmp/[Book.xlsx]Sheet\0R1C1\0\0".utf8)
+        var source = moniker("/tmp/Book.xlsx")
+        // Turn the Windows record into a second native path with an unpaired surrogate.
+        let record = try XCTUnwrap(source.range(of: Data([3, 0, 92, 0, 116, 0])))
+        source.replaceSubrange(record.lowerBound..<(record.lowerBound + 4), with: [7, 0, 0, 216])
+        XCTAssertThrowsError(try ExcelPasteLink(link: link, source: source,
+                                                descriptor: objectDescriptor("Sheet!R1C1")))
+    }
+
+    func testPasteLinkChecksExcelGridBeforeReadingSource() throws {
+        func decode(_ range: String) throws -> ExcelPasteLink {
+            let link = Data("Excel\0/tmp/[Book.xlsx]Sheet\0\(range)\0\0".utf8)
+            return try ExcelPasteLink(link: link, source: moniker("/tmp/Book.xlsx"),
+                                      descriptor: objectDescriptor("Sheet!\(range)"))
+        }
+
+        for range in ["R1048576C16384", "C16384", "R1048575C16383:R1048576C16384"] {
+            XCTAssertEqual(try decode(range).range, range)
+        }
+        for range in ["R1048577C1", "C16385", "R1C1:R1048577C2", "C1:C16385"] {
+            XCTAssertThrowsError(try decode(range), range)
+        }
+    }
+
     func testRejectsInvalidRangeShapes() throws {
         let source = moniker("/tmp/Замеры 01.xlsx")
         for range in ["C999999999999999999999999", "R2C1:C2", "C1:R2C2", "R3C1:R2C1", "R1C3:R1C2"] {

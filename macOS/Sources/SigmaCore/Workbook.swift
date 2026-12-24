@@ -221,6 +221,10 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
             importedColumnLayout = layout == MinitabColumnLayout() ? nil : layout
         }
     }
+    public var allowsAutomaticWidening: Bool {
+        guard let layout = importedColumnLayout else { return true }
+        return layout.AutoWidening && !layout.WidthSetIndividually
+    }
     public var displayedWidthInCharacters: Double? {
         guard let layout = importedColumnLayout else { return nil }
         for width in [layout.DisplayedWidthDouble, Double(layout.DisplayedWidthInt)] where width > 0 && width <= 80 {
@@ -326,6 +330,8 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     public var id: Int
     public var name: String
     public var rowCount: Int
+    public internal(set) var defaultColumnWidth: Int?
+    public internal(set) var enterAcross: Bool?
     public var columns: [Column]
     public var visibleColumns: [Column] { columns.filter { !$0.isHidden } }
     public internal(set) var dataRevision: UUID?
@@ -398,7 +404,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
     var minitabIdentity: MinitabIdentity?
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, rowCount, columns, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity, variabilityInputs
+        case id, name, rowCount, columns, enterAcross, defaultColumnWidth, dataRevision, formulas, matrices, factorialLayout, responseSurfacePlan, minitabIdentity, variabilityInputs
         case mixturePlan, taguchiPlan, storedReliabilityDefinitions, savedExternalLinks
         case unimportedConstantCount, matrixIdentities, unimportedMatrixCount, unimportedModelCount, listingDescription, documentDescription
         case constants = "numericConstants"
@@ -413,6 +419,8 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         var blank = columns.isEmpty
             ? Worksheet(id: id, name: name, rowCount: 0, columns: [])
             : Worksheet(blankWithID: id, name: name)
+        blank.defaultColumnWidth = defaultColumnWidth
+        blank.enterAcross = enterAcross
         blank.dataRevision = dataRevision
         return self == blank
     }
@@ -504,7 +512,13 @@ public enum WorkbookReading {
     static let archiveError = SigmaError.invalid("Повреждённый или неподдерживаемый ZIP-архив Minitab.")
 
     public static func fileData(_ url: URL) throws -> Data {
-        let file = try FileHandle(forReadingFrom: url)
+        let file: FileHandle
+        do {
+            file = try FileHandle(forReadingFrom: url)
+        } catch let error as CocoaError where error.code == .fileReadNoPermission || error.code == .fileWriteNoPermission {
+            // FileHandle can report a write denial (513) even when opening read-only.
+            throw SigmaError.invalid("Нет разрешения на чтение файла «\(url.lastPathComponent)».")
+        }
         defer { try? file.close() }
         let data = try file.read(upToCount: maxFile + 1) ?? Data()
         guard data.count <= maxFile else { throw SigmaError.invalid("Файл превышает 32 МиБ.") }

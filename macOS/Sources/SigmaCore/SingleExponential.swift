@@ -163,13 +163,15 @@ public enum SingleExponential {
         return (fits, smoothed)
     }
 
+    static func initialMean(_ early: ArraySlice<Double>) -> Double {
+        let scale = early.lazy.map(abs).max() ?? 0
+        return scale == 0 ? 0 : early.reduce(0.0) { $0 + $1 / scale } / Double(early.count) * scale
+    }
+
     private static func estimate(_ observations: ArraySlice<Double>, options: Options,
                                  cancellation: () throws -> Void) throws -> Model {
         if let weight = options.weight {
-            let early = observations.prefix(6)
-            let scale = early.lazy.map(abs).max() ?? 0
-            let mean = scale == 0 ? 0 : early.reduce(0.0) { $0 + $1 / scale } / Double(early.count) * scale
-            return (weight, options.initial ?? mean)
+            return (weight, options.initial ?? initialMean(observations.prefix(6)))
         }
 
         guard observations.count >= 3, let first = observations.first else {

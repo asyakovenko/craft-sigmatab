@@ -74,8 +74,40 @@ final class SingleExponentialTests: XCTestCase {
         XCTAssertFalse(imported.isOutdated(restoredMA))
     }
 
+    func testMinitabInitialCountsObservations() throws {
+        let data = series([2, 4, 8, 6, 10])
+        for (count, expected) in [(2, 3.0), (3, 14.0 / 3)] {
+            let result = try execute("SES C1;\nWEIGHT 0.5;\nINITIAL \(count).", data)
+            let report = try XCTUnwrap(result.reports.first?.singleExponential)
+            XCTAssertEqual(report.initial, expected, accuracy: 1e-12)
+        }
+    }
+
+    func testSessionSilenceWithExplicitPlotsAndLocalBrief() throws {
+        let result = try execute("""
+            BRIEF 0.
+            SES C1;
+              WEIGHT 0.5;
+              INITIAL 2;
+              FORECASTS 2;
+              FSTORE C2;
+              SMPLOT;
+              GFOURPACK.
+            SES C1;
+              WEIGHT 0.5;
+              BRIEF 2;
+              NOPLOT.
+            BRIEF 2.
+            TREND C1.
+            """, series([2, 4, 8, 6, 10]))
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.last?.sampleNumbers, [7.90625, 7.90625])
+        XCTAssertEqual(result.reports.count, 1)
+        XCTAssertNil(result.reports.first?.singleExponential)
+    }
+
     func testManualWeightAndHistoricalOrigin() throws {
-        let workbook = series([5, 12, 11, 16, 39, 42])
+        let workbook = series([2, 4, 8, 6, 10])
         let result = try execute("""
             SES C1;
               WEIGHT 0.5;
@@ -90,9 +122,9 @@ final class SingleExponentialTests: XCTestCase {
         if let issue = result.issue { return XCTFail(issue) }
         XCTAssertTrue(result.reports.isEmpty)
         let columns = result.worksheet.columns
-        XCTAssertEqual(columns[1].sampleNumbers, [8, 6.5, 9.25, 10.125, 13.0625, 26.03125])
-        XCTAssertEqual(columns[2].sampleNumbers, [6.5, 9.25, 10.125, 13.0625, 26.03125, 34.015625])
-        XCTAssertEqual(columns[3].sampleNumbers, [10.125, 10.125])
+        XCTAssertEqual(columns[1].sampleNumbers, [6, 4, 4, 6, 6])
+        XCTAssertEqual(columns[2].sampleNumbers, [4, 4, 6, 6, 8])
+        XCTAssertEqual(columns[3].sampleNumbers, [6, 6])
     }
 
     func testHistoricalEstimationDoesNotReadLaterObservationsAndSavesCalendar() throws {
@@ -134,7 +166,7 @@ final class SingleExponentialTests: XCTestCase {
         let invalid = try execute("SES C1;\nFITS C2.", missing)
         XCTAssertNotNil(invalid.issue)
         XCTAssertEqual(invalid.workbook, missing)
-        for subcommand in ["WEIGHT 2.1", "INITIAL 3", "FITS C2;\nRESIDUALS C2"] {
+        for subcommand in ["WEIGHT 2.1", "INITIAL 3", "WEIGHT 0.5;\nINITIAL 0", "WEIGHT 0.5;\nINITIAL 1.5", "FITS C2;\nRESIDUALS C2"] {
             let attempt = try execute("SES C1;\n" + subcommand + ".", data)
             XCTAssertNotNil(attempt.issue)
             XCTAssertEqual(attempt.workbook, data)

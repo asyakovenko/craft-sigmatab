@@ -10,6 +10,10 @@ public enum ExternalDataTransfer {
         let rows: Range<Int>
         let columns: Range<Int>
 
+        init(excelRange: String) throws {
+            try self.init(excelRange, rowCount: 1_048_576, columnCount: 16_384)
+        }
+
         init(_ item: String, rowCount: Int, columnCount: Int) throws {
             let invalid = SigmaError.invalid("Укажите диапазон источника, например C1 или R2C1:R5C3.")
             guard rowCount > 0, columnCount > 0, item.utf8.count <= 64 else { throw invalid }
@@ -127,6 +131,14 @@ public enum ExternalDataTransfer {
                     target.currencyFormat = incoming.currencyFormat
                 }
                 target.values = Array(repeating: .missing, count: rows)
+            }
+            if target.kind == .dateSerial {
+                let display = target.dateDisplay ?? .dateTime
+                for cell in incoming.values where cell != .missing {
+                    guard let value = cell.number, WorksheetDates.normalized(value, as: display) != nil else {
+                        throw SigmaError.invalid("Значение даты или времени не подходит для столбца \(id).")
+                    }
+                }
             }
             let end = start + incomingRows
             target.values.replaceSubrange(start..<end, with: incoming.values)

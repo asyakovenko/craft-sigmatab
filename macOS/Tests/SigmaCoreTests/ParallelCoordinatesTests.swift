@@ -2,6 +2,42 @@ import XCTest
 @testable import SigmaCore
 
 final class ParallelCoordinatesTests: XCTestCase {
+    func testNativeParallelPlotPreservesPaddedAxesAndProfiles() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: root)
+            .appendingPathComponent("releases/20261218_D69_D75_ACCEPTANCE/D69-D75-Graph-1218.MPX")
+        let project = try WorkbookReading.openProject(file)
+        let graphs = project.runs.flatMap { $0.minitabGraphs ?? [] }
+        let plot = try XCTUnwrap(graphs.compactMap { $0.tables?.first.flatMap(ParallelCoordinates.init(table:)) }.first)
+        XCTAssertEqual(plot.axes.map(\.label), ["C1", "C3"])
+        XCTAssertEqual(plot.axes.map(\.bounds), [10.915...12.785, 1.2...18.8])
+        XCTAssertEqual(plot.profiles.count, 24)
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        for (i, profile) in plot.profiles.enumerated() {
+            XCTAssertEqual(profile.row, i + 1)
+            XCTAssertEqual(profile.label, "Row \(i + 1)")
+            XCTAssertEqual(profile.values, [sheet.columns[0].values[i].number, sheet.columns[2].values[i].number])
+        }
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testNativeParallelPlotRejectsTruncatedSeriesAndInvalidRanges() throws {
+        func table(_ values: String, _ maximum: Int) throws -> MinitabProjectTable? {
+            let json = """
+            {"DisplayLegend":false,"XAxis":{"ClassId":1389,"Opposite":false,"CategoricalLevels":[["A","B"]]},
+             "YAxis":{"ClassId":1388,"Ranges":[{"Min":0,"Max":5},{"Min":1,"Max":\(maximum)}]},
+             "Series":{"ClassId":1385,"Labels":["a","b"],"GroupIndices":[],"RowIndices":[],"data":[[3,4],\(values)]}}
+            """
+            return try JSONDecoder().decode(ParallelCoordinates.NativePlot.self, from: Data(json.utf8)).table
+        }
+        XCTAssertNotNil(try table("[2,null]", 3))
+        XCTAssertNil(try table("[2]", 3))
+        XCTAssertNil(try table("[2,3]", 0))
+        XCTAssertNil(try table("[2,4]", 3))
+    }
+
     func testPercentOfRangeAndRoundTrip() throws {
         let book = try DelimitedWorkbook.read(Data("Drug,X,Y\nDrug 1,0,20\nDrug 2,2,15\nDrug 10,4,10".utf8),
                                               name: "Profiles")

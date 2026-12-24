@@ -286,12 +286,17 @@ extension Worksheet {
         let reduced = taguchiPlan.map { Set(mainTerms).isStrictSubset(of: $0.factors) } ?? false
         let groupingIDs = reduced ? factors : nil
         let imported = compatibleTaguchiSettings.map { $0.columnIDs == nil } ?? false
+        var tables = options.tables ?? []
         if imported {
             minitabIdentity?.taguchiSettings?.localAnalysis = nil
             minitabIdentity?.taguchiSettings?.residualOrderID = nil
             minitabIdentity?.taguchiSettings?.groupingIDs = nil
             updateImportedTaguchiOutputs(storage, plots: plotLayout, responses: responses, factors: factors, signal: signal, terms: terms)
-            guard reduced || residuals.fourPack || residuals.plots.contains(.order) else { return }
+            if !reduced && !residuals.fourPack && !residuals.plots.contains(.order) {
+                guard !options.models.isEmpty else { return }
+                // ROBUST can request a model without replacing the imported table selection.
+                if tables.isEmpty { tables = TaguchiAnalysis.importedInputs(in: self)?.settings.tables ?? [] }
+            }
         }
         guard let layout = taguchiPlan, signal == nil || signal == layout.signal,
               Set(layout.factors).count == layout.factors.count else { return }
@@ -335,7 +340,7 @@ extension Worksheet {
         case .free: break
         }
         let outputs: [(Set<TaguchiAnalysis.Characteristic>, [(String, TaguchiAnalysis.Characteristic)])] = [
-            (options.tables ?? [], [("TSN", .sn), ("TMeans", .mean), ("TSlopes", .slope), ("TStdDev", .deviation)]),
+            (tables, [("TSN", .sn), ("TMeans", .mean), ("TSlopes", .slope), ("TStdDev", .deviation)]),
             (options.models, [("ASN", .sn), ("AMeans", .mean), ("ASlopes", .slope), ("AStdDev", .deviation)]),
             (options.graphs, [("GSN", .sn), ("GMeans", .mean), ("GSlope", .slope), ("GStdDev", .deviation)])
         ]

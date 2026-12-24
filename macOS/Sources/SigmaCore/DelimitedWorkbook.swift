@@ -78,10 +78,15 @@ public enum DelimitedWorkbook {
         if hasUTF8BOM, text.first == "\u{FEFF}" { text.removeFirst() }
         try options.validate()
         let qualifier = (options.qualifier ?? .double).character
-        let separator = options.field?.first ?? (tabSeparated ? "\t" : detectDelimiter(text, qualifier: qualifier))
+        let separator = options.field?.first ?? (tabSeparated ? "\t" : detectDelimiter(
+            text, qualifier: qualifier, skipBlankRows: options.skipBlankRows == true,
+            decimalComma: options.hasHeaders == false && options.decimal?.separator == ","))
         guard separator != qualifier else { throw SigmaError.invalid("Разделитель полей совпадает с кавычками.") }
-        var records = try parse(text, delimiter: separator, qualifier: qualifier, skipBlankRows: options.skipBlankRows,
-                                padShortRows: options.padShortRows == true, legacy: legacy || options.minitabText == true)
+        let minitab = options.minitabText == true
+        let firstDataRow = options.hasHeaders == false ? 0 : 1
+        var (records, textColumns) = try parse(text, delimiter: separator, qualifier: qualifier,
+            skipBlankRows: options.skipBlankRows ?? false, padShortRows: options.padShortRows == true,
+            legacy: legacy || minitab, wsaveDataStart: minitab ? firstDataRow : nil)
         guard let first = records.first else { throw SigmaError.invalid("В файле нет записей.") }
         let header = options.hasHeaders == false ? Array(repeating: "", count: first.count) : records.removeFirst()
         let decimal = options.decimal?.separator
@@ -102,20 +107,28 @@ public enum DelimitedWorkbook {
             let numeric = fields.map { token in
                 missingNumber(token) ? nil : inferredNumber(token, decimal: decimal)
             }
-            let isNumeric = zip(fields, numeric).allSatisfy { field, value in missingNumber(field) || value != nil }
+            let forcedText = textColumns.contains(index)
+            let isNumeric = !forcedText && zip(fields, numeric).allSatisfy { field, value in missingNumber(field) || value != nil }
             let explicitEnd = fields.lastIndex { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             let storedRows = options.padShortRows == true ? fields.count : explicitEnd.map { $0 + 1 }
-            if !isNumeric, options.minitabText == true {
+            if !isNumeric, !forcedText, minitab {
+                // WSAVE uses ISO dates for date-only columns without an imported display mask.
+                let iso = fields.first { !missingNumber($0) }?.contains("-") == true
+                let pattern = iso ? #/[0-9]{4}-[0-9]{2}-[0-9]{2}/# : #/[0-9]{2}\.[0-9]{2}\.[0-9]{4}/#
                 var dates: [Cell] = []
                 for field in fields {
                     if missingNumber(field) { dates.append(.missing); continue }
-                    guard field.wholeMatch(of: #/[0-9]{2}\.[0-9]{2}\.[0-9]{4}/#) != nil,
+                    guard field.wholeMatch(of: pattern) != nil,
                           let serial = WorksheetDates.parse(field) else { break }
                     dates.append(.number(serial))
                 }
                 if dates.count == fields.count {
-                    return Column(id: id, name: title.isEmpty ? id : title, kind: .dateSerial,
-                                  values: dates, storedRowCount: storedRows, dateDisplay: .date)
+                    var column = Column(id: id, name: title.isEmpty ? id : title, kind: .dateSerial,
+                                        values: dates, storedRowCount: storedRows, dateDisplay: .date)
+                    if !iso {
+                        column.importedDateFormat = .init(modern: [0x02042093, 0x401, 0, 0, 0x2e], legacy14: nil, legacy17: nil)
+                    }
+                    return column
                 }
             }
             var spelling: [String: String] = [:]
@@ -204,19 +217,21 @@ public enum DelimitedWorkbook {
             if legacy && (separator == "?" || qualifier == "?") && !value.canBeConverted(to: .windowsCP1251) {
                 throw SigmaError.invalid("Знак вопроса совпадает с заменой неподдерживаемых символов. Выберите другой разделитель или кавычки.")
             }
-            let requiresQuotes = value.contains { $0 == separator || isRecordBreak($0) }
+            let leadingMark = output.isEmpty && !legacy && value.unicodeScalars.first == "\u{FEFF}"
+            let requiresQuotes = leadingMark || value.range(of: separatorText, options: .literal) != nil ||
+                value.unicodeScalars.contains { $0 == "\n" || $0 == "\r" }
             guard let qualifier else {
                 guard !requiresQuotes else {
-                    throw SigmaError.invalid("Поле содержит разделитель или перевод строки. Укажите кавычки через TDELIMITER.")
+                    throw SigmaError.invalid("Поле содержит разделитель, перевод строки или начальную метку кодировки. Укажите кавычки через TDELIMITER.")
                 }
                 return try append(value)
             }
             // Quoting other separators in headers and text preserves delimiter detection on import.
-            let hasOtherDelimiter = quoteOtherDelimiters && value.contains { $0 == "," || $0 == ";" || $0 == "\t" }
-            guard forceQuotes || requiresQuotes || hasOtherDelimiter || value.contains(qualifier) else {
+            let hasOtherDelimiter = quoteOtherDelimiters && value.unicodeScalars.contains { $0 == "," || $0 == ";" || $0 == "\t" }
+            let quote = String(qualifier)
+            guard forceQuotes || requiresQuotes || hasOtherDelimiter || value.range(of: quote, options: .literal) != nil else {
                 return try append(value)
             }
-            let quote = String(qualifier)
             try append(quote)
             try append(value.replacingOccurrences(of: quote, with: quote + quote, options: .literal))
             try append(quote)
@@ -284,7 +299,7 @@ public enum DelimitedWorkbook {
 
     static func clipboardRows(_ text: String) throws -> [[String]] {
         guard text.utf8.count <= WorkbookReading.maxFile else { throw SigmaError.invalid("Буфер обмена превышает 32 МиБ.") }
-        return try parse(text, delimiter: "\t")
+        return try parse(text, delimiter: "\t").records
     }
 
     static func clipboardKind(_ fields: [String]) -> Column.Kind {
@@ -301,14 +316,69 @@ public enum DelimitedWorkbook {
         return token.last == "%" ? percentage(token) : number(token)
     }
 
-    private static func detectDelimiter(_ text: String, qualifier: Character?) -> Character {
+    // A combining mark belongs to the field even when Swift groups it with the preceding separator.
+    private static func nextToken(_ text: String, at index: inout String.Index, composite: Character? = nil) -> Character {
+        let scalars = text.unicodeScalars
+        let first = scalars[index]
+        if let composite, scalars[index...].starts(with: composite.unicodeScalars) {
+            scalars.formIndex(&index, offsetBy: composite.unicodeScalars.count)
+            return composite
+        }
+        if first == "\r" {
+            let token = text[index]
+            index = text.index(after: index)
+            return token
+        }
+        index = scalars.index(after: index)
+        return Character(first)
+    }
+
+    private static func detectDelimiter(_ text: String, qualifier: Character?, skipBlankRows: Bool,
+                                        decimalComma: Bool) -> Character {
         let candidates: [Character] = [",", ";", "\t"]
         var counts: [Character: Int] = [:]
         var quoted = false
-        for character in text {
-            if character == qualifier { quoted.toggle() }
-            else if !quoted && isRecordBreak(character) { break }
-            else if !quoted && candidates.contains(character) { counts[character, default: 0] += 1 }
+        var hasContent = false
+        var quoteCount = 0
+        var fieldStart = text.startIndex
+        var fieldEnd = text.endIndex
+        // A decimal comma competes with separators only when another delimiter is present.
+        func discountDecimal(in field: Substring) {
+            if field.contains(","), inferredNumber(String(field), decimal: ",") != nil {
+                counts[",", default: 0] -= 1
+            }
+        }
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            let index = cursor
+            let character = nextToken(text, at: &cursor)
+            if !quoted && isRecordBreak(character) {
+                // A single quoted whitespace field is blank. Escaped quotes carry text.
+                if !skipBlankRows || hasContent || quoteCount > 2 {
+                    fieldEnd = index
+                    break
+                }
+                fieldStart = cursor
+                quoteCount = 0
+                counts.removeAll(keepingCapacity: true)
+                continue
+            }
+            if character == qualifier {
+                quoteCount += 1
+                quoted.toggle()
+                continue
+            }
+            if !character.isWhitespace { hasContent = true }
+            if !quoted && candidates.contains(character) {
+                counts[character, default: 0] += 1
+                if decimalComma, character != "," {
+                    discountDecimal(in: text[fieldStart..<index])
+                    fieldStart = cursor
+                }
+            }
+        }
+        if decimalComma, counts[";"] != nil || counts["\t"] != nil {
+            discountDecimal(in: text[fieldStart..<fieldEnd])
         }
         return candidates.max(by: { counts[$0, default: 0] < counts[$1, default: 0] }) ?? ","
     }
@@ -316,8 +386,10 @@ public enum DelimitedWorkbook {
     private enum FieldState { case start, plain, quoted, afterQuote, legacyQuote, legacyEnd }
 
     private static func parse(_ text: String, delimiter: Character, qualifier: Character? = "\"",
-                              skipBlankRows: Bool? = nil, padShortRows: Bool = false, legacy: Bool = false) throws -> [[String]] {
+                              skipBlankRows: Bool? = nil, padShortRows: Bool = false, legacy: Bool = false,
+                              wsaveDataStart: Int? = nil) throws -> (records: [[String]], textColumns: Set<Int>) {
         var records: [[String]] = []
+        var textColumns = Set<Int>(), quotedFields = [Int]()
         var row: [String] = []
         var field = ""
         var state = FieldState.start
@@ -325,6 +397,11 @@ public enum DelimitedWorkbook {
         func endField() throws {
             guard row.count < (records.first?.count ?? 2_048) else {
                 throw SigmaError.invalid("В записи \(records.count + 1) слишком много столбцов.")
+            }
+            // WSAVE quotes text, but also numbers containing the field separator (e.g. "1,5").
+            if let wsaveDataStart, records.count >= wsaveDataStart, state == .afterQuote,
+               !field.isEmpty, !textColumns.contains(row.count), !field.contains(delimiter) {
+                quotedFields.append(row.count)
             }
             row.append(field)
             field = ""
@@ -334,7 +411,9 @@ public enum DelimitedWorkbook {
         func endRecord() throws {
             try endField()
             let blank = row.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            defer { quotedFields.removeAll(keepingCapacity: true) }
             if skipBlankRows == true && blank { row = []; return }
+            textColumns.formUnion(quotedFields)
             if let width = records.first?.count, row.count < width, padShortRows || (skipBlankRows == false && blank) {
                 row.append(contentsOf: repeatElement("", count: width - row.count))
             }
@@ -348,7 +427,10 @@ public enum DelimitedWorkbook {
             row = []
         }
 
-        for character in text {
+        let composite = delimiter.unicodeScalars.count > 1 ? delimiter : nil
+        var cursor = text.startIndex
+        while cursor < text.endIndex {
+            let character = nextToken(text, at: &cursor, composite: composite)
             if state == .quoted {
                 if character == qualifier { state = .afterQuote }
                 else { field.append(character) }
@@ -392,7 +474,7 @@ public enum DelimitedWorkbook {
         }
         guard state != .quoted, state != .legacyQuote, state != .legacyEnd else { throw SigmaError.invalid("В текстовом файле не закрыта кавычка.") }
         if !row.isEmpty || !field.isEmpty || state != .start { try endRecord() }
-        return records
+        return (records, textColumns)
     }
 
     private static func isRecordBreak(_ character: Character) -> Bool {

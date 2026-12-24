@@ -93,12 +93,33 @@ public struct BubblePlot {
         return maximumSize / 100 * sqrt(min(1, point.value / maximumValue))
     }
 
+    private var diameterLimits = (width: 1.0, height: Double.infinity)
+
+    public func diameterScale(width: Double, height: Double) -> Double {
+        if usesSymbolSizes { return width }
+        return min(width * diameterLimits.width, height * diameterLimits.height)
+    }
+
     public static func panels(in tables: [MinitabProjectTable]) -> [(range: Range<Int>, plot: BubblePlot)] {
         let starts = tables.indices.filter { tables[$0].section == pointsSection }
-        return zip(starts, Array(starts.dropFirst()) + [tables.count]).compactMap { start, end in
+        var panels: [(range: Range<Int>, plot: BubblePlot)] = zip(starts, Array(starts.dropFirst()) + [tables.count]).compactMap { start, end in
             let range = start..<end
             return Self(tables: tables[range]).map { (range, $0) }
         }
+        // A single scale keeps areas comparable across panels, including on export.
+        var limits = (width: 1.0, height: Double.infinity)
+        for (_, plot) in panels where !plot.usesSymbolSizes {
+            for (point, size) in zip(plot.scatter.points, plot.points) {
+                let x = plot.x.position(point.x), y = plot.y.position(point.y)
+                let fraction = plot.diameterFraction(size)
+                // Manual limits can intentionally cut through or exclude a point.
+                guard x > 0, x < 1, y > 0, y < 1, fraction > 0 else { continue }
+                limits.width = min(limits.width, 2 * min(x, 1 - x) / fraction)
+                limits.height = min(limits.height, 2 * min(y, 1 - y) / fraction)
+            }
+        }
+        for index in panels.indices { panels[index].plot.diameterLimits = limits }
+        return panels
     }
 
     public static func safeForExport(_ tables: [MinitabProjectTable]) -> Bool {
@@ -108,7 +129,7 @@ public struct BubblePlot {
               zip(panels, panels.dropFirst()).allSatisfy({ $0.range.upperBound == $1.range.lowerBound }) else { return false }
         let scatterSections: Set<String> = ["MARGPLOT · Наблюдения", "PLOT · Строки листа", "PLOT · Группы",
                                             "MARGPLOT · Опорные линии X", "MARGPLOT · Опорные линии Y",
-                                            "MARGPLOT · Деления X", "MARGPLOT · Деления Y",
+                                            "MARGPLOT · Деления X", "MARGPLOT · Деления Y", "MARGPLOT · Границы шкал",
                                             "MARGPLOT · Число основных делений", "MARGPLOT · Дополнительные деления",
                                             "MARGPLOT · Нижняя и левая шкалы", "MARGPLOT · Верхняя и правая шкалы"]
         func optionalText(_ value: Cell) -> Bool {

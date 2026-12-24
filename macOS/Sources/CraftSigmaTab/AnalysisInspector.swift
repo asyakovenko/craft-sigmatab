@@ -354,10 +354,38 @@ private enum DotIntervalInput: String, CaseIterable, Codable {
     case centers = "Центры интервалов"
 }
 
-private enum HistogramIntervals: String, CaseIterable {
+enum HistogramIntervals: String, CaseIterable, Codable {
     case automatic = "Автоматически"
     case boundaries = "Ввести границы"
     case column = "Границы из столбца"
+}
+
+struct HistogramForm: Codable, Equatable {
+    var primary: String?
+    var multiple = false
+    var columns = Set<String>()
+    var groups: [String?] = [nil, nil, nil]
+    var normalFit = false
+    var omitMissingGroups = false
+    var intervals: HistogramIntervals = .automatic
+    var boundaryText = ""
+    var boundaryColumn: String?
+
+    mutating func sanitize(for sheet: Worksheet) {
+        let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+        let all = Set(sheet.columns.map(\.id))
+        if let primary, !numeric.contains(primary) { self.primary = nil }
+        if let boundaryColumn, !numeric.contains(boundaryColumn) { self.boundaryColumn = nil }
+        columns.formIntersection(numeric)
+        if groups.count != 3 {
+            groups = Array(groups.prefix(3)) + [String?](repeating: nil, count: max(0, 3 - groups.count))
+        }
+        var seen = Set<String>()
+        groups = groups.map { id in
+            guard let id, all.contains(id), seen.insert(id).inserted else { return nil }
+            return id
+        }
+    }
 }
 
 private enum ClusterCut: String, CaseIterable {
@@ -415,6 +443,45 @@ struct AnalysisInspector: View {
             let limit = maximum == 3 ? "трёх" : "четырёх"
             throw SigmaError.invalid("Выберите столбцы измерений и до \(limit) группирующих столбцов.")
         }
+    }
+
+    static func categoricalChartSelection(in sheet: Worksheet, method: WorkspaceAnalysisMethod,
+                                          categoriesID: String?, seriesID: String?, responseID: String?,
+                                          statistic: HeatmapAnalysis.Statistic) throws
+        -> (categories: Column, series: Column?, response: Column?) {
+        let categorical = sheet.columns.filter { $0.kind != .dateSerial }
+        guard let categories = categorical.first(where: { $0.id == categoriesID }) else {
+            throw SigmaError.invalid("Выберите столбец категорий.")
+        }
+        let series: Column?
+        if let seriesID {
+            guard let column = categorical.first(where: { $0.id == seriesID }) else {
+                throw SigmaError.invalid(method == .heatmap ? "Выберите столбец для строк тепловой карты." : "Выберите столбец для рядов.")
+            }
+            guard column.id != categories.id else {
+                throw SigmaError.invalid("Выберите разные категориальные столбцы.")
+            }
+            series = column
+        } else {
+            if method == .heatmap {
+                throw SigmaError.invalid("Выберите столбец для строк тепловой карты.")
+            }
+            series = nil
+        }
+        let response: Column?
+        if let responseID {
+            let candidates = statistic.needsNumeric ? sheet.columns.filter { $0.kind == .numeric } : categorical
+            guard let column = candidates.first(where: { $0.id == responseID }) else {
+                throw SigmaError.invalid("Выберите столбец для показателя «\(statistic.label)».")
+            }
+            response = column
+        } else {
+            guard statistic == .count else {
+                throw SigmaError.invalid("Выберите столбец для показателя «\(statistic.label)».")
+            }
+            response = nil
+        }
+        return (categories: categories, series: series, response: response)
     }
 
     static func ecdfHistoricalCommands(values: [Double?], parameters: [CapabilityDistribution.Parameter]) throws -> [String] {
@@ -840,7 +907,7 @@ struct AnalysisInspector: View {
         var individualPlot = false
     }
 
-    private struct IntervalPlotInputs: Codable, Equatable {
+    struct IntervalPlotInputs: Codable, Equatable {
         enum Layout: String, CaseIterable, Codable {
             case separate = "Отдельные графики"
             case panels = "Панели по переменным"
@@ -870,6 +937,19 @@ struct AnalysisInspector: View {
         var jitterY = ""
         var showMean = false
         var connectMeans = false
+
+        mutating func sanitize(for sheet: Worksheet) {
+            let measurements = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
+            let columns = Set(sheet.columns.map(\.id))
+            let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
+            responses.formIntersection(measurements)
+            groups.formIntersection(columns)
+            by.formIntersection(columns)
+            if let frequency, !numeric.contains(frequency) { self.frequency = nil }
+            frequenciesByResponse = frequenciesByResponse.filter {
+                responses.contains($0.key) && numeric.contains($0.value)
+            }
+        }
     }
 
     private struct DotPlotInputs: Codable, Equatable {
@@ -881,6 +961,7 @@ struct AnalysisInspector: View {
         var boundaries = ""
         var centers = ""
         var stack = false
+        var omitMissing: Bool?
         var brush: ECDFBrush?
         var title: String?
         var xLabel: String?
@@ -891,19 +972,10 @@ struct AnalysisInspector: View {
         var extraFootnotes: [String]?
 
         mutating func sanitize(for sheet: Worksheet) {
-            let measurements = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
-            let columns = Set(sheet.columns.map(\.id))
-            let numeric = Set(sheet.columns.filter { $0.kind == .numeric }.map(\.id))
-            category.responses.formIntersection(measurements)
-            category.groups.formIntersection(columns)
+            category.sanitize(for: sheet)
             if groupOrder != nil {
                 groupOrder = AnalysisInspector.orderedDotPlotGroups(selected: category.groups, saved: groupOrder,
                                                                      columns: sheet.columns.map(\.id))
-            }
-            category.by.formIntersection(columns)
-            if let frequency = category.frequency, !numeric.contains(frequency) { category.frequency = nil }
-            category.frequenciesByResponse = category.frequenciesByResponse.filter {
-                category.responses.contains($0.key) && numeric.contains($0.value)
             }
         }
     }
@@ -1036,23 +1108,10 @@ struct AnalysisInspector: View {
     @State private var matrixBoundaryLabels = false
     @State private var correlationInputs = Set<String>()
     @State private var linePlot = LinePlotForm()
-    @State private var areaSeries: [String] = []
-    @State private var areaAxis = TimeSeriesAxisFields.Form()
-    @State private var areaOptions = TimeSeriesPlot.AreaOptions()
-    @State private var areaPanels = Set<String>()
-    @State private var areaLegend = true
-    @State private var areaLower = ""
-    @State private var areaUpper = ""
+    @State private var areaGraph = AreaGraphForm()
     @State private var threeDimensional = ThreeDimensionalInputs()
     @State private var contour = ContourInputs()
-    @State private var parallelAxes: [String] = []
-    @State private var parallelLabels: String?
-    @State private var parallelGroup: String?
-    @State private var parallelMean = false
-    @State private var parallelPanels = Set<String>()
-    @State private var parallelIndependent = false
-    @State private var parallelScale = ParallelCoordinates.Scale.minmax
-    @State private var parallelSort = false
+    @State private var parallelForm = ParallelCoordinatesForm()
     @State private var correlogramInputs = Set<String>()
     @State private var correlogramGroups = Set<String>()
     @State private var correlogramIndependent = false
@@ -1093,14 +1152,7 @@ struct AnalysisInspector: View {
     @State private var oneZ = OneZInputs()
     @State private var onePoissonRate = PoissonRateInputs()
     @State private var twoPoissonRates = TwoPoissonRateInputs()
-    @State private var histogramMultiple = false
-    @State private var histogramColumns = Set<String>()
-    @State private var histogramGroups: [String?] = [nil, nil, nil]
-    @State private var histogramNormalFit = false
-    @State private var histogramOmitMissingGroups = false
-    @State private var histogramIntervals: HistogramIntervals = .automatic
-    @State private var histogramBoundaryText = ""
-    @State private var histogramBoundaryColumnID: String?
+    @State private var histogram = HistogramForm()
     @State private var chartCategoriesID: String?
     @State private var chartSeriesID: String?
     @State private var chartResponseID: String?
@@ -2252,6 +2304,11 @@ struct AnalysisInspector: View {
             columnPicker("Значения", selection: $pieChartForm.summary, columns: sheet.columns.filter { $0.kind != .text },
                          emptyLabel: "Подсчитать строки")
             selectVariables("Панели по группам", in: $pieChartForm.groups, candidates: sheet.columns)
+            if !pieChartForm.groups.isSubset(of: sheet.columns.map(\.id)) {
+                Button("Убрать отсутствующие столбцы группировки") {
+                    pieChartForm.groups.formIntersection(sheet.columns.map(\.id))
+                }
+            }
             columnPicker("Столбец частот", selection: $pieChartForm.frequency, columns: numeric, emptyLabel: "Без частот")
             PieChartOptionsFields(form: $pieChartForm)
         }
@@ -2418,7 +2475,7 @@ struct AnalysisInspector: View {
                         field("Формы символов (коды)", text: Binding(get: { threeDimensional.symbolTypes ?? "" }, set: { threeDimensional.symbolTypes = $0.isEmpty ? nil : $0 }), hint: surface ? "Например, 2" : "Например, 2 3 или C5")
                         field("Цвета символов (коды)", text: Binding(get: { threeDimensional.symbolColors ?? "" }, set: { threeDimensional.symbolColors = $0.isEmpty ? nil : $0 }), hint: surface ? "Например, 25" : "Например, 25 74 или C6")
                         field("Размер символов", text: Binding(get: { threeDimensional.symbolSize ?? "" }, set: { threeDimensional.symbolSize = $0.isEmpty ? nil : $0 }), hint: "По умолчанию")
-                        Text(surface ? "Одно значение применяется ко всем точкам." : "Одно значение применяется ко всем точкам; несколько — по порядку групп.")
+                        Text("Одно значение применяется ко всем точкам.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -2481,56 +2538,67 @@ struct AnalysisInspector: View {
 
     private var areaGraphFields: some View {
         let columns = inputColumns
-        let selected = Binding(get: { Set(areaSeries) }, set: { (ids: Set<String>) in
-            areaSeries.removeAll { !ids.contains($0) }
-            let previous = Set(areaSeries)
-            areaSeries += columns.map(\.id).filter { ids.contains($0) && !previous.contains($0) }
+        let selected = Binding(get: { Set(areaGraph.series) }, set: { (ids: Set<String>) in
+            areaGraph.series.removeAll { !ids.contains($0) }
+            let previous = Set(areaGraph.series)
+            areaGraph.series += columns.map(\.id).filter { ids.contains($0) && !previous.contains($0) }
         })
         return Group {
             selectVariables("Ряды", in: selected, candidates: columns)
-            if areaSeries.count > 1 {
-                Toggle("Сортировать слои по вариации", isOn: $areaOptions.orderByVariation)
-                if !areaOptions.orderByVariation {
-                    Text("Сверху вниз · " + areaSeries.compactMap { id in columns.first { $0.id == id }?.name }.joined(separator: " → "))
+            if areaGraph.series.count > 1 {
+                Toggle("Сортировать слои по вариации", isOn: $areaGraph.options.orderByVariation)
+                if !areaGraph.options.orderByVariation {
+                    Text("Сверху вниз · " + areaGraph.series.compactMap { id in columns.first { $0.id == id }?.name }.joined(separator: " → "))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            TimeSeriesAxisFields(sheet: sheet, form: $areaAxis)
+            TimeSeriesAxisFields(sheet: sheet, form: $areaGraph.axis)
             DisclosureGroup("Группы и шкала Y") {
-                selectVariables("Разделить по группам", in: $areaPanels, candidates: sheet.columns)
-                if !areaPanels.isEmpty { Toggle("Отдельные графики", isOn: $areaOptions.separatePanels) }
-                Toggle("Показывать легенду", isOn: $areaLegend)
-                field("Нижняя граница Y", text: $areaLower, hint: "Автоматически")
-                field("Верхняя граница Y", text: $areaUpper, hint: "Автоматически")
+                selectVariables("Разделить по группам", in: $areaGraph.panels, candidates: sheet.columns)
+                if !areaGraph.panels.isEmpty { Toggle("Отдельные графики", isOn: $areaGraph.options.separatePanels) }
+                Toggle("Показывать легенду", isOn: $areaGraph.legend)
+                field("Нижняя граница Y", text: $areaGraph.lower, hint: "Автоматически")
+                field("Верхняя граница Y", text: $areaGraph.upper, hint: "Автоматически")
             }
         }
     }
 
     private var parallelCoordinatesFields: some View {
-        let axes = Binding(get: { Set(parallelAxes) }, set: { (selected: Set<String>) in
-            parallelAxes.removeAll { !selected.contains($0) }
-            parallelAxes += numeric.map(\.id).filter { selected.contains($0) && !parallelAxes.contains($0) }
+        let axes = Binding(get: { Set(parallelForm.axes) }, set: { (selected: Set<String>) in
+            parallelForm.axes.removeAll { !selected.contains($0) }
+            parallelForm.axes += numeric.map(\.id).filter { selected.contains($0) && !parallelForm.axes.contains($0) }
         })
         let categories = sheet.columns.filter { $0.kind != .dateSerial }
         return Group {
             selectVariables("Переменные", in: axes, candidates: numeric)
-            if parallelAxes.count > 1 {
-                Text("Оси · " + parallelAxes.compactMap { id in numeric.first { $0.id == id }?.name }.joined(separator: " → "))
+            if !Set(parallelForm.axes).isSubset(of: numeric.map(\.id)) {
+                Button("Убрать недоступные оси") {
+                    let allowed = Set(numeric.map(\.id))
+                    parallelForm.axes.removeAll { !allowed.contains($0) }
+                }
+            }
+            if parallelForm.axes.count > 1 {
+                Text("Оси · " + parallelForm.axes.compactMap { id in numeric.first { $0.id == id }?.name }.joined(separator: " → "))
                     .font(.caption).foregroundStyle(.secondary)
             }
-            columnPicker("Цвет по группам", selection: $parallelGroup, columns: categories, emptyLabel: "Без группировки")
-            if parallelGroup != nil { Toggle("Показывать средние групп", isOn: $parallelMean) }
-            if parallelGroup == nil || !parallelMean {
-                columnPicker("Подписи строк", selection: $parallelLabels, columns: categories, emptyLabel: "По номеру строки")
+            columnPicker("Цвет по группам", selection: $parallelForm.group, columns: categories, emptyLabel: "Без группировки")
+            if parallelForm.group != nil { Toggle("Показывать средние групп", isOn: $parallelForm.mean) }
+            if parallelForm.group == nil || !parallelForm.mean {
+                columnPicker("Подписи строк", selection: $parallelForm.labels, columns: categories, emptyLabel: "По номеру строки")
             }
-            Picker("Шкала Y", selection: $parallelScale) {
+            Picker("Шкала Y", selection: $parallelForm.scale) {
                 ForEach(ParallelCoordinates.Scale.allCases, id: \.self) { Text($0.label).tag($0) }
             }
-            if parallelScale != .minmax { Toggle("Сортировать оси по вариации", isOn: $parallelSort) }
+            if parallelForm.scale != .minmax { Toggle("Сортировать оси по вариации", isOn: $parallelForm.sort) }
             DisclosureGroup("Отдельные графики") {
-                selectVariables("Панели по группам", in: $parallelPanels, candidates: categories)
-                if parallelPanels.count > 1 {
-                    Toggle("По каждому столбцу отдельно", isOn: $parallelIndependent)
+                selectVariables("Панели по группам", in: $parallelForm.panels, candidates: categories)
+                if !parallelForm.panels.isSubset(of: categories.map(\.id)) {
+                    Button("Убрать недоступные столбцы панелей") {
+                        parallelForm.panels.formIntersection(categories.map(\.id))
+                    }
+                }
+                if parallelForm.panels.count > 1 {
+                    Toggle("По каждому столбцу отдельно", isOn: $parallelForm.independent)
                 }
             }
         }
@@ -2967,6 +3035,9 @@ struct AnalysisInspector: View {
             updateColumns()
             applyDesignDefaults(for: method)
         }
+        .rememberDialog("analysis-histogram", workspace: workspace, form: $histogram) { form, sheet in
+            form.sanitize(for: sheet)
+        }
         .rememberDialog("analysis-probability", workspace: workspace, form: rememberedProbabilityPlot) { form, sheet in
             form.sanitize(for: sheet)
         }
@@ -2998,6 +3069,15 @@ struct AnalysisInspector: View {
             form.sanitize(for: sheet)
         }
         .rememberDialog("analysis-contour", workspace: workspace, form: $contour) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-parallel", workspace: workspace, form: $parallelForm) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-timeseries", workspace: workspace, form: $timeSeriesPlotForm) { form, sheet in
+            form.sanitize(for: sheet)
+        }
+        .rememberDialog("analysis-area", workspace: workspace, form: $areaGraph) { form, sheet in
             form.sanitize(for: sheet)
         }
         .onChange(of: analysisRequest, initial: true) { _, requested in
@@ -4355,11 +4435,16 @@ struct AnalysisInspector: View {
     private func updateColumns() {
         probabilityPlot.sanitize(for: sheet)
         dotPlot.sanitize(for: sheet)
+        intervalPlot.sanitize(for: sheet)
+        linePlot.sanitize(for: sheet)
         stem.sanitize(for: sheet)
         ecdf.sanitize(for: sheet)
         distributionPlot.sanitize(for: sheet)
         contour.sanitize(for: sheet)
         threeDimensional.sanitize(for: sheet)
+        parallelForm.sanitize(for: sheet)
+        timeSeriesPlotForm.sanitize(for: sheet)
+        areaGraph.sanitize(for: sheet)
         if !inputColumns.contains(where: { $0.id == firstID }) { firstID = inputColumns.first?.id }
         if !numeric.contains(where: { $0.id == pairSecondID }) {
             pairSecondID = otherNumeric.first?.id ?? numeric.first?.id
@@ -4386,9 +4471,7 @@ struct AnalysisInspector: View {
         bubble.sanitize(for: sheet)
         outlierGroups.formIntersection(sheet.columns.map(\.id))
         outlierColumns.formIntersection(numeric.map(\.id))
-        histogramColumns.formIntersection(numeric.map(\.id))
-        histogramGroups = histogramGroups.map { id in sheet.columns.contains { $0.id == id } ? id : nil }
-        if !numeric.contains(where: { $0.id == histogramBoundaryColumnID }) { histogramBoundaryColumnID = nil }
+        histogram.sanitize(for: sheet)
         pcaColumns.formIntersection(numeric.map(\.id))
         factorColumns.formIntersection(numeric.map(\.id))
         clusterColumns.formIntersection(numeric.map(\.id))
@@ -5500,6 +5583,8 @@ struct AnalysisInspector: View {
                 }
                 if !categoryPlot.groups.isEmpty {
                     Toggle("Наложить группы", isOn: $dotPlot.stack)
+                    Toggle("Исключить группы с пропусками", isOn: Binding(
+                        get: { dotPlot.omitMissing ?? false }, set: { dotPlot.omitMissing = $0 }))
                 }
                 rememberedBrushPicker($dotPlot.brush)
                 field("Заголовок графика", text: Binding(get: { dotPlot.title ?? "" }, set: { dotPlot.title = $0 }), hint: "По умолчанию")
@@ -5588,62 +5673,67 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var histogramPrimary: Binding<String?> {
+        Binding(get: { histogram.primary ?? numeric.first?.id }, set: { histogram.primary = $0 })
+    }
+
     private var histogramFields: some View {
         Group {
-            Picker("Измерения", selection: $histogramMultiple) {
+            Picker("Измерения", selection: $histogram.multiple) {
                 Text("Один столбец").tag(false)
                 Text("Несколько столбцов").tag(true)
             }
-            if histogramMultiple {
-                selectVariables("Столбцы данных", in: $histogramColumns)
+            if histogram.multiple {
+                selectVariables("Столбцы данных", in: $histogram.columns)
             } else {
-                columnPicker("Столбец данных", selection: $firstID, columns: numeric)
+                columnPicker("Столбец данных", selection: histogramPrimary, columns: numeric)
             }
 
-            Toggle("Нормальные кривые на общей шкале плотности", isOn: $histogramNormalFit)
-            Picker("Интервалы", selection: $histogramIntervals) {
+            Toggle("Нормальные кривые на общей шкале плотности", isOn: $histogram.normalFit)
+            Picker("Интервалы", selection: $histogram.intervals) {
                 ForEach(HistogramIntervals.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
-            if histogramIntervals == .boundaries {
-                field("Границы интервалов", text: $histogramBoundaryText, hint: "0 10 20 30")
-            } else if histogramIntervals == .column {
-                columnPicker("Столбец границ", selection: $histogramBoundaryColumnID, columns: numeric,
+            if histogram.intervals == .boundaries {
+                field("Границы интервалов", text: $histogram.boundaryText, hint: "0 10 20 30")
+            } else if histogram.intervals == .column {
+                columnPicker("Столбец границ", selection: $histogram.boundaryColumn, columns: numeric,
                              emptyLabel: "Выберите столбец")
             }
 
             DisclosureGroup("Группировка") {
-                ForEach(histogramGroups.indices, id: \.self) { index in
-                    let chosen = histogramGroups.enumerated().filter { $0.offset != index }.compactMap(\.element)
+                ForEach(histogram.groups.indices, id: \.self) { index in
+                    let chosen = histogram.groups.enumerated().filter { $0.offset != index }.compactMap(\.element)
                     let candidates = sheet.columns.filter { !chosen.contains($0.id) }
-                    columnPicker("Группа \(index + 1)", selection: $histogramGroups[index], columns: candidates,
+                    columnPicker("Группа \(index + 1)", selection: $histogram.groups[index], columns: candidates,
                                  emptyLabel: "Не задана")
                 }
-                if histogramGroups.contains(where: { $0 != nil }) {
-                    Toggle("Исключить группы с пропусками", isOn: $histogramOmitMissingGroups)
+                if histogram.groups.contains(where: { $0 != nil }) {
+                    Toggle("Исключить группы с пропусками", isOn: $histogram.omitMissingGroups)
                 }
             }
         }
-        .onChange(of: histogramMultiple) { _, multiple in
-            if multiple, histogramColumns.isEmpty, let firstID { histogramColumns.insert(firstID) }
+        .onChange(of: histogram.multiple) { _, multiple in
+            if multiple, histogram.columns.isEmpty, let id = histogramPrimary.wrappedValue { histogram.columns.insert(id) }
         }
     }
 
     private func runHistogram() {
         let source = sheet
-        let columns = numeric.filter { histogramMultiple ? histogramColumns.contains($0.id) : $0.id == firstID }
-        let groups = histogramGroups.compactMap { id in source.columns.first { $0.id == id } }
-        let omitMissing = histogramOmitMissingGroups && !groups.isEmpty
-        let fit: HistogramAnalysis.NormalFit? = histogramNormalFit ? .init() : nil
+        let primary = histogramPrimary.wrappedValue
+        let columns = numeric.filter { histogram.multiple ? histogram.columns.contains($0.id) : $0.id == primary }
+        let groups = histogram.groups.compactMap { id in source.columns.first { $0.id == id } }
+        let omitMissing = histogram.omitMissingGroups && !groups.isEmpty
+        let fit: HistogramAnalysis.NormalFit? = histogram.normalFit ? .init() : nil
         do {
             let binning: HistogramAnalysis.Binning
-            switch histogramIntervals {
+            switch histogram.intervals {
             case .automatic:
                 binning = .automatic
             case .boundaries:
-                let tokens = histogramBoundaryText.split { $0.isWhitespace || $0 == ";" }
+                let tokens = histogram.boundaryText.split { $0.isWhitespace || $0 == ";" }
                 binning = .boundaries(try tokens.map { try number(String($0), name: "Границы интервалов") })
             case .column:
-                guard let column = numeric.first(where: { $0.id == histogramBoundaryColumnID }) else {
+                guard let column = numeric.first(where: { $0.id == histogram.boundaryColumn }) else {
                     throw SigmaError.invalid("Выберите столбец границ.")
                 }
                 binning = .column(column)
@@ -5762,7 +5852,7 @@ struct AnalysisInspector: View {
                 return
             }
             var lines = ["ECDF " + ids.joined(separator: " "), ecdf.percent ? "PERCENT" : "PROBABILITY"]
-            if !groups.isEmpty { lines.append("CONNECT " + groups.joined(separator: " ")) }
+            if !groups.isEmpty || ecdf.fit.isEmpty { lines.append((["CONNECT"] + groups).joined(separator: " ")) }
             if let frequency = ecdf.frequency { lines.append("FREQUENCY " + frequency) }
             if ecdf.overlay { lines.append("OVERLAY") }
             do {
@@ -6067,29 +6157,26 @@ struct AnalysisInspector: View {
             return
         }
         if method == .heatmap || method == .barChart {
-            guard let categories = sheet.columns.first(where: { $0.id == chartCategoriesID }) else {
-                error = "Выберите столбец категорий."
-                return
-            }
-            let source = sheet, statistic = chartStatistic
-            let series = sheet.columns.first { $0.id == chartSeriesID }
-            let response = sheet.columns.first { $0.id == chartResponseID }
-            if method == .barChart {
-                let stacked = barChartStacked
-                startAnalysis {
-                    try BarChartAnalysis.report(in: source, categories: categories, series: series, response: response,
-                                                 statistic: statistic, stacked: stacked, cancellation: Task.checkCancellation)
-                }
-                return
-            }
-            guard let series else {
-                error = "Выберите столбец для строк тепловой карты."
-                return
-            }
             do {
+                let selection = try Self.categoricalChartSelection(in: sheet, method: method,
+                    categoriesID: chartCategoriesID, seriesID: chartSeriesID, responseID: chartResponseID,
+                    statistic: chartStatistic)
+                let source = sheet, statistic = chartStatistic
+                let categories = selection.categories, series = selection.series, response = selection.response
+                if method == .barChart {
+                    let stacked = barChartStacked
+                    startAnalysis {
+                        try BarChartAnalysis.report(in: source, categories: categories, series: series, response: response,
+                                                     statistic: statistic, stacked: stacked, cancellation: Task.checkCancellation)
+                    }
+                    return
+                }
+                guard let rows = series else {
+                    throw SigmaError.invalid("Выберите столбец для строк тепловой карты.")
+                }
                 let center = try optionalNumber(heatmapCenter, name: "Центр шкалы")
                 startAnalysis {
-                    try HeatmapAnalysis.report(in: source, rows: series, columns: categories, response: response,
+                    try HeatmapAnalysis.report(in: source, rows: rows, columns: categories, response: response,
                                                statistic: statistic, center: center, cancellation: Task.checkCancellation)
                 }
             } catch {
@@ -6818,6 +6905,7 @@ struct AnalysisInspector: View {
                     lines.append((boundaries ? "CUTPOINT " : "MIDPOINT ") + tokens.joined(separator: " "))
                 }
                 if dotPlot.stack, !groups.isEmpty { lines.append("STACK 1") }
+                if dotPlot.omitMissing == true, !groups.isEmpty { lines.append("NOMISS") }
             } else {
                 if method == .individualPlot {
                     lines += Self.graphBrushCommands(graphBrushFilter)
@@ -7274,57 +7362,19 @@ struct AnalysisInspector: View {
     private func runAreaGraph() {
         do {
             let source = sheet
-            let series = areaSeries.compactMap { id in inputColumns.first { $0.id == id } }
-            guard !series.isEmpty else { throw SigmaError.invalid("Выберите хотя бы один ряд для графика.") }
-            let panels = source.columns.filter { areaPanels.contains($0.id) }
-            var area = areaOptions
-            area.lowerY = try optionalNumber(areaLower, name: "Нижняя граница Y")
-            area.upperY = try optionalNumber(areaUpper, name: "Верхняя граница Y")
-            var options = TimeSeriesPlot.Options()
-            options.area = area
-            options.timeAxis = try areaAxis.axis(in: source)
-            options.title = TimeSeriesPlot.areaTitle
-            options.layout = .overlay
-            options.connect = false
-            options.symbols = false
-            options.showLegend = areaLegend
-            let timeColumns: [Column]
-            if case .stamps(let columns) = options.timeAxis.scale { timeColumns = columns } else { timeColumns = [] }
-            let sources = (series + timeColumns + panels).map(\.id).reduce(into: [String]()) { ids, id in
-                if !ids.contains(id) { ids.append(id) }
-            }
-            let settings = options
+            let form = areaGraph
+            let lower = try optionalNumber(form.lower, name: "Нижняя граница Y")
+            let upper = try optionalNumber(form.upper, name: "Верхняя граница Y")
             startAnalysis {
-                try TimeSeriesPlot.build(series, options: settings, panels: panels,
-                                         cancellation: { try Task.checkCancellation() })
-                    .report(in: source, sourceColumns: sources)
+                try form.run(in: source, lowerY: lower, upperY: upper, cancellation: Task.checkCancellation)
             }
         } catch { self.error = error.localizedDescription }
     }
 
     private func runParallelCoordinates() {
-        let numericIDs = Set(numeric.map(\.id))
-        let axes = parallelAxes.filter(numericIDs.contains)
-        guard axes.count >= 2 else {
-            error = "Выберите не менее двух числовых столбцов."
-            return
-        }
-        let categories = sheet.columns.filter { $0.kind != .dateSerial }.map(\.id)
-        let group = parallelGroup.flatMap { categories.contains($0) ? $0 : nil }
-        let mean = parallelMean && group != nil
-        var lines = ["PARPLOT " + axes.joined(separator: " ")]
-        if let group { lines.append((mean ? "MEAN " : "GROUP ") + group) }
-        if !mean, let labels = parallelLabels, categories.contains(labels) { lines.append("RLABEL " + labels) }
-        let panels = categories.filter(parallelPanels.contains)
-        if !panels.isEmpty {
-            lines.append("MULTIPLE " + panels.joined(separator: " "))
-            if panels.count > 1 && parallelIndependent { lines.append("INDEPENDENT") }
-        }
-        if parallelScale != .minmax {
-            lines += ["SCALE 2", parallelScale.rawValue]
-            if parallelSort { lines.append("SORT") }
-        }
-        runAnalysisCommand(lines)
+        do {
+            runAnalysisCommand(try parallelForm.commands(columns: sheet.columns))
+        } catch { self.error = error.localizedDescription }
     }
 
     private func runCorrelogram() {
@@ -7400,16 +7450,22 @@ struct AnalysisInspector: View {
         }
     }
 
+    private var seriesSelection: Binding<String?> {
+        guard method == .timeSeriesPlot else { return $firstID }
+        return Binding(get: { timeSeriesPlotForm.primaryID ?? inputColumns.first?.id },
+                       set: { timeSeriesPlotForm.primaryID = $0 })
+    }
+
     private var seriesPreparationFields: some View {
         Group {
-            columnPicker("Ряд", selection: $firstID, columns: inputColumns)
+            columnPicker("Ряд", selection: seriesSelection, columns: inputColumns)
             switch method {
             case .timeSeriesPlot:
                 graphBrushPicker
                 if hasBrushedRows, !graphBrushFilter.isEmpty {
                     Toggle("Сохранить промежутки по времени", isOn: $timeSeriesPlotForm.options.preserveGaps)
                 }
-                TimeSeriesPlotFields(sheet: sheet, primaryID: firstID, form: $timeSeriesPlotForm)
+                TimeSeriesPlotFields(sheet: sheet, primaryID: seriesSelection.wrappedValue, form: $timeSeriesPlotForm)
             case .seriesLag:
                 let others = sheet.columns.filter { $0.id != firstID }
                 if !others.isEmpty {
@@ -7485,7 +7541,7 @@ struct AnalysisInspector: View {
 
     private func runSeriesPreparation() {
         do {
-            guard let first = inputColumns.first(where: { $0.id == firstID }) else { throw SigmaError.invalid("Выберите ряд.") }
+            guard let first = inputColumns.first(where: { $0.id == seriesSelection.wrappedValue }) else { throw SigmaError.invalid("Выберите ряд.") }
             let title = method.rawValue
             switch method {
             case .timeSeriesPlot:
@@ -8040,15 +8096,10 @@ struct AnalysisInspector: View {
             return
         }
         let source = sheet
-        let hierarchy = factors.map(\.name).joined(separator: " → ")
         startAnalyses {
             try responses.map { response in
-                let result = try FullyNestedANOVA.fit(response: response, factors: factors, cancellation: { try Task.checkCancellation() })
-                let metrics = [AnalysisMetric("Использовано наблюдений", Double(result.observations)),
-                               AnalysisMetric("Пропущено наблюдений", Double(result.missing))]
-                return AnalysisRun(title: WorkspaceAnalysisMethod.fullyNested.rawValue, worksheet: source.name, worksheetID: source.id,
-                                   worksheetRevision: source.dataRevision, inputs: ["\(response.name) ~ \(hierarchy)"], metrics: metrics,
-                                   fullyNestedANOVA: result)
+                try FullyNestedANOVA.analysis(response: response, factors: factors, sheet: source,
+                                             cancellation: { try Task.checkCancellation() })
             }
         }
     }
@@ -8373,12 +8424,7 @@ struct AnalysisInspector: View {
             if let label = sizes.label { parameters = [label] }
             let result = try ControlCharts.diagnoseDispersion(model, counts: data, sizes: values)
             dispersionDiagnostic = result
-            metrics = [AnalysisMetric("Выборок", Double(result.subgroups)),
-                       AnalysisMetric("Пропущено выборок", Double(result.missing)),
-                       AnalysisMetric("Точек в регрессии", Double(result.fitCount)),
-                       AnalysisMetric(model == .binomial ? "Доля дефектных изделий" : "Дефекты на единицу", result.rate),
-                       AnalysisMetric("Наблюдаемый разброс", result.observed),
-                       AnalysisMetric("Ожидаемый разброс", result.expected)]
+            metrics = result.metrics
         case .paired, .independent:
             let target = try number(null, name: "H₀")
             let level = try number(confidence, name: "Уровень доверия")

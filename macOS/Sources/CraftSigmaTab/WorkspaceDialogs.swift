@@ -58,12 +58,12 @@ struct WorkspaceDialogLauncher {
         if let value = try? JSONDecoder().decode(type, from: parameters) { action(id: id, value: value) }
     }
 
-    private func remember(_ id: String, parameters: Data? = nil) {
+    // Navigation is included in the next save, but opening a dialog alone is not an edit.
+    func remember(_ id: String, parameters: Data? = nil) {
         guard id != "workspace", let sheet = workspace.activeSheet else { return }
         let dialog = SigmaProject.Dialog(identifier: id, worksheetID: sheet.id, parameters: parameters)
         guard workspace.project?.lastDialog != dialog else { return }
         workspace.project?.lastDialog = dialog
-        workspace.dirty = true
     }
 }
 

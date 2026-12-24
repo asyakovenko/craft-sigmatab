@@ -144,7 +144,9 @@ struct DatabaseImportView: View {
                 .frame(height: 135)
                 .border(.quaternary)
                 TextField("Условие WHERE", text: $condition)
-                Text("Поля добавятся справа в порядке выбора.").foregroundStyle(.secondary)
+                Text("Поля добавятся справа в порядке выбора. Из каждого текстового значения будут загружены первые 80 символов.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .disabled(busy)

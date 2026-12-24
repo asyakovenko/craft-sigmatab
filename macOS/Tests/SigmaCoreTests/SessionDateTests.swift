@@ -3,6 +3,55 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionDateTests: XCTestCase {
+    func testDateExecPreservesFractionalDaysAndMissingCellsAfterReopen() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try """
+            DATE C1-C2 'Event time' 'Serial time'.
+            WSAVE "dates.MWX".
+            """.write(to: root.appendingPathComponent("dates.MTB"), atomically: true, encoding: .utf8)
+        let original = try book("Event,Serial\n1899-12-29 18:00,-0.25\n*,*\n2024-02-29 12:30,45351.5208333333\n")
+        let result = try SessionCommands.execute(#"EXECUTE "dates.MTB"."#, workbook: original, sheetID: 0,
+                                                 execDirectory: root)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: result.workbook)
+        let export = try XCTUnwrap(result.worksheetExports.first)
+        let workbooks = [try SigmaProject.decode(project.encode()).workbook,
+                         try WorkbookReading.readMinitab(export.data, isProject: false),
+                         try WorkbookReading.readMinitab(MinitabProjectWriting.encode(project), isProject: true)]
+        for workbook in workbooks {
+            let columns = try XCTUnwrap(workbook.sheets.first).columns
+            XCTAssertEqual(columns.count, 4)
+            for name in ["Event time", "Serial time"] {
+                let column = try XCTUnwrap(columns.first { $0.name == name })
+                XCTAssertEqual(column.kind, .dateSerial)
+                XCTAssertEqual(column.dateDisplay, .dateTime)
+                XCTAssertEqual(column.numbers.count, 3)
+                XCTAssertEqual(column.numbers.first ?? nil, -0.25)
+                XCTAssertEqual(column.values.dropFirst().first, .missing)
+                let last = try XCTUnwrap(column.numbers.last ?? nil)
+                XCTAssertEqual(last, try XCTUnwrap(WorksheetDates.parse("2024-02-29 12:30")), accuracy: 1e-9)
+            }
+        }
+    }
+
+    func testDateCommandPreservesTimeAndConvertsOverlappingColumnsAtomically() throws {
+        let original = try book("Day,Serial,Bad\n2024-02-29 12:30,45200.5,invalid\n*,*,2\n2025-01-01,0,3\n")
+        let result = try run("DATE C1-C2 C2-C3.", original)
+        XCTAssertNil(result.issue)
+        let columns = result.worksheet.columns
+        XCTAssertEqual(columns[1].kind, .dateSerial)
+        XCTAssertEqual(columns[1].numbers, [WorksheetDates.parse("2024-02-29 12:30"), nil, WorksheetDates.parse("2025-01-01")])
+        XCTAssertEqual(columns[2].kind, .dateSerial)
+        XCTAssertEqual(columns[2].numbers, [45200.5, nil, 0])
+        for command in ["DATE C1 C3 C2 C4.", "DATE C1-C2 C3 C3.", "DATE C1 C2;\nFORMAT (DTm/d/yy)."] {
+            let failed = try run(command, original)
+            XCTAssertNotNil(failed.issue, command)
+            XCTAssertEqual(failed.workbook, original)
+        }
+    }
+
     func testRoundDatesUsesMinitabCalendarMidpointsAndKeepsDateValues() throws {
         let workbook = try book("Sale\n2015-01-30 12:52:19\n2015-01-31 10:29:26\n2015-04-04 02:34:01\n2015-06-30 08:04:10\n")
         let run = try run("LET C2=WHEN(C1)\nDROUND C2 'Day';\nDAY.", workbook)

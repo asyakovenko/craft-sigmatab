@@ -98,6 +98,63 @@ final class CategoryPlotTests: XCTestCase {
                        original.observations)
     }
 
+    func testNativeIndividualPlotUsesLinkedWorksheetAndGroupMasks() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: root)
+            .appendingPathComponent("releases/20261218_D65_D68_ACCEPTANCE/D65-D68-Graph-1218.MPX")
+        let project = try WorkbookReading.openProject(file)
+        let run = try XCTUnwrap(project.runs.first { $0.minitabGraphs?.first?.title.hasPrefix("Individual Value") == true })
+        let plot = try XCTUnwrap(run.minitabGraphs?.first?.individualValuePlots?.first)
+        let groups = try XCTUnwrap(plot.panels.first?.groups)
+        XCTAssertEqual(groups.map(\.sourceRows), [Array(1...12), Array(13...24)])
+        var sheet = try XCTUnwrap(project.workbook.sheets.first)
+        XCTAssertEqual(groups.flatMap(\.values), sheet.columns[0].values.compactMap(\.number))
+        let figure = try XCTUnwrap(run.minitabGraphCommand?.members.first { $0.key.hasSuffix("/figure.json") })
+        let document = try JSONDecoder().decode(MinitabCategoryPlotDocument.self, from: figure.value)
+        let path = String(figure.key.dropLast(5))
+        XCTAssertNil(document.individualValuePlot(path: path))
+        sheet.columns.swapAt(0, 1)
+        XCTAssertEqual(document.individualValuePlot(path: path, source: sheet)?.panels.first?.groups, groups)
+        sheet.columns[1].values[23] = .number(100)
+        XCTAssertNil(document.individualValuePlot(path: path, source: sheet))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testIndividualPlotSnapshotUsesOriginalColumnAfterReorder() throws {
+        let book = try DelimitedWorkbook.read(Data("Y,Other\n5,50\n7,70\n9,90\n".utf8), name: "Points")
+        var sheet = book.sheets[0]
+        let result = try SessionCommands.execute("INDPLOT C1.", workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let plot = try XCTUnwrap(result.reports.first?.minitabGraphs?.first?.individualValuePlots?.first)
+        let document = try MinitabCategoryPlotWriting.document(plot, title: "Individual", base: "/commands/1",
+                                                               index: 0, worksheetID: "", worksheetName: "Points")
+        var root = document.figure
+        var figure = try XCTUnwrap(root["Figure"] as? [String: Any])
+        var models = try XCTUnwrap(figure["GraphModels"] as? [[String: Any]])
+        var response = try XCTUnwrap(models.first?["NewModifiedYCol"] as? [String: Any])
+        // Keep the embedded observations but point the source link at the original sheet.
+        response["WorksheetVar"] = "/sheets/6/sheet/Data/Columns/0"
+        models[0]["NewModifiedYCol"] = response
+        figure["GraphModels"] = models
+        root["Figure"] = figure
+        let linked = try JSONDecoder().decode(MinitabCategoryPlotDocument.self,
+                                              from: JSONSerialization.data(withJSONObject: root))
+        let path = String(document.figurePath.dropFirst())
+        XCTAssertNotNil(linked.individualValuePlot(path: path))
+        sheet.minitabIdentity = .init(uri: "/sheets/6/sheet", id: "sheet", columns: [:], columnOrder: ["C1", "C2"])
+        try sheet.moveColumns(["C2"], before: "C1")
+        let parsed = try XCTUnwrap(linked.individualValuePlot(path: path, source: sheet))
+        XCTAssertEqual(parsed.panels.first?.groups.first?.values, [5, 7, 9])
+        XCTAssertEqual(parsed.panels.first?.groups.first?.sourceRows, [1, 2, 3])
+
+        sheet.columns[1].values[0] = .number(99)
+        let historical = try XCTUnwrap(linked.individualValuePlot(path: path, source: sheet))
+        XCTAssertEqual(historical.panels.first?.groups.first?.values, [5, 7, 9])
+        XCTAssertNil(historical.panels.first?.groups.first?.sourceRows)
+    }
+
     func testIndividualPlotSelectsOriginalBrushedRowsAndRecordsReplay() throws {
         let book = try DelimitedWorkbook.read(Data("Yield,Shift,Weight\n5,A,2\n*,B,1\n5,A,1\n8,B,1\n9,B,0".utf8), name: "Points")
         let sheet = book.sheets[0]

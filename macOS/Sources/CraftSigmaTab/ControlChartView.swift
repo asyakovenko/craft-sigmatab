@@ -11,6 +11,7 @@ struct ControlChartView: View {
     var stacked = false
     var showsLimits = false
     var segment: Range<Int>? = nil
+    var lineStyles = ControlLineStyles()
     @State private var selectedIndex: Int?
     @State private var page = 0
     @State private var showsSignals = false
@@ -28,16 +29,33 @@ struct ControlChartView: View {
     private var hasSubgroups: Bool { subgroupMeans || series.kind == .mean || series.kind == .range || series.kind == .standardDeviation }
     private var attributeChart: Bool { series.kind.attributeCommand != nil }
     private var lastLimitedPoint: ControlChartPoint? { points.last { $0.limits != nil } }
-    private var borderLabels: [Double: String] {
+    var borderLabels: [Double: String] {
         if series.rareEventLabelsInside == true { return [:] }
         if series.kind == .t || series.rareEventDisplayLines != nil,
            let point = lastLimitedPoint, let limits = point.limits {
             let lines = (series.rareEventDisplayLines ?? []).filter { $0.start <= point.index && point.index <= $0.end }
             return rareEventBorderLabels(limits, lines: lines)
         }
-        guard attributeChart || stacked, let limits = lastLimitedPoint?.limits else { return [:] }
-        let centerLabel = stacked ? "CL" : (series.kind.attributeSymbol ?? series.kind.rawValue.uppercased())
-        let lines = [("LCL", limits.lower), (centerLabel, limits.center), ("UCL", limits.upper)]
+        guard let limits = lastLimitedPoint?.limits else { return [:] }
+        let centerLabel: String
+        if stacked { centerLabel = "CL" }
+        else {
+            switch series.kind {
+            case .individuals: centerLabel = "X̄"
+            case .movingRange: centerLabel = "MR̅"
+            case .mean: centerLabel = "X̿"
+            case .range: centerLabel = "R̅"
+            case .standardDeviation: centerLabel = "S̅"
+            default:
+                guard let symbol = series.kind.attributeSymbol else { return [:] }
+                centerLabel = symbol
+            }
+        }
+        let showLimits = lineStyles.limits?.showLabel != false
+        var lines: [(String, Double)] = []
+        if showLimits { lines.append(("LCL", limits.lower)) }
+        if lineStyles.center?.showLabel != false { lines.append((centerLabel, limits.center)) }
+        if showLimits { lines.append(("UCL", limits.upper)) }
         return Dictionary(grouping: lines, by: { $0.1 }).mapValues { lines in
             lines.map { $0.0 }.joined(separator: "/") + " " + format(lines[0].1)
         }
@@ -117,7 +135,7 @@ struct ControlChartView: View {
     private func segmentCharts(_ ranges: [Range<Int>]) -> some View {
         ForEach(ranges, id: \.lowerBound) { range in
             ControlChartView(series: series, accent: accent, interactive: interactive, subgroupMeans: subgroupMeans,
-                             standardized: standardized, stacked: stacked, showsLimits: showsLimits, segment: range)
+                             standardized: standardized, stacked: stacked, showsLimits: showsLimits, segment: range, lineStyles: lineStyles)
         }
     }
 
@@ -308,11 +326,11 @@ struct ControlChartView: View {
             }
         } else if let limits = points.first?.limits, points.allSatisfy({ $0.limits == limits }) {
             RuleMark(y: .value("UCL", limits.upper))
-                .foregroundStyle(stacked ? Color.red : Color.orange.opacity(0.8)).lineStyle(StrokeStyle(lineWidth: 1, dash: stacked ? [] : [5, 4]))
+                .foregroundStyle(limitColor(false)).lineStyle(limitStroke(false))
             RuleMark(y: .value("LCL", limits.lower))
-                .foregroundStyle(stacked ? Color.red : Color.orange.opacity(0.8)).lineStyle(StrokeStyle(lineWidth: 1, dash: stacked ? [] : [5, 4]))
+                .foregroundStyle(limitColor(false)).lineStyle(limitStroke(false))
             RuleMark(y: .value("Центр", limits.center))
-                .foregroundStyle(stacked ? Color.green : Color.secondary).lineStyle(StrokeStyle(lineWidth: 1, dash: stacked ? [] : [2, 3]))
+                .foregroundStyle(limitColor(true)).lineStyle(limitStroke(true))
         } else {
             ForEach(segments(where: { $0.limits != nil }), id: \.startIndex) { segment in
                 ForEach(segment) { point in
@@ -400,11 +418,35 @@ struct ControlChartView: View {
         return limits.center + (z < 0 ? -band : band) * step
     }
 
+    private func limitColor(_ center: Bool) -> Color {
+        let line = center ? lineStyles.center : lineStyles.limits
+        if line?.type == 0 { return .clear }
+        if let code = line?.color {
+            let palette = [2: 25, 3: 53, 4: 74]
+            if let color = GraphSessionColor.color(palette[code] ?? code) { return color }
+        }
+        return center ? (stacked ? .green : .secondary) : (stacked ? .red : .orange.opacity(0.8))
+    }
+
+    private func limitStroke(_ center: Bool) -> StrokeStyle {
+        let line = center ? lineStyles.center : lineStyles.limits
+        let dash: [CGFloat] = switch line?.type {
+        case 2: [7, 4]
+        case 3: [1, 3]
+        case 4: [7, 3, 1, 3]
+        case 5: [7, 3, 1, 3, 1, 3]
+        case 6: [7, 3, 1, 3, 1, 3, 1, 3]
+        case 7: [12, 4]
+        default: stacked || line != nil ? [] : (center ? [2, 3] : [5, 4])
+        }
+        return StrokeStyle(lineWidth: min(64, line?.size ?? 1), dash: dash)
+    }
+
     @ChartContentBuilder
     private func limitLine(_ name: String, _ value: Double, _ point: ControlChartPoint,
                            segment: ArraySlice<ControlChartPoint>) -> some ChartContent {
-        let color = name == "CL" ? (stacked ? Color.green : Color.secondary) : (stacked ? Color.red : Color.orange.opacity(0.8))
-        let style = StrokeStyle(lineWidth: 1, dash: stacked ? [] : (name == "CL" ? [2, 3] : [5, 4]))
+        let color = limitColor(name == "CL")
+        let style = limitStroke(name == "CL")
         if segment.count == 1 {
             let x = Double(point.index)
             RuleMark(xStart: .value("Начало", x - 0.45), xEnd: .value("Конец", x + 0.45),

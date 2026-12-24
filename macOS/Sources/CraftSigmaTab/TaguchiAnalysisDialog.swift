@@ -43,6 +43,11 @@ struct TaguchiAnalysisDialog: View {
 
     private var sheet: Worksheet? { workspace.activeSheet }
 
+    nonisolated static func orderedSelection(_ selected: Set<String>, preferred: [String], columns: [String]) -> [String] {
+        var remaining = selected.intersection(columns)
+        return (preferred + columns).filter { remaining.remove($0) != nil }
+    }
+
     // ROBUST groups runs by DESIGN even when only some main effects enter the model.
     nonisolated static func designClause(plan: [String], factors: Set<String>, responses: Set<String>,
                                          signal: String) -> String? {
@@ -133,7 +138,9 @@ struct TaguchiAnalysisDialog: View {
                             }
                         }
                         Toggle("Линейные модели и ANOVA", isOn: $model)
+                        if model { outputChoices("Показатели для моделей", selection: $modelSelection) }
                         Toggle("Графики главных эффектов", isOn: $graphs)
+                        if graphs { outputChoices("Показатели для графиков", selection: $graphSelection) }
                         DisclosureGroup("Сохранение результатов") {
                             ForEach(TaguchiAnalysis.Storage.allCases.filter {
                                 $0.isAvailable(dynamic: !signal.isEmpty, model: true)
@@ -251,7 +258,7 @@ struct TaguchiAnalysisDialog: View {
         guard workspace.commitEditing(), let sheet else { return }
         do {
             let ids = sheet.columns.map(\.id)
-            let selected = ids.filter(factors.contains)
+            let selected = Self.orderedSelection(factors, preferred: sheet.taguchiPlan?.factors ?? [], columns: ids)
             switch mode {
             case .define:
                 let design = try TaguchiAnalysis.define(in: sheet, factorIDs: selected, signalID: signal.isEmpty ? nil : signal)
@@ -261,8 +268,9 @@ struct TaguchiAnalysisDialog: View {
                 }
                 if workspace.error == nil { dismiss() }
             case .analyze:
-                let modelTerms = try interactionTerms(selected)
-                let inputs = ids.filter(responses.contains)
+                let modelTerms = model || graphs ? try Self.interactionTerms(interactions, selected: selected) : []
+                let responseOrder = TaguchiAnalysis.importedInputs(in: sheet)?.responseIDs ?? []
+                let inputs = Self.orderedSelection(responses, preferred: responseOrder, columns: ids)
                 var lines = ["ROBUST " + inputs.joined(separator: " ") + " = " + (selected + modelTerms).joined(separator: " ")]
                 if keepDesign, let clause = designClause(in: sheet) { lines.append(clause) }
                 if signal.isEmpty {
@@ -281,9 +289,8 @@ struct TaguchiAnalysisDialog: View {
                 if model {
                     lines += ["DOE"] + outputCommands(modelSelection, prefix: "A")
                     let numericIDs = sheet.columns.filter { $0.kind != .text }.map(\.id)
-                    let available = Set(numericIDs).intersection(residualVariables)
-                    let variables = importedResidualVariableOrder.filter(available.contains)
-                        + numericIDs.filter { available.contains($0) && !importedResidualVariableOrder.contains($0) }
+                    let variables = Self.orderedSelection(residualVariables, preferred: importedResidualVariableOrder,
+                                                          columns: numericIDs)
                     if residualFourPack || !residualPlots.isEmpty || !variables.isEmpty {
                         lines.append("RTYPE " + String(residualType))
                         let order = numericIDs.contains(residualOrder) ? " " + residualOrder : ""
@@ -312,7 +319,7 @@ struct TaguchiAnalysisDialog: View {
                 }
                 if !signal.isEmpty && signalPlots { lines.append("GSCATTER") }
                 let stored = try TaguchiAnalysis.storageCommands(storage, in: sheet, dynamic: !signal.isEmpty,
-                                                                  models: model ? Set(chartCharacteristics(modelSelection)) : [])
+                                                                  models: model ? Set(Self.selectedOutputs(modelSelection, dynamic: !signal.isEmpty)) : [])
                 lines += stored.options
                 let command = lines.joined(separator: ";\n") + "." + (stored.followup.map { "\n" + $0 } ?? "")
                 issue = nil
@@ -372,15 +379,32 @@ struct TaguchiAnalysisDialog: View {
         [.sn, signal.isEmpty ? .mean : .slope, .deviation]
     }
 
-    private func chartCharacteristics(_ selection: Set<TaguchiAnalysis.Characteristic>?) -> [TaguchiAnalysis.Characteristic] {
-        let center: TaguchiAnalysis.Characteristic = signal.isEmpty ? .mean : .slope
+    nonisolated static func selectedOutputs(_ selection: Set<TaguchiAnalysis.Characteristic>?,
+                                            dynamic: Bool) -> [TaguchiAnalysis.Characteristic] {
+        let center: TaguchiAnalysis.Characteristic = dynamic ? .slope : .mean
         let ordered: [TaguchiAnalysis.Characteristic] = [.sn, .deviation, center]
-        let chosen = ordered.filter { selection?.contains($0) == true }
-        return chosen.isEmpty ? ordered : chosen
+        guard let selection, !selection.isEmpty else { return ordered }
+        return ordered.filter { value in
+            selection.contains(value) || (value == center && selection.contains(dynamic ? .mean : .slope))
+        }
+    }
+
+    private func outputChoices(_ title: String, selection: Binding<Set<TaguchiAnalysis.Characteristic>?>) -> some View {
+        let chosen = Self.selectedOutputs(selection.wrappedValue, dynamic: !signal.isEmpty)
+        return DisclosureGroup(title) {
+            ForEach(responseTableCharacteristics, id: \.self) { value in
+                Toggle(value.title, isOn: Binding(get: { chosen.contains(value) }, set: { enabled in
+                    var next = Set(Self.selectedOutputs(selection.wrappedValue, dynamic: !signal.isEmpty))
+                    if enabled { next.insert(value) } else { next.remove(value) }
+                    if !next.isEmpty { selection.wrappedValue = next }
+                }))
+                .disabled(chosen == [value])
+            }
+        }
     }
 
     private func outputCommands(_ selection: Set<TaguchiAnalysis.Characteristic>?, prefix: String) -> [String] {
-        chartCharacteristics(selection).map { characteristic in
+        Self.selectedOutputs(selection, dynamic: !signal.isEmpty).map { characteristic in
             switch characteristic {
             case .sn: prefix + "SN"
             case .mean: prefix + "MEANS"
@@ -401,11 +425,11 @@ struct TaguchiAnalysisDialog: View {
         Set(interactions.uppercased().split { $0.isWhitespace || $0 == "," || $0 == "*" }.map(String.init))
     }
 
-    private func interactionTerms(_ selected: [String]) throws -> [String] {
-        guard model || graphs else { return [] }
-        let terms = interactions.uppercased().split { $0.isWhitespace || $0 == "," }
+    nonisolated static func interactionTerms(_ input: String, selected: [String]) throws -> [String] {
+        let normalized = input.uppercased().replacingOccurrences(of: #"\s*\*\s*"#, with: "*", options: .regularExpression)
+        let terms = normalized.split { $0.isWhitespace || $0 == "," }
         for term in terms {
-            let pair = term.split(separator: "*").map(String.init)
+            let pair = term.split(separator: "*", omittingEmptySubsequences: false).map(String.init)
             guard pair.count == 2, pair[0] != pair[1], pair.allSatisfy(selected.contains) else {
                 throw SigmaError.invalid("Укажите пары столбцов факторов через *, например C1*C2.")
             }
@@ -416,40 +440,43 @@ struct TaguchiAnalysisDialog: View {
 
 struct TaguchiSignalPlots: View {
     let tables: [MinitabProjectTable]
+    var showTitle = true
 
     var body: some View {
         let points = tables.lazy.flatMap { $0.rows.dropFirst() }.filter { $0.count == 3 }
-        let x = domain(points.lazy.compactMap { $0[0].number })
+        let signals = points.lazy.compactMap { $0[0].number }
+        let x = domain(signals)
+        let ticks = Self.signalTicks(signals)
         let y = domain(points.lazy.flatMap { [$0[1].number, $0[2].number] }.compactMap { $0 })
         VStack(alignment: .leading, spacing: 12) {
-            Text("Отклик от сигнала").font(.headline)
+            if showTitle { Text("Отклик от сигнала").font(.headline) }
             ForEach(Array(stride(from: 0, to: tables.count, by: 9)), id: \.self) { start in
                 let page = tables[start..<min(start + 9, tables.count)]
                 if tables.count > 9 { Text("Страница \(start / 9 + 1)").font(.subheadline) }
                 ViewThatFits(in: .horizontal) {
-                    grid(page, columns: 3, x: x, y: y)
-                    grid(page, columns: 2, x: x, y: y)
-                    grid(page, columns: 1, x: x, y: y)
+                    if page.count != 4 { grid(page, columns: 3, x: x, y: y, ticks: ticks) }
+                    grid(page, columns: 2, x: x, y: y, ticks: ticks)
+                    grid(page, columns: 1, x: x, y: y, ticks: ticks)
                 }
             }
         }
     }
 
     private func grid(_ page: ArraySlice<MinitabProjectTable>, columns: Int,
-                      x: ClosedRange<Double>, y: ClosedRange<Double>) -> some View {
+                      x: ClosedRange<Double>, y: ClosedRange<Double>, ticks: [Double]?) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 210), spacing: 10, alignment: .top),
                                  count: columns), spacing: 10) {
             ForEach(page.indices, id: \.self) { index in
                 let table = page[index]
                 if let stats = table.rows.first, stats.count == 3, table.headers.count == 3 {
-                    panel(table, statistics: stats, x: x, y: y)
+                    panel(table, statistics: stats, x: x, y: y, ticks: ticks)
                 }
             }
         }
     }
 
     private func panel(_ table: MinitabProjectTable, statistics: [Cell],
-                       x: ClosedRange<Double>, y: ClosedRange<Double>) -> some View {
+                       x: ClosedRange<Double>, y: ClosedRange<Double>, ticks: [Double]?) -> some View {
         let points = table.rows.dropFirst().filter { $0.count == 3 }
         let fitted = points.compactMap { row -> (x: Double, y: Double)? in
             guard let x = row[0].number, let y = row[2].number else { return nil }
@@ -472,6 +499,17 @@ struct TaguchiSignalPlots: View {
             }
             .chartXScale(domain: x)
             .chartYScale(domain: y)
+            .chartXAxis {
+                if let ticks {
+                    AxisMarks(values: ticks) {
+                        AxisGridLine()
+                        AxisTick()
+                        AxisValueLabel(anchor: .top)
+                    }
+                } else {
+                    AxisMarks()
+                }
+            }
             .chartXAxisLabel(table.headers[0])
             .chartYAxisLabel(table.headers[1])
             .frame(height: 144)
@@ -481,6 +519,15 @@ struct TaguchiSignalPlots: View {
         }
         .padding(10)
         .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    nonisolated static func signalTicks(_ values: some Sequence<Double>) -> [Double]? {
+        var levels = Set<Double>()
+        for value in values where value.isFinite {
+            levels.insert(value)
+            if levels.count > 5 { return nil }
+        }
+        return levels.count > 1 ? levels.sorted() : nil
     }
 
     private func domain(_ values: some Sequence<Double>) -> ClosedRange<Double> {
@@ -497,6 +544,6 @@ struct TaguchiSignalPlots: View {
     }
 
     private func format(_ cell: Cell) -> String {
-        cell.number?.formatted(.number.precision(.fractionLength(0...3))) ?? "—"
+        cell.number?.formatted(.number.precision(.fractionLength(0...4))) ?? "—"
     }
 }

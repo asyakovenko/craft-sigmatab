@@ -5,6 +5,24 @@ import XCTest
 
 @MainActor
 final class ResultGraphExportTests: XCTestCase {
+    func testContourCrossingsStayFiniteAcrossExtremeLevels() {
+        let m = Double.greatestFiniteMagnitude
+        let a = ContourMeshVertex(x: 0, y: 8, z: -m)
+        let b = ContourMeshVertex(x: 8, y: 0, z: m)
+        for point in [a.crossing(b, at: m / 2), b.crossing(a, at: m / 2)] {
+            XCTAssertEqual(point.x, 6, accuracy: 1e-12)
+            XCTAssertEqual(point.y, 2, accuracy: 1e-12)
+        }
+        let c = ContourMeshVertex(x: 8, y: 8, z: m)
+        let polygon = ContourMeshVertex.clip([a, b, c], at: 0, keepingAbove: true)
+        XCTAssertEqual(polygon.map(\.x), [4, 4, 8, 8])
+        XCTAssertEqual(polygon.map(\.y), [8, 4, 0, 8])
+        let left = ContourMeshVertex(x: -m, y: m, z: -1)
+        let right = ContourMeshVertex(x: m, y: -m, z: 1)
+        XCTAssertEqual(left.crossing(right, at: 0).x, 0)
+        XCTAssertEqual(left.crossing(right, at: 0).y, 0)
+    }
+
     func testDescribeHistogramRendersPNGForBothExportFormats() throws {
         _ = NSApplication.shared
         let workbook = try DelimitedWorkbook.read(Data("Измерение\n10\n11\n12\n13\n14\n".utf8), name: "Пример")

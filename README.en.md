@@ -2,7 +2,7 @@
 
 **An open-source desktop application for statistical analysis, visualisation and design of experiments on Mac.**
 
-Craft SigmaTab brings data worksheets, charts and analysis results together in one project. The application runs locally; its interface is currently in Russian. This is an early alpha, and features and compatibility are still evolving.
+Craft SigmaTab brings data worksheets, charts and analysis results together in one project. The application runs locally; its interface is currently in Russian. Version 1.0.0-beta.1 (build 19) is a pre-release. Features and compatibility are still evolving.
 
 Minitab was the inspiration and a functional reference for this project. Craft SigmaTab is an independent effort to make statistical analysis software friendly, accessible and free for experts around the world. The project is not officially affiliated with the developers of Minitab.
 
@@ -17,7 +17,7 @@ Minitab was the inspiration and a functional reference for this project. Craft S
 - Use descriptive statistics, hypothesis tests, regression, analysis of variance and process capability analysis.
 - Create and analyse supported experimental designs.
 
-Support varies by file and feature; this alpha does not claim complete compatibility with Minitab. See the [detailed documentation](docs/craft-sigmatab-macos.md) and [Russian README](README.md).
+Support varies by file and feature; this beta does not claim complete compatibility with Minitab. See the [detailed documentation](docs/craft-sigmatab-macos.md) and [Russian README](README.md).
 
 | Distribution | Comparing groups |
 | --- | --- |
@@ -29,7 +29,7 @@ Support varies by file and feature; this alpha does not claim complete compatibi
 
 The current pre-release targets **macOS 14 or later on Apple Silicon**. [Download the DMG](https://zerotoone.ru/software/download/), open it and drag Craft SigmaTab into Applications.
 
-The build is **not signed with an Apple Developer ID and has not been notarized**, so macOS may show a warning. See [Apple’s guidance on opening apps safely](https://support.apple.com/en-us/102445). Back up important data before using an alpha release.
+The build is **not signed with an Apple Developer ID and has not been notarized**, so macOS may show a warning. See [Apple’s guidance on opening apps safely](https://support.apple.com/en-us/102445). Back up important data before using a beta release.
 
 ## Build from source
 

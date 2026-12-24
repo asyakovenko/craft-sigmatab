@@ -30,7 +30,18 @@ struct AssistantGraphicalAnalysisWindow: View {
 
     private var columns: [Column] { workspace.activeSheet?.columns ?? [] }
     private var numeric: [Column] { columns.filter { $0.kind == .numeric } }
-    private var selectedColumns: [Column] { numeric.filter { selected.contains($0.id) && (!kind.relationship || $0.id != response) } }
+    static func valueColumns(_ numeric: [Column], kind: AssistantGraphicalAnalysis.Kind,
+                             response: String?, names: String?, summarized: Bool) -> [Column] {
+        if kind.relationship { return numeric.filter { $0.id != response } }
+        if kind.categorical && summarized { return numeric.filter { $0.id != names } }
+        return numeric
+    }
+
+    private var candidates: [Column] {
+        Self.valueColumns(numeric, kind: kind, response: response, names: names, summarized: summarized)
+    }
+    private var selectedColumns: [Column] { candidates.filter { selected.contains($0.id) } }
+    private var showsConsecutive: Bool { kind == .timeSeries && (multiple || group != nil) }
     private var busy: Bool { workspace.loading || workspace.sessionTask != nil }
     private var canRun: Bool {
         guard !busy else { return false }
@@ -57,10 +68,10 @@ struct AssistantGraphicalAnalysisWindow: View {
                                 get: { selectedColumns.first?.id },
                                 set: { value in selected = Set(value.map { [$0] } ?? []) }
                             )
-                            picker("Предиктор X", selection: choice, candidates: numeric.filter { $0.id != response },
+                            picker("Предиктор X", selection: choice, candidates: candidates,
                                    placeholder: "Выберите столбец")
                         } else {
-                            choices("Предикторы X", candidates: numeric.filter { $0.id != response })
+                            choices("Предикторы X", candidates: candidates)
                         }
                     } else if kind.categorical {
                         Picker("Данные", selection: $summarized) {
@@ -69,7 +80,7 @@ struct AssistantGraphicalAnalysisWindow: View {
                         }
                         if summarized {
                             picker("Названия категорий", selection: $names, candidates: columns, placeholder: "Выберите столбец")
-                            choices(kind == .pareto ? "Столбцы частот" : "Столбцы значений", candidates: numeric.filter { $0.id != names })
+                            choices(kind == .pareto ? "Столбцы частот" : "Столбцы значений", candidates: candidates)
                         } else {
                             picker(kind == .pareto ? "Виды дефектов" : "Категория", selection: $response,
                                    candidates: columns, placeholder: "Выберите столбец")
@@ -93,7 +104,7 @@ struct AssistantGraphicalAnalysisWindow: View {
                                    candidates: columns.filter { $0.id != group && $0.id != response }, placeholder: "Без второй группировки")
                         }
                     }
-                    if kind == .timeSeries && (multiple || group != nil) {
+                    if showsConsecutive {
                         Toggle("Построить ряды последовательно", isOn: $consecutive)
                     }
                     if kind == .bars || kind == .pie {
@@ -191,7 +202,7 @@ struct AssistantGraphicalAnalysisWindow: View {
             let ids = [group] + (kind.groupLimit == 2 ? [subgroup].compactMap { $0 } : [])
             options.append(key + " " + ids.joined(separator: " "))
         }
-        if kind == .timeSeries && consecutive { options.append("Consecutive") }
+        if showsConsecutive && consecutive { options.append("Consecutive") }
         if kind == .bars || kind == .pie {
             if order == .increasing { options.append("Increasing") }
             if order == .decreasing { options.append("Decreasing") }

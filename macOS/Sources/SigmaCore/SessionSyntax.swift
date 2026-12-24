@@ -30,6 +30,8 @@ enum SessionSyntax {
     struct Command {
         let main: Line
         var subcommands: [Line] = []
+        // Session defaults do not become explicit subcommands in replay text.
+        var sessionBrief: Int?
 
         var text: String { ([main] + subcommands).map(\.text).joined(separator: "\n") }
     }
@@ -56,7 +58,8 @@ enum SessionSyntax {
             return !line.tokens[2].quoted && line.tokens[2].value == "*"
         }()
         let modelCharacters = modelOperators ?? (["MANOVA", "MANO"].contains(command) ? "=*()|!-/" : ["CENTER", "CENT"].contains(command) ? "," : formulaTerms ? "=*()|!-" : ["MEANS", "MEAN"].contains(command) ? "*()" : ["TERMS", "TERM", "MIXMODEL", "MIXM", "FACMODEL", "FACM", "RESMODEL", "RESM"].contains(command) ? "*"
-            : ["NESTED", "NEST", "STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
+            : ["NESTED", "NEST"].contains(command) ? "=()"
+            : ["STACK", "STAC", "UNSTACK", "UNST"].contains(command) ? "()"
             : recode ? "():"
             : command == "TEST" ? "*/"
             : ["ROBUST", "ROBU", "OAPREDICT", "OAPR", "MIXREG", "MIXR", "LREGRESSION", "LREG", "PLS", "OLOGISTIC", "OLOG", "NLOGISTIC", "NLOG"].contains(command) ? "=*"

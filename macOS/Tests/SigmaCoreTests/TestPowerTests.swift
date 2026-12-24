@@ -2,6 +2,20 @@ import XCTest
 @testable import SigmaCore
 
 final class TestPowerTests: XCTestCase {
+    func testStandalonePowerMethodsExplainRequiredCommand() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Power")
+        for method in ["TONE", "TTWO", "TPAIRED", "ONEVARIANCE", "TWOVARIANCE"] {
+            let result = try SessionCommands.execute(method.lowercased() + ".", workbook: book, sheetID: 0)
+            XCTAssertTrue(result.issue?.contains("POWER; \(method);") == true, method)
+            XCTAssertEqual(result.workbook, book)
+            XCTAssertTrue(result.reports.isEmpty)
+        }
+        for source in ["TONELESS.", "ZONE.", "ONEV.", "TWOVARIANCES."] {
+            let result = try SessionCommands.execute(source, workbook: book, sheetID: 0)
+            XCTAssertFalse(try XCTUnwrap(result.issue).contains("POWER;"), source)
+        }
+    }
+
     func testOneWayANOVAPowerAndSampleSize() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Power")
         let prefix = "POWER;\nONEWAY 4;\nSIGMA 1.64;\n"

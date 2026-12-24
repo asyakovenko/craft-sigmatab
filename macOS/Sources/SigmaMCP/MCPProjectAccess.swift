@@ -211,8 +211,12 @@ public final class MCPProjectAccess {
                 return try .success(["projects": [["projectId": projectID.uuidString, "name": current.workbook.name]]])
             case "describe_project":
                 guard scope.projectId != nil else { throw missingScope() }
-                let columns = sheet.visibleColumns.map {
-                    ["id": $0.id, "name": $0.name, "kind": $0.kind.rawValue]
+                let columns = sheet.visibleColumns.map { column in
+                    var entry = ["id": column.id, "name": column.name, "kind": column.kind.rawValue]
+                    if column.kind == .dateSerial {
+                        entry["dateDisplay"] = (column.dateDisplay ?? .dateTime).rawValue
+                    }
+                    return entry
                 }
                 let summary: [String: Any] = ["id": sheetID, "name": sheet.name, "rowCount": sheet.rowCount,
                                                "columns": columns]

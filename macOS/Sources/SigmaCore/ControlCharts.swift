@@ -40,6 +40,70 @@ public enum RareEventSplit: Codable, Equatable, Sendable {
     case size(Int)
 }
 
+public struct ControlLineStyles {
+    public struct Line {
+        public private(set) var color: Int?
+        public private(set) var type: Int?
+        public private(set) var size: Double?
+        public private(set) var showLabel: Bool?
+
+        fileprivate mutating func set(_ key: String, _ values: [Double]) throws {
+            let invalid = SigmaError.invalid("Проверьте значение \(key) для линии контрольной карты.")
+            guard !values.isEmpty, values.allSatisfy(\.isFinite) else { throw invalid }
+            // Both limits use the first style on a single chart.
+            switch key {
+            case "LSHOW":
+                guard showLabel == nil, values == [0] || values == [1] else { throw invalid }
+                showLabel = values[0] == 1
+            case "COLOR":
+                guard color == nil, values.allSatisfy({ value in
+                    guard let code = Int(exactly: value) else { return false }
+                    return (2...4).contains(code) || BubblePlot.validColor(code)
+                }) else { throw invalid }
+                color = Int(values[0])
+            case "TYPE":
+                guard type == nil, values.allSatisfy({ (0...7).contains($0) && $0.rounded() == $0 }) else { throw invalid }
+                type = Int(values[0])
+            default:
+                guard size == nil, values.allSatisfy({ $0 > 0 }) else { throw invalid }
+                size = values[0]
+            }
+        }
+    }
+
+    public private(set) var limits: Line?
+    public private(set) var center: Line?
+    private var active: String?
+
+    mutating func consume(_ line: SessionSyntax.Line) throws -> Bool {
+        let key = line.verb
+        if key == "CLIMITS" || key == "CLINE" {
+            guard line.tokens.first?.quoted == false, line.tokens.count == 1,
+                  (key == "CLINE" ? center : limits) == nil else {
+                throw SigmaError.invalid("Укажите \(key) один раз без аргументов.")
+            }
+            active = key
+            if key == "CLINE" { center = Line() } else { limits = Line() }
+            return true
+        }
+        guard let target = active, ["COLOR", "TYPE", "SIZE", "LSHOW"].contains(key) else { active = nil; return false }
+        let values = line.tokens.dropFirst().compactMap(\.number)
+        guard line.tokens.first?.quoted == false, values.count == line.tokens.count - 1 else {
+            throw SigmaError.invalid("Для \(key) укажите числовые значения.")
+        }
+        if target == "CLINE" { try center?.set(key, values) } else { try limits?.set(key, values) }
+        return true
+    }
+
+    public init() {}
+
+    public init(lines: [String]) throws {
+        for (offset, text) in lines.dropFirst().enumerated() {
+            _ = try consume(SessionSyntax.read(text.trimmingCharacters(in: .newlines)[...], number: offset + 2))
+        }
+    }
+}
+
 public struct ControlChartSeries: Codable, Equatable, Identifiable, Sendable {
     public let kind: ControlChartKind
     public let points: [ControlChartPoint]

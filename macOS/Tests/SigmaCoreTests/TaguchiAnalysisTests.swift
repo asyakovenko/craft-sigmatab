@@ -85,6 +85,27 @@ final class TaguchiAnalysisTests: XCTestCase {
         }
     }
 
+    func testImportedGolfBallRestoresSelectedModelsAfterReopen() throws {
+        let book = try sample("GolfBall")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let result = try SessionCommands.execute("""
+        ROBUST C5 C6 = C1-C4 C1 * C2;
+          DESIGN C1-C4;
+          NOMTWO;
+          TSN;
+          TMEANS;
+          ASN;
+          AMEANS;
+          FITS C7 C8.
+        """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        let reopened = try SigmaProject.decode(SigmaProject(workbook: result.workbook).encode())
+        let restored = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: XCTUnwrap(reopened.workbook.sheets.first)))
+        XCTAssertEqual(restored.settings.models, [.sn, .mean])
+        XCTAssertEqual(restored.settings.tables, [.sn, .mean])
+        XCTAssertEqual(restored.interactionTerms, ["C1*C2"])
+    }
+
     func testImportedStorageReusesROBUSTAndAppendsNamedOutputs() throws {
         let originalBook = try sample("GolfBall")
         var source = try XCTUnwrap(originalBook.sheets.first)
@@ -340,19 +361,23 @@ final class TaguchiAnalysisTests: XCTestCase {
     }
 
     func testResidualOrderMatchesMinitabWithTiesAndMissingValues() throws {
-        var workbook = try sample("GolfBall")
+        let workbook = try sample("GolfBall")
         let sheetID = try XCTUnwrap(workbook.sheets.first?.id)
         let sequence: [Cell] = [.number(30), .number(10), .number(80), .number(20), .missing,
                                 .number(70), .number(50), .number(40)]
-        workbook.sheets[0].columns.append(.init(id: "C10", name: "Sequence", kind: .numeric, values: sequence))
         let prefix = "ROBUST C5 C6 = C1 C2;\nDESIGN C1-C4;\nHIGHER;\nASN;\nRTYPE 1;\n"
         let expectedResiduals = [2.0429662014124395, 1.2360931886240816, -3.037211717275447, -0.24184767276108943,
                                  4.906494789362689, -8.18555417939923, 8.015293452547187, -4.736234062510658]
-        for (command, expectedOrder, packed) in [
-            ("GORDER C10;\nGVARIABLE C10.", [3, 1, 7, 2, 8, 6, 5, 4], false),
-            ("GORDER C4.", [1, 5, 2, 6, 7, 3, 8, 4], false),
-            ("GFOURPACK C4.", [1, 5, 2, 6, 7, 3, 8, 4], true)
+        for (command, expectedOrder, packed, fifth) in [
+            ("GORDER C10;\nGVARIABLE C10.", [3, 1, 7, 2, 8, 6, 5, 4], false, Cell.missing),
+            ("GORDER C4.", [1, 5, 2, 6, 7, 3, 8, 4], false, Cell.missing),
+            ("GFOURPACK C4.", [1, 5, 2, 6, 7, 3, 8, 4], true, .missing),
+            ("GORDER C10.", [3, 1, 8, 2, 6, 7, 5, 4], false, .number(60))
         ] {
+            var workbook = workbook
+            var sequence = sequence
+            sequence[4] = fifth
+            workbook.sheets[0].columns.append(.init(id: "C10", name: "Sequence", kind: .numeric, values: sequence))
             let result = try SessionCommands.execute(prefix + command, workbook: workbook, sheetID: sheetID)
             XCTAssertNil(result.issue)
             let reopened = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
@@ -375,8 +400,30 @@ final class TaguchiAnalysisTests: XCTestCase {
             XCTAssertTrue(layout.connectsOrder, command)
             XCTAssertEqual(layout.fourPack, packed, command)
             XCTAssertEqual(layout.orderAxis?.values, expectedOrder.map { .number(Double($0)) }, command)
+            XCTAssertEqual(layout.residuals.count, expectedResiduals.count, command)
             for (actual, expected) in zip(layout.residuals, expectedResiduals) {
                 XCTAssertEqual(try XCTUnwrap(actual), expected, accuracy: 1e-10, command)
+            }
+            var destination = workbook
+            let imported = try destination.appendImportedWorksheets(from: reopened)
+            let importedID = try XCTUnwrap(destination.sheets.last?.id)
+            let duplicateID = try destination.duplicateSheet(id: importedID)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: destination, runs: imported).encode())
+            let report = try XCTUnwrap(saved.runs.first)
+            XCTAssertEqual(report.worksheetID, importedID)
+            XCTAssertNotEqual(report.id, reopened.runs.first?.id)
+            XCTAssertFalse(saved.isOutdated(report))
+            XCTAssertEqual(report.minitabTables, reopened.runs.first?.minitabTables)
+            for id in [importedID, duplicateID] {
+                let copy = try XCTUnwrap(saved.workbook.sheets.first { $0.id == id })
+                let restoredInputs = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: copy))
+                XCTAssertEqual(restoredInputs.residualOrderID, inputs.residualOrderID, command)
+                XCTAssertEqual(restoredInputs.groupingIDs, inputs.groupingIDs, command)
+                let residuals = restoredInputs.settings.residuals
+                XCTAssertEqual(residuals.type, inputs.settings.residuals.type, command)
+                XCTAssertEqual(residuals.fourPack, packed, command)
+                XCTAssertEqual(residuals.plots, inputs.settings.residuals.plots, command)
+                XCTAssertEqual(residuals.variableIDs, inputs.settings.residuals.variableIDs, command)
             }
             if command.contains("GVARIABLE") {
                 let variable = try XCTUnwrap(layout.diagnostics.variables.first)
@@ -433,10 +480,65 @@ final class TaguchiAnalysisTests: XCTestCase {
         XCTAssertEqual(packed.diagnostics.variables.map(\.name), charts.variables.map(\.name))
         XCTAssertEqual(packed.residuals, residuals)
 
+        for (output, fourPack) in [(result, false), (combined, true)] {
+            var destination = original
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let reports = try destination.appendImportedWorksheets(from: project)
+            let reopened = try SigmaProject.decode(SigmaProject(workbook: destination, runs: reports).encode())
+            let imported = try XCTUnwrap(reopened.workbook.sheets.last)
+            let report = try XCTUnwrap(reopened.runs.first)
+            XCTAssertEqual(report.worksheetID, imported.id)
+            XCTAssertFalse(reopened.isOutdated(report))
+            let savedTable = try XCTUnwrap(report.minitabTables?.first { $0.section == BalancedANOVA.residualSection })
+            let saved = try XCTUnwrap(BalancedANOVA.residualReport(savedTable))
+            XCTAssertEqual(saved.fourPack, fourPack)
+            XCTAssertEqual(saved.orderAxis, individual.orderAxis)
+            XCTAssertEqual(saved.residuals, residuals)
+            XCTAssertEqual(imported.columns.first { $0.id == "C21" }?.values, stored.values)
+        }
+
         let conflict = try SessionCommands.execute(command.replacingOccurrences(of: "GORDER C20.", with: "GORDER C20;\nGFOURPACK."),
                                                    workbook: book, sheetID: sheet.id)
         XCTAssertNotNil(conflict.issue)
         XCTAssertEqual(conflict.workbook, book)
+    }
+
+    func testNativeSignalPanelsKeepSavedOrderMeasurementsAndLines() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let url = URL(fileURLWithPath: root)
+            .appendingPathComponent("releases/20261218_TAGUCHI_ACCEPTANCE/A8-Dynamic-native.MPX")
+        let project = try WorkbookReading.openProject(url)
+        let graphs = project.runs.flatMap { $0.minitabGraphs ?? [] }
+        let tables = try XCTUnwrap(graphs.first { $0.title == "Response vs. Signal" }?.tables)
+        XCTAssertEqual(tables.compactMap(\.title), ["Row 19", "Row 13", "Row 7", "Row 1"])
+        let ratios = [17.1271, 14.797, 11.603, 6.4975]
+        for (i, table) in tables.enumerated() {
+            let slope = 8.5 - 2 * Double(i)
+            XCTAssertEqual(table.section, TaguchiAnalysis.signalPlotSection)
+            XCTAssertEqual(table.rows.first, [.number(ratios[i]), .number(slope), .number(1.1832)])
+            XCTAssertEqual(table.rows.count, 7)
+            for (j, row) in table.rows.dropFirst().enumerated() {
+                let signal = Double(j % 3 + 1)
+                let response = signal * (slope + (j < 3 ? -0.5 : 0.5))
+                XCTAssertEqual(row, [.number(signal), .number(response), .number(signal * slope)])
+            }
+        }
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testSignalReportSeparatesStatisticsFromMeasurements() throws {
+        let summary: [Cell] = [.number(7), .number(0.9), .missing]
+        let point: [Cell] = [.number(3), .number(2.9), .number(2.7)]
+        let source = MinitabProjectTable(section: TaguchiAnalysis.signalPlotSection, title: "Строка 21",
+                                         headers: ["Время", "Отклик", "Подгонка"], rows: [summary, point])
+        let parts = source.projectReportTables
+        XCTAssertEqual(parts.map(\.title), ["Строка 21 · Статистика", "Строка 21 · Измерения"])
+        XCTAssertEqual(parts.map(\.headers), [["S/N", "Наклон", "Ст. откл."], source.headers])
+        XCTAssertEqual(parts.map(\.rows), [[summary], [point]])
+        XCTAssertEqual(parts.flatMap(\.projectReportTables), parts)
+        XCTAssertEqual(source.rows, [summary, point])
     }
 
     func testSignalScatterUsesEveryMeasurementAndRanksPanelsBySignalToNoise() throws {

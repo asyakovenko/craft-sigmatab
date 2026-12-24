@@ -485,7 +485,7 @@ public enum ContinuousDistribution: String, CaseIterable, Codable, Sendable {
         return result
     }
 
-    private static func binomialTails(_ k: Int, n: Int, p: Double) throws -> (lower: Double, upper: Double) {
+    static func binomialTails(_ k: Int, n: Int, p: Double) throws -> (lower: Double, upper: Double) {
         if k >= n || p == 0 { return (1, 0) }
         if p == 1 { return (0, 1) }
         if k == 0 {

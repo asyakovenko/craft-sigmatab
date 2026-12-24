@@ -2,6 +2,71 @@ import XCTest
 @testable import SigmaCore
 
 final class AttributeChartTests: XCTestCase {
+    func testSessionDEFTESTUsesLocalOverridesWithoutChangingDefaults() throws {
+        let book = try DelimitedWorkbook.read(Data("Count\n2\n4\n8\n6\n10".utf8), name: "Defects")
+        let initial = try SessionCommands.execute("deftest 1 1 5 3.\nDEFTEST 2 7.\nCCHART C1;\nTEST 1.",
+                                                  workbook: book, sheetID: 0)
+        XCTAssertNil(initial.issue)
+        XCTAssertEqual(initial.reports.first?.controlCharts?.first?.signals.map(\.index), [1, 5])
+        let next = try SessionCommands.execute("CCHART C1;\nDEFTEST 1 3.\nCCHART C1.", workbook: book,
+                                               sheetID: 0, precedingHistory: initial.history)
+        XCTAssertNil(next.issue)
+        XCTAssertEqual(next.reports.compactMap { $0.controlCharts?.first?.signals.map(\.index) }, [[], [1, 5]])
+        let replay = try SessionCommands.execute(XCTUnwrap(next.history.last?.text), workbook: book, sheetID: 0)
+        XCTAssertEqual(replay.reports.first?.controlCharts?.first?.signals.map(\.index), [1, 5])
+        let fresh = try SessionCommands.execute("CCHART C1.", workbook: book, sheetID: 0)
+        XCTAssertEqual(fresh.reports.first?.controlCharts?.first?.signals.count, 0)
+        for pair in ["1 0.5", "1 7", "1 1 2 6", "2 7 2 8", "5", "9 2"] {
+            let invalid = try SessionCommands.execute("DEFTEST \(pair).", workbook: book, sheetID: 0)
+            XCTAssertNotNil(invalid.issue, pair)
+            XCTAssertTrue(invalid.history.isEmpty)
+            XCTAssertEqual(invalid.workbook, book)
+        }
+    }
+
+    func testSessionDEFTESTMergesMeasurementRulesByNumber() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n3\n3\n0\n3\n1.5\n1.5\n1.5".utf8), name: "Measurements")
+        let output = try SessionCommands.execute("""
+            DEFTEST 5 3 6 6.
+            ICHART C1;
+              MU 0;
+              SIGMA 1;
+              TEST 5 6;
+              DEFTEST 6 3.
+            """, workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let points = try XCTUnwrap(output.reports.first?.controlCharts?.first?.points)
+        XCTAssertEqual(points.filter { $0.tests.contains(5) }.map(\.index), [4])
+        XCTAssertEqual(points.filter { $0.tests.contains(6) }.map(\.index), [4, 5, 6, 7])
+    }
+
+    func testDEFTESTWidthMatchesNativeAttributeChartBoundaries() throws {
+        let book = try DelimitedWorkbook.read(Data("Count\n2\n4\n8\n6\n10".utf8), name: "Defects")
+        for kind in ControlChartKind.attributeKinds {
+            let command = try XCTUnwrap(kind.attributeCommand) + (kind == .c ? " C1" : " C1 20")
+            func run(_ width: Double) throws -> SessionCommands.Result {
+                try SessionCommands.execute("\(command);\nTEST 1;\nDEFTEST 1 \(width).", workbook: book, sheetID: 0)
+            }
+            for width in [0.5, 7.0] {
+                let rejected = try run(width)
+                XCTAssertNotNil(rejected.issue, command)
+                XCTAssertTrue(rejected.reports.isEmpty, command)
+                XCTAssertEqual(rejected.workbook, book)
+            }
+            for width in [1.0, 6.0] {
+                let output = try run(width)
+                XCTAssertNil(output.issue, command)
+                let series = try XCTUnwrap(output.reports.first?.controlCharts?.first)
+                if kind == .c {
+                    let limits = try XCTUnwrap(series.points.first?.limits)
+                    XCTAssertEqual(limits.lower, max(0, 6 - width * sqrt(6)), accuracy: 1e-10)
+                    XCTAssertEqual(limits.upper, 6 + width * sqrt(6), accuracy: 1e-10)
+                    XCTAssertEqual(series.signals.map(\.index), width == 1 ? [1, 5] : [])
+                }
+            }
+        }
+    }
+
     func testPublishedAttributeCharts() throws {
         let examples: [(String, ControlChartKind, String, String?, Double?, Double, Double, [Int])] = [
             ("UnansweredCalls", .p, "Unanswered Calls", "Total Calls", nil, 0.09565705728191688, 0.15146247143024943, []),

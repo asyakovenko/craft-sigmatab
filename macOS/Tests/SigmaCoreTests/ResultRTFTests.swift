@@ -3,6 +3,63 @@ import XCTest
 @testable import SigmaCore
 
 final class ResultRTFTests: XCTestCase {
+    func testLongLimitGetsMoreRoomThanShortIndexWithoutRounding() throws {
+        let limit = "3,55051025721682"
+        let data = try ResultRTF.encode([.headedTable(headers: ["Index", "Lower"], rows: [["1", limit], ["2", "0"]])])
+        let rtf = String(decoding: data, as: UTF8.self)
+        let lines = rtf.components(separatedBy: "\n").filter { $0.hasPrefix("\\trowd") }
+        XCTAssertEqual(lines.count, 3)
+        let first = try XCTUnwrap(lines.first?.components(separatedBy: "\\cellx").dropFirst().first.flatMap(Int.init))
+        XCTAssertLessThan(first, 4680)
+        XCTAssertTrue(lines.allSatisfy { $0.hasSuffix("\\cellx\(first)\\cellx9360") })
+        XCTAssertTrue(rtf.contains(limit + "\\cell"))
+    }
+
+    func testDescribeBandFitsStandardErrorWithoutSplittingLastDigit() throws {
+        let headers = ["Переменная", "N", "N*", "Mean", "SE Mean", "StDev", "Minimum", "Q1", "Median", "Q3", "Maximum"]
+        let row = ["C1", "24", "0", "11,7666666666667", "0,0888058186717047", "0,435057883871607", "11", "11,425", "11,7", "12,075", "12,7"]
+        let data = try ResultRTF.encode([.headedTable(headers: headers, rows: [row])])
+        let first = try XCTUnwrap(String(decoding: data, as: UTF8.self).split(separator: "\n").first { $0.hasPrefix("\\trowd") })
+        let stops = first.components(separatedBy: "\\cellx").dropFirst().compactMap(Int.init)
+        XCTAssertEqual(stops.count, 7)
+        let font = try XCTUnwrap(NSFont(name: "Helvetica", size: 10))
+        // The repeated row number precedes the six data cells. Allow 30 twips on either side.
+        for (index, bounds) in zip(stops, stops.dropFirst()).enumerated() {
+            let width = (row[index] as NSString).size(withAttributes: [.font: font]).width
+            XCTAssertGreaterThanOrEqual(bounds.1 - bounds.0, Int(ceil(width * 20)) + 60, headers[index])
+        }
+    }
+
+    func testWideNumericBandsKeepBothLimitsAndRepeatIndex() throws {
+        let row = ["Index1", "A", "0", "2", "3,55051025721682", "6", "8,44948974278318", "1", "1", "B", "C"]
+        let data = try ResultRTF.encode([.table([row])])
+        let pages = String(decoding: data, as: UTF8.self).components(separatedBy: "\\page\n")
+        XCTAssertEqual(pages.count, 2)
+        XCTAssertTrue(pages.allSatisfy { $0.contains("Index1\\cell") })
+        XCTAssertTrue(try XCTUnwrap(pages.first).contains(row[4] + "\\cell"))
+        XCTAssertTrue(try XCTUnwrap(pages.last).contains(row[6] + "\\cell"))
+    }
+
+    func testPageFitsWideTableAndGraphWhenReadByAppKit() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 720, pixelsHigh: 360,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        memset(try XCTUnwrap(bitmap.bitmapData), 255, bitmap.bytesPerRow * bitmap.pixelsHigh)
+        let image = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let data = try ResultRTF.encode([.table([Array(repeating: "Cell", count: 9)]), .image(image)])
+        var attributes: NSDictionary?
+        _ = try NSAttributedString(data: data, options: [.documentType: NSAttributedString.DocumentType.rtf],
+                                   documentAttributes: &attributes)
+        let page = try XCTUnwrap(attributes?[NSAttributedString.DocumentAttributeKey.paperSize] as? NSSize)
+        let left = try XCTUnwrap(attributes?[NSAttributedString.DocumentAttributeKey.leftMargin] as? CGFloat)
+        let right = try XCTUnwrap(attributes?[NSAttributedString.DocumentAttributeKey.rightMargin] as? CGFloat)
+        let width = Int((page.width - left - right) * 20)
+        let rtf = String(decoding: data, as: UTF8.self)
+        XCTAssertEqual(width, 9360)
+        XCTAssertTrue(rtf.contains("\\cellx\(width)\n"))
+        XCTAssertTrue(rtf.contains("\\picwgoal\(width)\\pichgoal\(width / 2) "))
+    }
+
     func testHeadedWideTableRepeatsRealHeadersAndRetainsRows() throws {
         let headers = (0..<10).map { "Header\($0)" }
         let rows = (0..<80).map { row in (0..<10).map { "Value\(row)_\($0)" } }

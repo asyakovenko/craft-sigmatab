@@ -329,14 +329,10 @@ enum ResultGraphExport {
                 throw SigmaError.invalid("Выбранная группа отсутствует в графике.")
             }
             output.append(.text("Оси: " + plot.axes.map(\.label).joined(separator: " · ")))
-            for axes in parallelAxisRanges(count: plot.axes.count) {
-                for start in stride(from: 0, to: max(1, keys.count), by: 10) {
-                    let legend = keys.isEmpty ? nil : start..<min(start + 10, keys.count)
-                    let view = ParallelCoordinatesView(plot: plot, highlightedGroup: .constant(selected), axisRange: axes, legendRange: legend)
-                    for image in try pages(render(view)) {
-                        try budget.claim(image)
-                        output.append(.image(image))
-                    }
+            for view in ParallelCoordinatesView.pages(plot, highlightedGroup: .constant(selected)) {
+                for image in try pages(render(view)) {
+                    try budget.claim(image)
+                    output.append(.image(image))
                 }
             }
         }
@@ -405,7 +401,7 @@ enum ResultGraphExport {
                 let remainingPages = (image.height - top + pageHeight - 1) / pageHeight
                 let first = max(top + 1, limit - 100, image.height - (remainingPages - 1) * pageHeight)
                 let scanStart = max(top, first - 3)
-                let scanEnd = min(image.height - 1, limit + 3)
+                let scanEnd = min(image.height - 1, limit + 2)
                 let ink = (scanStart...scanEnd).map { y in
                     stride(from: 0, to: image.width, by: 3).reduce(0.0) { sum, x in
                         guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { return sum }
@@ -414,10 +410,12 @@ enum ResultGraphExport {
                     }
                 }
                 var leastInk = Double.infinity
-                for y in stride(from: limit - 1, through: first, by: -1) {
+                for y in stride(from: limit, through: first, by: -1) {
                     let low = max(scanStart, y - 3) - scanStart
-                    let high = min(scanEnd, y + 3) - scanStart
-                    let score = ink[low...high].reduce(0, +)
+                    let high = min(scanEnd, y + 2) - scanStart
+                    // The cut lies between y - 1 and y. Penalize ink touching both sides.
+                    let crossing = min(ink[y - 1 - scanStart], ink[y - scanStart])
+                    let score = ink[low...high].reduce(0, +) + crossing
                     if score < leastInk { leastInk = score; bottom = y }
                 }
             }
@@ -438,6 +436,11 @@ enum ResultGraphExport {
     static func normality(_ result: NormalityTest) throws -> Data {
         try render(NormalProbabilityPlotView(plot: result.plot, count: result.count, title: result.graphTitle,
                                              accent: .accentColor, confidence: nil, normality: result))
+    }
+
+    static func controlChart(_ series: ControlChartSeries, lines: [String]) throws -> Data {
+        try render(ControlChartView(series: series, accent: .accentColor, interactive: false,
+                                    lineStyles: ControlLineStyles(lines: lines)))
     }
 
     static func tTest(_ plots: TTestPlots) throws -> Data {

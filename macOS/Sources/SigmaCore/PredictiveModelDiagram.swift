@@ -1,5 +1,18 @@
 import Foundation
 
+extension Array where Element == AnalysisRun {
+    func uniqueModel(_ number: Int, by key: KeyPath<AnalysisRun, Int?>) throws -> AnalysisRun? {
+        var match: AnalysisRun?
+        for report in self where report[keyPath: key] == number {
+            guard match == nil else {
+                throw SigmaError.invalid("Номер модели \(number) неоднозначен. Выберите нужный отчёт и повторите действие из него.")
+            }
+            match = report
+        }
+        return match
+    }
+}
+
 public enum PredictiveModelDiagram {
     public static let title = "Диаграмма прогнозных моделей"
 
@@ -264,7 +277,7 @@ public enum PredictiveModelDiagram {
         switch family {
         case "multiple_regression":
             let candidates = reports.filter { $0.responseSurface != true && $0.fixedBatchStabilityModel != true && $0.automaticRegressionObjectID == nil }
-            report = candidates.first { $0.multipleRegressionObjectID == number } ??
+            report = try candidates.uniqueModel(number, by: \.multipleRegressionObjectID) ??
                 linearReports(reports).dropFirst(number - 1).first
             guard let report, case .linear(let model, _)? = report.predictionFit else { throw invalid }
             inputs = predictionInputs(model.predictors)
@@ -275,7 +288,7 @@ public enum PredictiveModelDiagram {
             inputs = predictionInputs(fit.predictors)
             response = fit.responseIdentity.name
         case "regression_multi_model":
-            report = reports.first { $0.automaticRegressionObjectID == number }
+            report = try reports.uniqueModel(number, by: \.automaticRegressionObjectID)
             guard let report, let forecast = AutomaticRegression.ForecastModel(report) else { throw invalid }
             switch forecast {
             case .cart: throw invalid
@@ -304,7 +317,7 @@ public enum PredictiveModelDiagram {
             inputs = report?.treeNetPredictionInputs ?? []
             order = .ensemble
         case "regression_random_forest":
-            report = reports.first { $0.randomForestRegressionObjectID == number }
+            report = try reports.uniqueModel(number, by: \.randomForestRegressionObjectID)
             inputs = report?.randomForestRegressionPredictionInputs ?? []
             order = .ensemble
         case "mars_regression":

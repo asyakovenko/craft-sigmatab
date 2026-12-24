@@ -20,7 +20,26 @@ struct PieChartForm {
         guard let category, columns.contains(where: { $0.id == category }) else {
             throw SigmaError.invalid("Выберите столбец категорий.")
         }
+        if let summary {
+            guard let column = columns.first(where: { $0.id == summary }) else {
+                throw SigmaError.invalid("На листе больше нет выбранного столбца. Выберите столбец значений заново или укажите «Подсчитать строки».")
+            }
+            guard column.kind != .text else {
+                throw SigmaError.invalid("Для значений нельзя выбрать текстовый столбец.")
+            }
+        }
+        if let frequency {
+            guard let column = columns.first(where: { $0.id == frequency }) else {
+                throw SigmaError.invalid("На листе больше нет выбранного столбца. Выберите столбец частот заново или укажите «Без частот».")
+            }
+            guard column.kind == .numeric else {
+                throw SigmaError.invalid("Для частот выберите числовой столбец.")
+            }
+        }
         let grouping = columns.filter { groups.contains($0.id) }.map(\.id)
+        guard grouping.count == groups.count else {
+            throw SigmaError.invalid("Уберите отсутствующие столбцы группировки в разделе «Панели по группам».")
+        }
         guard grouping.count <= 3 else { throw SigmaError.invalid("Выберите до трёх столбцов группировки.") }
         var lines = ["PIECHART " + (summary.map { $0 + " * " } ?? "") + category]
         if !grouping.isEmpty { lines.append("PANEL " + grouping.joined(separator: " ")) }

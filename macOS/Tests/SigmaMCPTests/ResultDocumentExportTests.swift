@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 @testable import SigmaCore
 import SwiftUI
 import XCTest
@@ -6,6 +7,384 @@ import XCTest
 
 @MainActor
 final class ResultDocumentExportTests: XCTestCase {
+    func testLimitLabelsHideIndependentlyWithoutChangingLinesOrMergedValues() throws {
+        let book = try DelimitedWorkbook.read(Data("Count,Zero\n2,0\n4,0\n8,0\n6,0\n10,0".utf8), name: "Labels")
+        for command in ["CCHART C1", "ICHART C1", "CCHART C2"] {
+            let baseline = try SessionCommands.execute(command + ".", workbook: book, sheetID: 0)
+            let chart = try XCTUnwrap(baseline.reports.first?.controlCharts?.first)
+            for limits in [0, 1] {
+                for center in [0, 1] {
+                    let source = command + ";\nCLIMITS;\nLSHOW \(limits);\nCLINE;\nLSHOW \(center)."
+                    let output = try SessionCommands.execute(source, workbook: book, sheetID: 0)
+                    XCTAssertNil(output.issue, source)
+                    let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: output.reports).encode())
+                    let run = try XCTUnwrap(saved.runs.first)
+                    XCTAssertEqual(run.controlCharts?.first, chart)
+                    let styles = try ControlLineStyles(lines: XCTUnwrap(run.minitabCommandLines))
+                    let labels = ControlChartView(series: chart, accent: .blue, interactive: false, lineStyles: styles).borderLabels
+                    let text = labels.values.joined(separator: " ")
+                    XCTAssertEqual(text.contains("LCL"), limits == 1)
+                    XCTAssertEqual(text.contains("UCL"), limits == 1)
+                    XCTAssertEqual(text.replacingOccurrences(of: "LCL", with: "").replacingOccurrences(of: "UCL", with: "")
+                        .contains(command.hasPrefix("I") ? "X̄" : "C"), center == 1)
+                    let count = limits * 2 + center
+                    XCTAssertEqual(labels.count, command == "CCHART C2" ? min(1, count) : count)
+                }
+            }
+        }
+        for args in ["2", "0 1", "-1", "0;\nLSHOW 1"] {
+            let invalid = try SessionCommands.execute("CCHART C1;\nCLINE;\nLSHOW " + args + ".", workbook: book, sheetID: 0)
+            XCTAssertNotNil(invalid.issue)
+            XCTAssertTrue(invalid.reports.isEmpty)
+        }
+    }
+
+    func testPairedChartsUseFirstStyleFromColumnsAndFreezeItInTheReport() throws {
+        let book = try DelimitedWorkbook.read(Data("Count,Color,Size\n2,2,1\n4,4,2\n8,8,2\n6,6,1\n10,10,1".utf8), name: "I-MR")
+        for verb in ["IMRCHART", "CCHART"] {
+            let command = "\(verb) C1;\nCLIMITS;\nCOLOR 'Color';\nSIZE C3;\nCLINE;\nCOLOR 4."
+            let output = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue)
+            XCTAssertEqual(output.history.first?.text, command)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: output.reports).encode())
+            let run = try XCTUnwrap(saved.runs.first)
+            let lines = try XCTUnwrap(run.minitabCommandLines)
+            let styles = try ControlLineStyles(lines: lines)
+            XCTAssertEqual(styles.limits?.color, 2)
+            XCTAssertEqual(styles.limits?.size, 1)
+            XCTAssertEqual(styles.center?.color, 4)
+            let other = try DelimitedWorkbook.read(Data("Count\n2\n4\n8\n6\n10".utf8), name: "I-MR")
+            let replay = try SessionCommands.execute(lines.joined(separator: "\n"), workbook: other, sheetID: 0)
+            XCTAssertNil(replay.issue)
+            XCTAssertEqual(replay.reports.first?.controlCharts, run.controlCharts)
+            let blocks = try ResultDocumentExport.blocks(for: run, source: .removed)
+            XCTAssertEqual(blocks.count { if case .image = $0 { return true }; return false }, verb == "IMRCHART" ? 2 : 1)
+        }
+        for invalid in ["C9", "C3 C2"] {
+            let failure = try SessionCommands.execute("CCHART C1;\nCLIMITS;\nCOLOR \(invalid).", workbook: book, sheetID: 0)
+            XCTAssertNotNil(failure.issue)
+            XCTAssertTrue(failure.reports.isEmpty)
+            XCTAssertEqual(failure.workbook, book)
+        }
+    }
+
+    func testControlLineAttributesSurviveReopeningAndChangeExportWithoutChangingLimits() throws {
+        let book = try DelimitedWorkbook.read(Data("Count,Size\n2,20\n4,30\n8,20\n6,30\n10,20".utf8), name: "Defects")
+        func report(_ source: String) throws -> AnalysisRun {
+            let output = try SessionCommands.execute(source, workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue, source)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: output.reports).encode())
+            return try XCTUnwrap(saved.runs.first)
+        }
+        func image(_ run: AnalysisRun) throws -> Data {
+            let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+            return try XCTUnwrap(blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }.first)
+        }
+        for command in ["CCHART C1", "PCHART C1 20", "PCHART C1 C2", "ICHART C1"] {
+            let plain = try report(command + ".")
+            let styled = try report(command + ";\nCLIMITS;\nCOLOR 4 2;\nSIZE 2 3;\nCLINE;\nCOLOR 3;\nTYPE 2.")
+            let options = try ControlLineStyles(lines: XCTUnwrap(styled.minitabCommandLines))
+            XCTAssertEqual(options.limits?.color, 4)
+            XCTAssertEqual(options.limits?.size, 2)
+            XCTAssertEqual(options.center?.color, 3)
+            XCTAssertEqual(options.center?.type, 2)
+            XCTAssertEqual(styled.controlCharts, plain.controlCharts)
+            let exported = try image(styled)
+            XCTAssertNotEqual(try image(plain), exported)
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: exported))
+            var blue = 0, green = 0
+            var pixel = [Int](repeating: 0, count: 5)
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    bitmap.getPixel(&pixel, atX: x, y: y)
+                    if pixel[2] > 200 && pixel[0] < 80 && pixel[1] < 80 { blue += 1 }
+                    if pixel[1] > 200 && pixel[0] < 180 && pixel[2] < 180 { green += 1 }
+                }
+            }
+            XCTAssertGreaterThan(blue, 100, command)
+            XCTAssertGreaterThan(green, 30, command)
+        }
+        for source in ["CLINE.", "CLIMITS.", "CCHART C1;\nCOLOR 4.", "CCHART C1;\nCLINE;\nTYPE 8.",
+                       "ICHART C1;\nCLIMITS;\nSIZE 0.", "CCHART C1;\nCLINE;\nCOLOR 2;\nCOLOR 3."] {
+            let output = try SessionCommands.execute(source, workbook: book, sheetID: 0)
+            XCTAssertNotNil(output.issue, source)
+            XCTAssertTrue(output.reports.isEmpty)
+            XCTAssertEqual(output.workbook, book)
+        }
+    }
+
+    func testControlChartsExportImagesAndMatchingPointTablesAfterReopening() throws {
+        let book = try DelimitedWorkbook.read(Data("Count\n2\n4\n8\n6\n10".utf8), name: "Defects")
+        for command in ["DEFTEST 1 1.\nCCHART C1.", "PCHART C1 20.", "IMRCHART C1.", "XRCHART C1 2.",
+                        "MACHART C1 1.", "EWMACHART C1 1.", "CUSUM C1 1;\nTARGET 6.",
+                        "VMASK C1 1;\nTARGET 6.", "ZONE C1 1."] {
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue, command)
+            let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: result.reports).encode())
+            var run = try XCTUnwrap(project.runs.first, command)
+            let charts = try XCTUnwrap(run.controlCharts, command)
+            let blocks = try ResultDocumentExport.blocks(for: run, source: .changed)
+            let images = blocks.compactMap { if case .image(let data) = $0 { return NSImage(data: data) }; return nil }
+            XCTAssertEqual(images.count, charts.count, command)
+            XCTAssertTrue(blocks.contains { if case .text("Данные изменились после этого расчёта") = $0 { return true }; return false })
+            for chart in charts {
+                let expected = ControlChartTables.table(chart)
+                let rows = expected.rows.map { $0.map { $0 == .missing ? "—" : $0.text } }
+                XCTAssertTrue(blocks.contains {
+                    guard case .headedTable(let headers, let values) = $0 else { return false }
+                    return headers == expected.headers && values == rows
+                }, command)
+            }
+            for format in [ResultDocumentFormat.html, .rtf] {
+                let text = try XCTUnwrap(String(data: format.encode(blocks), encoding: .utf8))
+                let marker = format == .html ? "data:image/png;base64," : "\\pngblip"
+                XCTAssertEqual(text.components(separatedBy: marker).count - 1, charts.count, command)
+            }
+            run.minitabOutputText = ["Unexpected"]
+            XCTAssertThrowsError(try ResultDocumentExport.blocks(for: run, source: .current))
+            run.minitabOutputText = nil
+            run.minitabTables?.append(ControlChartTables.table(charts[0]))
+            XCTAssertThrowsError(try ResultDocumentExport.blocks(for: run, source: .current))
+            run.minitabTables = []
+            XCTAssertThrowsError(try ResultDocumentExport.blocks(for: run, source: .current))
+        }
+    }
+
+    func testPrintedSessionPlotsExcludeInteractiveControls() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Z\n1,1,5\n2,1,3\n3,1,1\n1,2,7\n2,2,5\n3,2,3\n1,3,4\n2,3,6\n3,3,9".utf8), name: "Plots")
+        let workspace = Workspace()
+        let view = WorkspaceView(workspace: workspace)
+        for command in ["LPLOT MEAN(C1) * C2.", "TSPLOT C1.", "ARGRAPH C1 C3.",
+                        "CONTOURPLOT C3 * C2 * C1.", "PLTX C3 * C2 * C1.", "SURFACEPLOT C3 * C2 * C1."] {
+            let output = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(output.issue, command)
+            let project = SigmaProject(workbook: book, runs: output.reports)
+            workspace.project = project
+            let run = try XCTUnwrap(output.reports.first)
+            let pdf = try view.printResultDocument(run, project: project)
+            let text = try XCTUnwrap(pdf.string)
+            XCTAssertEqual(pdf.pageCount, 1, command)
+            XCTAssertFalse(text.contains("Сохранить PNG"), command)
+            XCTAssertFalse(text.contains(ResultOutputExport.tablesHeading), command)
+            XCTAssertTrue(text.contains("C1") || text.contains("X"), command)
+        }
+    }
+
+    func testFullyNestedPrintIncludesVarianceAndExpectedMeanSquares() throws {
+        let book = try DelimitedWorkbook.read(Data("Response,Site,Lot\n1,A,1\n3,A,1\n2,A,2\n6,A,2\n4,B,1\n8,B,1\n9,B,2\n7,B,2".utf8), name: "Furnace")
+        let output = try SessionCommands.execute("NESTED C1 = C2 C3.", workbook: book, sheetID: book.sheets[0].id)
+        let project = SigmaProject(workbook: book, runs: output.reports)
+        let workspace = Workspace()
+        workspace.project = project
+        let run = try XCTUnwrap(output.reports.first)
+        let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+        let text = try XCTUnwrap(pdf.string).replacingOccurrences(of: "ĸ", with: "к")
+        let report = SigmaProject.Report(title: "Furnace", items: [.init(.analysis(runID: run.id, caption: "Итоги"))])
+        let document = try WorkspaceView(workspace: workspace).printProjectReportDocument(report, project: project)
+        XCTAssertTrue(document.string?.contains("Итоги") == true)
+        for output in [pdf, document] {
+            let pages = (0..<output.pageCount).compactMap { output.page(at: $0)?.string }
+            XCTAssertTrue(pages.contains { $0.contains("Ожидаемые MS") && $0.contains("Site") && $0.contains("Lot") })
+        }
+        for title in ["Таблица ANOVA", "Компоненты дисперсии", "Ожидаемые MS", "Ст. откл.", "Коэффициенты"] {
+            XCTAssertTrue(text.contains(title), title)
+        }
+    }
+
+    func testSplitPlotOutputsKeepBothErrorStrataAndInteractionAfterReopen() throws {
+        let csv = """
+        Yield,Plot,Pressure,Speed
+        10,1,1,1
+        14,1,1,2
+        12,2,1,1
+        15,2,1,2
+        11,3,1,1
+        13,3,1,2
+        20,4,2,1
+        27,4,2,2
+        23,5,2,1
+        29,5,2,2
+        21,6,2,1
+        30,6,2,2
+        """
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Split")
+        let sheet = book.sheets[0]
+        let entry = CraftHelpView.matchingEntries("SPFACTORIAL").first { $0.command == "SPFACTORIAL" }
+        let command = try XCTUnwrap(entry?.example)
+        let direct = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(direct.issue)
+        XCTAssertEqual(direct.workbook, book)
+        let run = try XCTUnwrap(direct.reports.first)
+        XCTAssertEqual(run.minitabSourceColumns, ["C1", "C2", "C3", "C4"])
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try command.write(to: root.appendingPathComponent("Split.MTB"), atomically: true, encoding: .utf8)
+        let exec = try SessionCommands.execute("EXECUTE 'Split'.", workbook: book, sheetID: sheet.id, execDirectory: root)
+        XCTAssertNil(exec.issue)
+        XCTAssertEqual(exec.workbook, book)
+        let reports = exec.reports.filter { $0.title == SplitPlotANOVA.title }
+        XCTAssertEqual(reports.count, 1)
+        XCTAssertEqual(reports.first?.minitabTables, run.minitabTables)
+        XCTAssertEqual(reports.first?.metrics, run.metrics)
+        let invalid = command.replacingOccurrences(of: "WPID C2", with: "WPID C3")
+        let rejected = try SessionCommands.execute(invalid, workbook: book, sheetID: sheet.id)
+        XCTAssertNotNil(rejected.issue)
+        XCTAssertTrue(rejected.reports.isEmpty)
+        XCTAssertEqual(rejected.workbook, book)
+        let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run]).encode())
+        let saved = try XCTUnwrap(project.runs.first)
+        let blocks = try ResultDocumentExport.blocks(for: saved, source: .current)
+        func check(_ text: String) {
+            let compact = text.replacingOccurrences(of: "ĸ", with: "к").filter { !$0.isWhitespace }
+            for label in ["Ошибкацелыхучастков", "Ошибкаподучастков", "Pressure*Speed", "Yield", "187.5"] {
+                XCTAssertTrue(compact.replacingOccurrences(of: ",", with: ".").contains(label), text)
+            }
+        }
+        for format in [ResultDocumentFormat.html, .rtf] {
+            let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
+            check(try NSAttributedString(data: format.encode(blocks), options: [.documentType: type],
+                                         documentAttributes: nil).string)
+        }
+        let workspace = Workspace()
+        workspace.project = project
+        let pdf = try WorkspaceView(workspace: workspace).printResultDocument(saved, project: project)
+        check(try XCTUnwrap(pdf.string))
+    }
+
+    func testReopenedSummaryExportsQuartiles() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n2\n4\n6\n8\n10\n12\n14\n".utf8), name: "Pilot")
+        let sheet = book.sheets[0]
+        let metrics = try Statistics.describe(sheet.columns[0].numbers).metrics
+        let run = AnalysisRun(title: DescriptiveStatistics.title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: ["Value"], parameters: [], metrics: metrics)
+        let old = AnalysisRun(title: run.title, worksheet: sheet.name, worksheetID: sheet.id,
+                              worksheetRevision: sheet.dataRevision, inputs: ["Value"], parameters: [],
+                              metrics: metrics.filter { !$0.name.contains("квартиль") })
+        let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: [run, old]).encode())
+        XCTAssertEqual(project.runs[1].metrics, old.metrics)
+        XCTAssertEqual(project.runs[0].metrics, metrics)
+        let blocks = try ResultDocumentExport.blocks(for: project.runs[0], source: .current)
+        for format in [ResultDocumentFormat.html, .rtf] {
+            let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
+            let text = try NSAttributedString(data: format.encode(blocks), options: [.documentType: type],
+                                              documentAttributes: nil).string
+            let cells = text.split(whereSeparator: \.isNewline)
+            for (label, expected) in [("Первый квартиль (Q1)", "4"), ("Третий квартиль (Q3)", "12")] {
+                let values = zip(cells, cells.dropFirst()).filter { $0.0 == label }.map { String($0.1) }
+                XCTAssertEqual(values, [expected], "\(format.rawValue) \(label)")
+            }
+        }
+    }
+
+    func testImportedProbabilityPlotExportsAfterReopening() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        _ = NSApplication.shared
+        let file = URL(fileURLWithPath: root).appendingPathComponent(
+            "releases/20261218_D60_D63_ACCEPTANCE/D60-D63-Graph-1218.MPX")
+        let project = try SigmaProject.decode(WorkbookReading.openProject(file).encode())
+        var run = try XCTUnwrap(project.runs.first { $0.minitabCommandLines?.first?.hasPrefix("PPLOT ") == true })
+        let plot = try XCTUnwrap(run.minitabGraphs?.first?.probabilityPlots?.first)
+        XCTAssertEqual(plot.limits?.lower.count, 229)
+        XCTAssertEqual(plot.yScale?.ticks.count, 13)
+        let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+        let images = blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }
+        XCTAssertEqual(images.count, 1)
+        XCTAssertNotNil(images.first.flatMap(NSImage.init(data:)))
+        for format in [ResultDocumentFormat.html, .rtf] {
+            let bytes = try format.encode(blocks)
+            let text = try XCTUnwrap(String(data: bytes, encoding: .utf8))
+            XCTAssertTrue(text.contains(format == .html ? "data:image/png;base64," : "\\pngblip"))
+        }
+        run.minitabGraphs?[0].probabilityPlots = []
+        XCTAssertThrowsError(try ResultDocumentExport.blocks(for: run, source: .current))
+        run.minitabGraphs?[0].probabilityPlots = [plot, plot]
+        XCTAssertThrowsError(try ResultDocumentExport.blocks(for: run, source: .current))
+    }
+
+    func testImportedScatterPlotsExportsAfterReopening() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        _ = NSApplication.shared
+        let file = URL(fileURLWithPath: root).appendingPathComponent(
+            "releases/20261218_D54_D58_ACCEPTANCE/D54-D58-Graph-1218.MPX")
+        let project = try SigmaProject.decode(WorkbookReading.openProject(file).encode())
+        for verb in ["PLOT", "MATRIXPLOT", "BUBBLEPLOT"] {
+            var run = try XCTUnwrap(project.runs.first { $0.minitabCommandLines?.first?.hasPrefix(verb + " ") == true })
+            let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+            let images = blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }
+            XCTAssertEqual(images.count, 1)
+            XCTAssertNotNil(images.first.flatMap(NSImage.init(data:)))
+            for format in [ResultDocumentFormat.html, .rtf] {
+                let bytes = try format.encode(blocks)
+                let text = try XCTUnwrap(String(data: bytes, encoding: .utf8))
+                XCTAssertTrue(text.contains(format == .html ? "data:image/png;base64," : "\\pngblip"))
+            }
+            run.minitabGraphs?[0].tables?.append(.init(section: "Unknown", title: nil, headers: ["X"], rows: [[.number(42)]]))
+            XCTAssertThrowsError(try ResultDocumentExport.blocks(for: run, source: .current))
+        }
+    }
+
+    func testTreeNetPanelsPrintTogetherWithFootnote() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
+            throw XCTSkip("MINITAB_MARS_PROJECT is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let graphs = project.runs.flatMap { $0.minitabGraphs ?? [] }.filter { $0.xy?.series.count == 4 }
+        XCTAssertEqual(graphs.count, 2)
+        for graph in graphs {
+            let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph))
+            XCTAssertEqual(pdf.pageCount, 1)
+            let words = try XCTUnwrap(pdf.string)
+            XCTAssertEqual(words.components(separatedBy: "Mold Temperature").count - 1, 4)
+            XCTAssertTrue(words.contains("Panel variable: Machine"))
+            XCTAssertFalse(words.contains("…"))
+        }
+    }
+
+    func testTreeNetPrintIncludesLastMachineLabel() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
+            throw XCTSkip("MINITAB_MARS_PROJECT is not set")
+        }
+        _ = NSApplication.shared
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let graphs = project.runs.flatMap { $0.minitabGraphs ?? [] }.filter { $0.timeSeries?.timeAxis == "Machine" }
+        XCTAssertEqual(graphs.count, 2)
+        for graph in graphs {
+            let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph))
+            let words = try XCTUnwrap(pdf.string).split(whereSeparator: { $0.isWhitespace })
+            for label in ["1", "2", "3", "4"] {
+                XCTAssertTrue(words.contains(Substring(label)), "Missing Machine label \(label)")
+            }
+        }
+    }
+
+    func testDistributionPlotPrintKeepsTailHeadingWithProbabilities() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let book = try XCTUnwrap(workspace.project?.workbook)
+        for (region, bounds, title, mass, count) in [(2, "1", "Левый хвост", "0,841344", 1),
+                                                     (3, "-1", "Оба хвоста", "0,158655", 2)] {
+            let command = "DPLOT;\nDISTRIBUTION;\nNORMAL 0 1;\nSHADE \(region);\nSHTYPE 2;\nSHVALUE \(bounds)."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(result.issue)
+            let run = try XCTUnwrap(result.reports.first)
+            let project = SigmaProject(workbook: book, runs: [run])
+            workspace.project = project
+            let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+            let pages = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }
+            let summary = try XCTUnwrap(pages.first { $0.contains(title) }, "\(pages)")
+            XCTAssertTrue(summary.contains("Вероятность"))
+            let normalized = summary.replacingOccurrences(of: ".", with: ",")
+            XCTAssertEqual(normalized.components(separatedBy: mass).count - 1, count, summary)
+        }
+    }
+
     func testImportedDistributionPlotRendersPrintsAndExportsDocuments() throws {
         guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D65_NATIVE"] else {
             throw XCTSkip("SIGMATAB_D65_NATIVE is not set")
@@ -44,6 +423,19 @@ final class ResultDocumentExportTests: XCTestCase {
         let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
         let run = try XCTUnwrap(project.runs.first { $0.title.hasPrefix("Empirical CDF") })
         let graph = try XCTUnwrap(run.minitabGraphs?.first)
+        let workspace = Workspace()
+        workspace.project = project
+        let view = WorkspaceView(workspace: workspace)
+        let active = try view.printResultDocument(run, project: project)
+        XCTAssertEqual(active.pageCount, 1)
+        let report = SigmaProject.Report(title: "ECDF", items: [.init(.analysis(runID: run.id, caption: ""))])
+        for document in [active,
+                         try view.printProjectReportDocument(report, project: project)] {
+            let pages = (0..<document.pageCount).compactMap { document.page(at: $0)?.string }
+            XCTAssertTrue(pages.contains { $0.contains("Percent") && $0.contains("C1") && $0.contains("1; 3")
+                && $0.replacingOccurrences(of: ",", with: ".").contains("12.25")
+                && $0.replacingOccurrences(of: ",", with: ".").contains("11.5") }, pages.description)
+        }
         let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph).frame(width: 720))
         let words = try XCTUnwrap(pdf.string)
         for label in ["Empirical CDF of C1", "Normal", "Percent", "12.25", "1; 3"] {
@@ -599,6 +991,7 @@ final class ResultDocumentExportTests: XCTestCase {
         let automaticPlot = try XCTUnwrap(automatic.minitabTables.flatMap(EmpiricalCDF.init(tables:)))
         let automaticPDF = try WorkspacePrinting.report(EmpiricalCDFView(plot: automaticPlot, inputs: automatic.inputs, brushing: nil))
         let automaticText = try XCTUnwrap(automaticPDF.string)
+            .replacingOccurrences(of: "Среднее: " + column.displayText(for: .number(45_293)), with: "")
         for value in [45_292.0, 45_293, 45_294] {
             let label = column.displayText(for: .number(value))
             XCTAssertEqual(automaticText.components(separatedBy: label).count - 1, 1, automaticText)
@@ -736,6 +1129,14 @@ final class ResultDocumentExportTests: XCTestCase {
         if let folder = ProcessInfo.processInfo.environment["SIGMATAB_PLOT_SYMBOL_SAMPLE"] {
             try original.write(to: URL(fileURLWithPath: folder).appendingPathComponent("grouped-plot.png"), options: .atomic)
         }
+    }
+
+    func test3DScaleLabelsDistinguishCloseTicksAndShortenExtremeValues() {
+        let low = 1e16
+        let labels = distinctPlotLabels([low, low.nextUp, 1e308, 1e-308])
+        XCTAssertEqual(Set(labels).count, 4)
+        XCTAssertTrue(labels.allSatisfy { $0.count <= 20 })
+        XCTAssertEqual(distinctPlotLabels([8, 10, 12]), ["8", "10", "12"])
     }
 
     func test3DGroupedSymbolsAndLegendUsePerGroupStyles() throws {
@@ -903,6 +1304,78 @@ final class ResultDocumentExportTests: XCTestCase {
         let hiddenText = (0..<hiddenPDF.pageCount).compactMap { hiddenPDF.page(at: $0)?.string }.joined(separator: " ")
         XCTAssertFalse(hiddenText.contains("До \(hiddenPlot.observationsPerDot) наблюдений"))
         XCTAssertTrue(hiddenText.contains("Second footnote"))
+    }
+
+    func testGroupedDotPlotPrintDistinguishesCloseTicks() throws {
+        _ = NSApplication.shared
+        let data = "X,Group\n100001,A\n100002,A\n100003,B\n100004,B\n"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Dot")
+        let result = try SessionCommands.execute("DOTPLOT C1 * C2.", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        let plot = try XCTUnwrap(DotPlot(table: table))
+        XCTAssertEqual(plot.groups.map(\.label), ["A", "B"])
+        XCTAssertEqual(plot.axisTicks, [100001, 100002, 100003, 100004])
+        let pdf = try WorkspacePrinting.report(DotPlotView(plot: plot, accent: .blue))
+        let labels = try XCTUnwrap(pdf.string).split(whereSeparator: \.isWhitespace)
+        for label in ["A", "B", "100001", "100002", "100003", "100004"] {
+            XCTAssertEqual(labels.filter { $0 == label }.count, 1, label)
+        }
+    }
+
+    func testDotPlotMillisecondCentersSurviveMidnightAndProjectReopen() throws {
+        _ = NSApplication.shared
+        for display in [Column.DateDisplay.dateTime, .time] {
+            let day = display == .dateTime ? 45_352.0 : 1.0
+            let edges = (-2...2).map { day + Double($0) / 86_400_000 }
+            let values = [-1.5, -0.5, 0.5, 1.5].map { day + $0 / 86_400_000 }
+            let table = try DotPlot.table(title: "Clock", axis: "Time", category: "", date: display,
+                                          groups: [("Time", values)], edges: edges, options: .init(),
+                                          observationRows: [[1, 3, 4, 5]], cancellation: {})
+            let cells: [Cell] = [.number(values[0]), .missing] + values.dropFirst().map(Cell.number)
+            let column = Column(id: "C1", name: "Time", kind: .dateSerial, values: cells, dateDisplay: display)
+            let sheet = Worksheet(id: 0, name: "Clock", rowCount: cells.count, columns: [column])
+            var run = AnalysisRun(title: "Clock", worksheet: sheet.name, worksheetID: sheet.id,
+                                  worksheetRevision: sheet.dataRevision, inputs: ["Time"], metrics: [])
+            run.minitabTables = [table]
+            let project = SigmaProject(workbook: Workbook(name: "Clock", sheets: [sheet]), runs: [run])
+            let reopened = try SigmaProject.decode(project.encode())
+            let restored = try XCTUnwrap(reopened.runs.first?.minitabTables?.first)
+            let plot = try XCTUnwrap(DotPlot(table: restored))
+            XCTAssertTrue(plot.brushable)
+            XCTAssertEqual(plot.groups.first?.bins.compactMap(\.observationRows), [[1], [3], [4], [5]])
+            let pdf = try WorkspacePrinting.report(DotPlotView(plot: plot, accent: .blue))
+            let labels = try XCTUnwrap(pdf.string).split(whereSeparator: \.isWhitespace)
+            for stamp in ["23:59:59.9985", "23:59:59.9995", "00:00:00.0005", "00:00:00.0015"] {
+                XCTAssertEqual(labels.filter { $0 == stamp }.count, 1, stamp)
+            }
+            if display == .dateTime {
+                XCTAssertTrue(labels.contains("2024-02-29"))
+                XCTAssertTrue(labels.contains("2024-03-01"))
+            }
+        }
+    }
+
+    func testDotPlotFractionalLabelsWithAndWithoutStoredScale() throws {
+        _ = NSApplication.shared
+        let data = "X,Group\n100001.25,A\n100001.50,A\n100001.75,B\n100002,B\n"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Dot")
+        let result = try SessionCommands.execute("DOTPLOT C1 * C2.", workbook: book, sheetID: book.sheets[0].id)
+        let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        let legacy = MinitabProjectTable(section: table.section, title: table.title,
+                                         headers: Array(table.headers.prefix(10)), rows: table.rows.map { Array($0.prefix(10)) })
+        for input in [table, legacy] {
+            let plot = try XCTUnwrap(DotPlot(table: input))
+            let pdf = try WorkspacePrinting.report(DotPlotView(plot: plot, accent: .blue))
+            let text = try XCTUnwrap(pdf.string).replacingOccurrences(of: ",", with: ".")
+            let numbers = text.split(whereSeparator: \.isWhitespace).compactMap { Double($0) }
+            XCTAssertGreaterThanOrEqual(numbers.count, 2)
+            XCTAssertEqual(numbers.count, Set(numbers).count)
+            if let ticks = plot.axisTicks {
+                XCTAssertEqual(numbers.count, ticks.count)
+                for (label, tick) in zip(numbers, ticks) { XCTAssertEqual(label, tick, accuracy: 1e-8) }
+            }
+        }
     }
 
     func testDotPlotShowsExplicitTitleEvenWhenItMatchesAxis() throws {
@@ -1400,6 +1873,14 @@ final class ResultDocumentExportTests: XCTestCase {
             options.layout = layout
             let plot = try TimeSeriesPlot.build(Array(sheet.columns.prefix(7)), options: options, panels: [sheet.columns[7]])
             let run = plot.report(in: sheet)
+            let project = SigmaProject(workbook: book, runs: [run])
+            let workspace = Workspace()
+            workspace.project = project
+            let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+            let text = try XCTUnwrap(pdf.string)
+            XCTAssertFalse(text.contains("Сохранить PNG"))
+            XCTAssertTrue(text.contains("P4"))
+            XCTAssertGreaterThanOrEqual(text.components(separatedBy: "S7").count - 1, 4)
             let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
             XCTAssertEqual(blocks.filter { if case .image = $0 { return true }; return false }.count, 16)
         }
@@ -1758,6 +2239,33 @@ final class ResultDocumentExportTests: XCTestCase {
         }
     }
 
+    func testFiveMainEffectPanelsPrintTogether() throws {
+        _ = NSApplication.shared
+        let names = ["Variety", "Light", "Fertilizer", "Water", "Spraying"]
+        let settings = RawEffectsPlot.options(factors: names, interaction: false, grand: 0.7, title: nil)
+        let panels = names.map { name in
+            MinitabProjectTable(section: RawEffectsPlot.panelSection, title: name, headers: [name, "", "Slopes"],
+                                rows: [[.text("1"), .missing, .number(0.6)], [.text("2"), .missing, .number(0.8)]])
+        }
+        let graph = MinitabProjectGraph(title: "Main Effects Plot for Slopes", tables: [settings] + panels)
+        let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph))
+        XCTAssertEqual(pdf.pageCount, 1)
+        let text = try XCTUnwrap(pdf.string)
+        for name in names { XCTAssertTrue(text.contains(name)) }
+    }
+
+    func testImportedParallelPrintIncludesBothAxes() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("First,Last\n1,2\n3,4".utf8), name: "Profiles")
+        let result = try SessionCommands.execute("PARPLOT C1-C2.", workbook: book, sheetID: book.sheets[0].id)
+        let table = try XCTUnwrap(result.reports.first?.minitabTables?.first)
+        let graph = MinitabProjectGraph(title: "", tables: [table])
+        let pdf = try WorkspacePrinting.report(MinitabImportedGraphView(graph: graph))
+        let words = try XCTUnwrap(pdf.string)
+        XCTAssertTrue(words.contains("First"))
+        XCTAssertTrue(words.contains("Last"))
+    }
+
     func testParallelExportWithBacteriaReference() throws {
         struct Reference: Decodable {
             struct Profile: Decodable {
@@ -1841,6 +2349,17 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertNotEqual(try XCTUnwrap(images.first), try XCTUnwrap(plainImages.first))
         let textBlocks = selected.compactMap { if case .text(let text) = $0 { return text }; return nil }.joined(separator: "\n")
         for name in names { XCTAssertTrue(textBlocks.contains(name), name) }
+        let project = SigmaProject(workbook: book, runs: [run])
+        let workspace = Workspace()
+        workspace.project = project
+        let resultView = WorkspaceView(workspace: workspace)
+        let report = SigmaProject.Report(title: "Parallel", items: [.init(.analysis(runID: run.id, caption: ""))])
+        for document in [try resultView.printResultDocument(run, project: project),
+                         try resultView.printProjectReportDocument(report, project: project)] {
+            let printed = try XCTUnwrap(document.string)
+            XCTAssertTrue(printed.contains("Оси 9–11"), printed)
+            XCTAssertTrue(printed.contains("Group01") && printed.contains("Group12"), printed)
+        }
         let view = ParallelCoordinatesView(plot: plots[0], highlightedGroup: .constant(0), axisRange: 0..<5, legendRange: 0..<10)
         let pdf = try WorkspacePrinting.report(view)
         let text = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
@@ -1881,6 +2400,43 @@ final class ResultDocumentExportTests: XCTestCase {
             for row in 0..<count {
                 for column in 0...row { XCTAssertTrue(seen.contains("\(row):\(column)")) }
             }
+        }
+    }
+
+    func testMarginalPlotDoesNotPrintAnEmptyTrailingPage() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("Y,X\n1,3\n2,6\n3,4\n4,1".utf8), name: "Print")
+        let result = try SessionCommands.execute("MARGPLOT C1 * C2.", workbook: book, sheetID: book.sheets[0].id)
+        let run = try XCTUnwrap(result.reports.first)
+        let project = SigmaProject(workbook: book, runs: [run])
+        let workspace = Workspace()
+        workspace.project = project
+        let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+        XCTAssertEqual(pdf.pageCount, 1)
+        XCTAssertTrue(pdf.page(at: 0)?.string?.contains(run.title) == true)
+    }
+
+    func testStandaloneMatrixAndCorrelogramPrintTheGraphWithItsLabels() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("North,South,West\n1,3,8\n2,6,5\n3,4,7\n4,1,6".utf8), name: "Print")
+        for command in ["GCORRELATION C1 C2 C3.", "MATRIXPLOT C1 C2 C3."] {
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+            let run = try XCTUnwrap(result.reports.first)
+            let project = SigmaProject(workbook: book, runs: [run])
+            let workspace = Workspace()
+            workspace.project = project
+            let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+            XCTAssertEqual(pdf.pageCount, 1, command)
+            let text = try XCTUnwrap(pdf.page(at: 0)?.string)
+            let expected = command.hasPrefix("GCORRELATION") ? "Пирсона" : "West"
+            XCTAssertTrue(text.contains(expected), text)
+            if command.hasPrefix("MATRIXPLOT") {
+                // Once in the inputs and once in the bottom-right cell.
+                XCTAssertEqual(text.components(separatedBy: "West").count, 3, text)
+            }
+            let report = SigmaProject.Report(title: "Print", items: [.init(.analysis(runID: run.id, caption: ""))])
+            let printed = try WorkspaceView(workspace: workspace).printProjectReportDocument(report, project: project)
+            XCTAssertTrue(printed.string?.contains(expected) == true)
         }
     }
 
@@ -1984,6 +2540,69 @@ final class ResultDocumentExportTests: XCTestCase {
         let table = try XCTUnwrap(run.minitabTables?.first)
         XCTAssertThrowsError(try ResultGraphExport.correlogram(Array(repeating: table, count: tooMany)))
     }
+    func testBinnedScatterFrequencyLegendUsesIntegerTicksAndSingleColorForConstantCounts() throws {
+        _ = NSApplication.shared
+        func view(_ data: String) throws -> BinnedScatterPlotView {
+            let book = try DelimitedWorkbook.read(Data(("X\n" + data).utf8), name: "Bins")
+            let result = try SessionCommands.execute("NPLOT C1 * C1;\nBINNED.", workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(result.issue)
+            let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+            return BinnedScatterPlotView(plot: try XCTUnwrap(BinnedScatterPlot.plots(in: tables).first?.plot))
+        }
+        let values = [12.1, 11.6, 12.4, 11.9, 12.7, 11.8, 12.2, 12.1, 11.4, 12.6, 12.0, 11.7,
+                      11.6, 11.7, 11.2, 11.5, 11.9, 11.3, 11.8, 11.4, 11.7, 11.0, 11.2, 11.6]
+        let paired = try view(values.map { String($0) }.joined(separator: "\n"))
+        XCTAssertEqual(paired.plot.bins.map(\.count), [1, 3, 3, 6, 4, 3, 1, 1, 2])
+        XCTAssertEqual(paired.legendValues, [2, 4, 6])
+        let size = CGSize(width: 450, height: 180)
+        for i in 0..<9 {
+            let center = CGPoint(x: i * 50 + 25, y: (8 - i) * 20 + 10)
+            XCTAssertEqual(paired.cellIndex(at: center, in: size), i * 9 + i)
+            if i > 0 {
+                let corner = CGPoint(x: i * 50, y: (9 - i) * 20)
+                XCTAssertEqual(paired.cellIndex(at: corner, in: size), i * 9 + i)
+                XCTAssertEqual(paired.cellIndex(at: CGPoint(x: corner.x - 0.1, y: corner.y + 0.1), in: size), (i - 1) * 10)
+            }
+        }
+        XCTAssertEqual(paired.cellIndex(at: .zero, in: size), 72)
+        XCTAssertNil(paired.cellIndex(at: CGPoint(x: -1, y: 10), in: size))
+        XCTAssertNil(paired.cellIndex(at: CGPoint(x: 450, y: 10), in: size))
+        XCTAssertNil(paired.cellIndex(at: CGPoint(x: 25, y: 180), in: size))
+        XCTAssertNil(paired.cellIndex(at: .zero, in: .zero))
+        let x = BinnedScatterPlotView.DisplayScale(paired.plot.x, vertical: false)
+        let y = BinnedScatterPlotView.DisplayScale(paired.plot.y, vertical: true)
+        XCTAssertEqual(x.domain, y.domain)
+        XCTAssertEqual(paired.plot.x.value(at: x.domain.lowerBound), 10.892, accuracy: 1e-9)
+        XCTAssertEqual(paired.plot.x.value(at: x.domain.upperBound), 13.036, accuracy: 1e-9)
+        XCTAssertEqual(x.ticks.count, 9)
+        XCTAssertEqual(y.ticks.count, 5)
+        for (i, t) in x.ticks.enumerated() {
+            XCTAssertEqual(paired.plot.x.value(at: t), 11 + Double(i) * 0.25, accuracy: 1e-9)
+        }
+        for (i, t) in y.ticks.enumerated() {
+            XCTAssertEqual(paired.plot.y.value(at: t), 11 + Double(i) * 0.5, accuracy: 1e-9)
+        }
+        let constant = try view("1\n1\n1\n1")
+        XCTAssertEqual(constant.legendValues, [4])
+    }
+
+    func testBinnedScatterPrintDistinguishesCloseAxesAndLegendValues() throws {
+        _ = NSApplication.shared
+        let data = "X,Y,Color\n100001,200001,300001\n100002,200002,300002\n100003,200003,300003\n100004,200004,300004\n"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Bins")
+        let result = try SessionCommands.execute("NPLOT C2*C1;\nBINNED;\nMEAN C3.", workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+        let plot = try XCTUnwrap(BinnedScatterPlot.plots(in: tables).first?.plot)
+        let pdf = try WorkspacePrinting.report(BinnedScatterPlotView(plot: plot))
+        let text = try XCTUnwrap(pdf.string).replacingOccurrences(of: ",", with: ".")
+        for label in ["100001", "100001.75", "100002.5", "100003.25", "100004",
+                      "200001", "200001.75", "200002.5", "200003.25", "200004",
+                      "300001", "300002.25", "300003.5"] {
+            XCTAssertTrue(text.contains(label), label)
+        }
+    }
+
     func testBinnedScatterExportKeepsEveryPanelAndReopens() throws {
         _ = NSApplication.shared
         let book = try DelimitedWorkbook.read(Data("X,Y,Color,Group\n1,2,3,A\n10,4,6,A\n100,6,9,B\n10,8,12,B\n".utf8), name: "Bins")
@@ -1994,6 +2613,10 @@ final class ResultDocumentExportTests: XCTestCase {
         let panels = BinnedScatterPlot.plots(in: try XCTUnwrap(run.minitabTables)).map(\.plot)
         XCTAssertEqual(panels.count, 2)
         XCTAssertTrue(panels.allSatisfy { $0.x.logBase == 10 && $0.colorRange == panels[0].colorRange })
+        let axis = panels[0].x
+        let scale = BinnedScatterPlotView.DisplayScale(axis, vertical: false)
+        XCTAssertEqual(axis.value(at: scale.domain.lowerBound), 0.7586, accuracy: 1e-9)
+        XCTAssertEqual(axis.value(at: scale.domain.upperBound), 131.8, accuracy: 1e-9)
         let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
         let images = blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }
         XCTAssertEqual(images.count, 2)
@@ -2003,7 +2626,7 @@ final class ResultDocumentExportTests: XCTestCase {
             let text = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
             XCTAssertTrue(text.contains(try XCTUnwrap(panel.panel)))
             XCTAssertTrue(text.contains(panel.colorLabel))
-            XCTAssertTrue(text.contains("2 наблюдений"))
+            XCTAssertTrue(text.contains("Число наблюдений — 2"))
         }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: file) }
@@ -2280,8 +2903,10 @@ final class ResultDocumentExportTests: XCTestCase {
             let image = try XCTUnwrap(ResultGraphExport.ecdf(try XCTUnwrap(run.minitabTables), inputs: run.inputs).first)
             try image.write(to: folder.appendingPathComponent("precision.png"), options: .atomic)
         }
+        // The four-significant-digit mean coincides with the first tick.
         let printed = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
-            .filter { !$0.isWhitespace && $0 != "," && $0 != "\u{00a0}" && $0 != "\u{202f}" }
+            .filter { !$0.isWhitespace && $0 != "," }
+            .replacingOccurrences(of: "Среднее:1000000", with: "")
         for value in ["1000000", "1000001", "1000002", "1000003", "1000004"] {
             XCTAssertEqual(printed.components(separatedBy: value).count - 1, 2, "Missing axis label \(value): \(printed)")
         }
@@ -3520,6 +4145,27 @@ final class ResultDocumentExportTests: XCTestCase {
         }
     }
 
+    func testGraphPageBreakKeepsEdgeMarksTogether() throws {
+        for (mark, expected) in [(698...699, 700), (699...700, 699)] {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 9, pixelsHigh: 1399,
+                bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let pixels = try XCTUnwrap(bitmap.bitmapData)
+            memset(pixels, 255, bitmap.bytesPerRow * bitmap.pixelsHigh)
+            memset(pixels + mark.lowerBound * bitmap.bytesPerRow, 0, mark.count * bitmap.bytesPerRow)
+            let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+            let pages = try ResultGraphExport.pages(png).map { try XCTUnwrap(NSBitmapImageRep(data: $0)) }
+            XCTAssertEqual(pages.map(\.pixelsHigh), [expected, 1399 - expected])
+            let page = try XCTUnwrap(mark.upperBound < expected ? pages.first : pages.last)
+            let start = mark.lowerBound < expected ? mark.lowerBound : mark.lowerBound - expected
+            guard start >= 0, start + 1 < page.pixelsHigh else { return XCTFail("Mark split across pages") }
+            for y in start...start + 1 {
+                let color = try XCTUnwrap(page.colorAt(x: 0, y: y)?.usingColorSpace(.deviceRGB))
+                XCTAssertLessThan(color.redComponent, 0.01)
+            }
+        }
+    }
+
     func testTallHeatmapExportsEveryImageSlice() throws {
         _ = NSApplication.shared
         let rows = (1...50).map { "R\($0),Group,\($0)" }.joined(separator: "\n")
@@ -4066,6 +4712,54 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertNil(workspace.outputForExport)
     }
 
+    func testSplitExportFollowsActiveResultAfterMovingAndReopening() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("Alpha,Beta\n10,100\n11,100\n12,100\n13,125\n14,175\n".utf8), name: "Data")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let output = try SessionCommands.execute("DESCRIBE C1;\nGHISTOGRAM.\nDESCRIBE C2;\nGHISTOGRAM.",
+                                                 workbook: book, sheetID: sheet.id)
+        XCTAssertNil(output.issue)
+        let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: output.reports).encode())
+        let first = try XCTUnwrap(project.runs.first)
+        let second = try XCTUnwrap(project.runs.last)
+        XCTAssertEqual(first.title, second.title)
+        XCTAssertNotEqual(first.id, second.id)
+        let workspace = Workspace()
+        workspace.project = project
+        workspace.activeSheetID = sheet.id
+        workspace.paneMode = .outputOnly
+        workspace.selection = .result(first.id)
+        workspace.openBeside(second.id)
+        var images: [Data] = []
+        for (run, label, other, mean) in [(second, "Beta", "Alpha", "120"), (first, "Alpha", "Beta", "12")] {
+            let active = try XCTUnwrap(workspace.outputForExport)
+            XCTAssertEqual(active.id, run.id)
+            let blocks = try ResultDocumentExport.blocks(for: active, source: .current)
+            let image = try XCTUnwrap(blocks.compactMap { block -> Data? in
+                if case .image(let data) = block { return data }
+                return nil
+            }.first)
+            images.append(image)
+            for (format, type) in [(ResultDocumentFormat.html, NSAttributedString.DocumentType.html), (.rtf, .rtf)] {
+                let data = try format.encode(blocks)
+                let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
+                XCTAssertTrue(text.contains(label))
+                XCTAssertFalse(text.contains(other))
+                XCTAssertTrue(text.contains("Mean"))
+                XCTAssertTrue(text.split(whereSeparator: \.isNewline).contains(Substring(mean)))
+                let payload = format == .html ? image.base64EncodedString() : image.map { String(format: "%02x", $0) }.joined()
+                XCTAssertTrue(String(decoding: data, as: UTF8.self).contains(payload), format.rawValue)
+            }
+            workspace.moveActiveOutput(toRight: !workspace.activeOutputOnRight)
+            XCTAssertEqual(workspace.outputForExport?.id, run.id)
+            workspace.selection = .result(first.id)
+        }
+        XCTAssertNotEqual(images.first, images.last)
+        workspace.unsplitOutputs()
+        XCTAssertEqual(workspace.outputForExport?.id, first.id)
+        XCTAssertEqual(workspace.project, project)
+    }
+
     func testDescribeWithHistogramExportsCompleteDocumentInBothFormats() throws {
         _ = NSApplication.shared
         let book = try DelimitedWorkbook.read(Data("Измерение\n10\n11\n12\n13\n14\n".utf8), name: "Пример")
@@ -4090,6 +4784,82 @@ final class ResultDocumentExportTests: XCTestCase {
             for expected in [run.title, run.worksheet, "Данные изменились после этого расчёта", "Измерение", "Mean"] {
                 XCTAssertTrue(text.contains(expected), "\(type): \(expected)")
             }
+        }
+    }
+
+    func testWideWriteKeepsBothEndsInResultAndProjectPDF() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("A,B\n12345,67890\n23456,78901".utf8), name: "Data")
+        let output = try SessionCommands.execute("WRITE C1 C2;\nFORMAT (I5,120X,I5).", workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let run = try XCTUnwrap(output.reports.first)
+        var project = SigmaProject(workbook: book, runs: [run])
+        let report = SigmaProject.Report(title: "D7", items: [.init(.analysis(runID: run.id, caption: ""))])
+        project.reports = [report]
+        let workspace = Workspace()
+        workspace.project = project
+        let view = WorkspaceView(workspace: workspace)
+        let documents = [try view.printResultDocument(run, project: project),
+                         try view.printProjectReportDocument(report, project: project)]
+        for document in documents {
+            let text = try XCTUnwrap(document.string)
+            for value in ["12345", "67890", "23456", "78901"] {
+                XCTAssertTrue(text.contains(value), text)
+                let matches = document.findString(value, withOptions: [])
+                XCTAssertEqual(matches.count, 1, value)
+                let match = try XCTUnwrap(matches.first)
+                let page = try XCTUnwrap(match.pages.first)
+                XCTAssertTrue(page.bounds(for: .cropBox).contains(match.bounds(for: page)), value)
+            }
+        }
+    }
+
+    func testWriteFixedColumnsSurviveReopeningAndDocumentReaders() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("A,B\n1,12\n-123,9".utf8), name: "Data")
+        let result = try SessionCommands.execute("WRITE C1 C2;\nFORMAT (2I5).", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sigmatab")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let project = SigmaProject(workbook: book, runs: result.reports)
+        try project.encode().write(to: file, options: .atomic)
+        let saved = try WorkbookReading.openProject(file)
+        XCTAssertEqual(saved, project)
+        try saved.encode().write(to: file, options: .atomic)
+        let reopened = try WorkbookReading.openProject(file)
+        XCTAssertEqual(reopened, project)
+        let run = try XCTUnwrap(reopened.runs.first)
+        let rows = ["    1   12", " -123    9"]
+        XCTAssertEqual(run.minitabOutputText, rows)
+        let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+        for (format, type) in [(ResultDocumentFormat.html, NSAttributedString.DocumentType.html), (.rtf, .rtf)] {
+            let data = try format.encode(blocks)
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_WRITE_DOCUMENT_OUTPUT"] {
+                let file = URL(fileURLWithPath: folder).appendingPathComponent("write-\(format.rawValue).\(format.rawValue)")
+                try data.write(to: file, options: .atomic)
+            }
+            let document = try NSAttributedString(data: data, options: [.documentType: type],
+                                                  documentAttributes: nil)
+            for row in rows {
+                let range = (document.string as NSString).range(of: row)
+                guard range.location != NSNotFound else { return XCTFail("\(format): \(document.string.debugDescription)") }
+                let font = try XCTUnwrap(document.attribute(.font, at: range.location + 4, effectiveRange: nil) as? NSFont)
+                XCTAssertTrue(font.isFixedPitch, "\(format): \(font.fontName)")
+            }
+        }
+    }
+
+    func testExecTraceExportsLiteralCommandsInBothFormats() throws {
+        _ = NSApplication.shared
+        var run = AnalysisRun(title: "Выполнение Exec — Пример.MTB", worksheet: "Лист", inputs: [], metrics: [])
+        let lines = ["NOTE <b>Текст</b> & {\\b пример}", "PRINT C1. # конец", "NOECHO."]
+        run.minitabOutputText = lines
+        let blocks = try ResultDocumentExport.blocks(for: run, source: .changed)
+        for (format, type) in [(ResultDocumentFormat.html, NSAttributedString.DocumentType.html), (.rtf, .rtf)] {
+            let text = try NSAttributedString(data: format.encode(blocks), options: [.documentType: type],
+                                              documentAttributes: nil).string
+            let expected = ["Лист", "Данные изменились после этого расчёта", run.title] + lines
+            XCTAssertEqual(text.split(whereSeparator: \.isNewline).map(String.init), expected, format.rawValue)
         }
     }
 

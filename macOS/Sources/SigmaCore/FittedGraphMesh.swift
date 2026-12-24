@@ -63,16 +63,21 @@ public struct FittedGraphMesh: Sendable {
         return Self(xs: newX, ys: newY, values: rows, isRegular: isRegular)
     }
 
-    public func value(x: Double, y: Double) -> Double? {
+    func cell(x: Double, y: Double) -> (Int, Int, Double, Double)? {
         guard x.isFinite, y.isFinite, x >= xs[0], x <= xs[xs.count - 1],
               y >= ys[0], y <= ys[ys.count - 1] else { return nil }
         let c = Self.interval(x, axis: xs), r = Self.interval(y, axis: ys)
         let tx = (x - xs[c]) / (xs[c + 1] - xs[c])
         let ty = (y - ys[r]) / (ys[r + 1] - ys[r])
+        return (c, r, tx, ty)
+    }
+
+    public func value(x: Double, y: Double) -> Double? {
+        guard let (c, r, tx, ty) = cell(x: x, y: y) else { return nil }
         func along(_ row: Int) -> Double {
             interpolate(values[row], at: c, fraction: tx, cubic: isRegular)
         }
-        let estimate = interpolate(count: ys.count, at: r, fraction: ty, cubic: isRegular, along)
+        let estimate = interpolate(axis: ys, at: r, fraction: ty, cubic: isRegular, along)
         return estimate.isFinite ? estimate : nil
     }
 
@@ -86,19 +91,25 @@ public struct FittedGraphMesh: Sendable {
     }
 
     private func interpolate(_ row: [Double], at index: Int, fraction t: Double, cubic: Bool) -> Double {
-        interpolate(count: row.count, at: index, fraction: t, cubic: cubic) { row[$0] }
+        interpolate(axis: xs, at: index, fraction: t, cubic: cubic) { row[$0] }
     }
 
-    private func interpolate(count: Int, at index: Int, fraction t: Double,
+    private func interpolate(axis: [Double], at index: Int, fraction t: Double,
                              cubic: Bool, _ value: (Int) -> Double) -> Double {
         let a = value(index), b = value(index + 1)
         if t == 0 { return a }
         if t == 1 { return b }
-        let linear = a * (1 - t) + b * t
-        guard cubic, count > 2 else { return linear }
+        let linear = a == b ? a : a * (1 - t) + b * t
+        guard cubic, axis.count > 2 else { return linear }
         let step = b - a
-        let first = index > 0 ? (b - value(index - 1)) / 2 : step + (step - (value(index + 2) - b)) / 2
-        let last = index + 2 < count ? (value(index + 2) - a) / 2 : step + (step - (a - value(index - 1))) / 2
+        // Express each centered slope in units of the current interval.
+        let width = axis[index + 1] - axis[index]
+        func tangent(at node: Int) -> Double {
+            let span = axis[node + 1] - axis[node - 1]
+            return (value(node + 1) - value(node - 1)) * (width / span)
+        }
+        let first = index > 0 ? tangent(at: index) : 2 * step - tangent(at: 1)
+        let last = index + 2 < axis.count ? tangent(at: index + 1) : 2 * step - tangent(at: index)
         let smooth = linear + t * (1 - t) * ((first - step) * (1 - t) + (step - last) * t)
         return smooth.isFinite ? smooth : linear
     }

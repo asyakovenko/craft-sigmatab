@@ -149,7 +149,7 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
                 values.map { (1...2048).contains($0.count) && $0.allSatisfy { $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber }
                     && zip($0, $0.dropFirst()).allSatisfy(<) } ?? true
             }
-            guard !xAxis.isEmpty, !yAxis.isEmpty, (1...2).contains(series.count),
+            guard !xAxis.isEmpty, !yAxis.isEmpty, (1...(connected && separatePanels == true ? 4 : 2)).contains(series.count),
                   Set(series.map(\.label)).count == series.count,
                   referenceX?.isFinite != false, referenceY?.isFinite != false,
                   xBounds?.isValid != false, yBounds?.isValid != false,
@@ -176,7 +176,13 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
             for sample in series {
                 guard !sample.label.isEmpty, !sample.points.isEmpty, sample.points.count <= remaining,
                       sample.points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && abs($0.x) != missing && abs($0.y) != missing }),
-                      !connected || zip(sample.points, sample.points.dropFirst()).allSatisfy({ $0.x < $1.x }) else { return false }
+                      !connected || zip(sample.points, sample.points.dropFirst()).allSatisfy({ a, b in
+                          // ROC curves can rise vertically. Gain and lift can repeat the final point.
+                          if a.x < b.x { return true }
+                          guard a.x == b.x, separatePanels != true else { return false }
+                          if equalityLine == true { return a.y <= b.y }
+                          return referenceY == 1 && a.x == 100 && a.y == 1 && b.y == 1
+                      }) else { return false }
                 remaining -= sample.points.count
             }
             return true
@@ -487,10 +493,10 @@ public struct MinitabProjectGraph: Codable, Equatable, Sendable {
 }
 
 struct MinitabGraphCommand: Codable, Equatable, Sendable {
-    static let currentPreviewVersion = 44
+    static let currentPreviewVersion = 65
     let prefix: String
     let metadata: Data
-    let members: [String: Data]
+    @ProjectCommandMembers var members: [String: Data]
     var previewVersion: Int? = nil
     var tableGroupPath: String? = nil
     var blobs: [String: Data]? = nil
@@ -544,6 +550,42 @@ struct MinitabGraphCommand: Codable, Equatable, Sendable {
         var restored = original
         restored.xy = candidates[0]
         return restored
+    }
+
+    // Older NPLOT previews stored only titles or omitted the logarithm base or grouping subtitle.
+    func restoredBinnedTables(for run: AnalysisRun, treeBudget: BoostingTreeArchive.Budget) -> [MinitabProjectTable]? {
+        guard let groups = (try? JSONDecoder().decode(MinitabProjectOutput.Command.self, from: metadata))?.OutputGroups,
+              groups.count == 1, let uri = groups[0].Uri,
+              let key = try? WorkbookReading.archiveKey(uri + ".json"), key.hasPrefix(prefix + "/groups/"),
+              let bytes = members[key],
+              let output = try? MinitabProjectOutput.decode(bytes, treeBudget: treeBudget) else { return nil }
+        var budget = WorkbookReading.maxCells
+        let preview = output.results(budget: &budget) { _ in nil }
+        let tables = preview.tables
+        guard preview.complete, preview.graphs.isEmpty, BinnedScatterPlot.safeForExport(tables) else { return nil }
+        let originalTitles = output.binnedTitlesWithoutSubtitles
+        let panels = tables.count / 2
+        if let old = run.minitabTables {
+            guard run.minitabGraphs == nil, old.count == tables.count else { return nil }
+            for i in tables.indices where old[i] != tables[i] {
+                let table = tables[i]
+                guard old[i].section == table.section, old[i].headers == table.headers,
+                      old[i].title == table.title ||
+                        (originalTitles.count == panels && old[i].title == originalTitles[i / 2]) else { return nil }
+                if old[i].rows == table.rows { continue }
+                guard i.isMultiple(of: 2) else { return nil }
+                var rows = table.rows
+                rows[0][4] = .missing
+                rows[1][4] = .missing
+                guard old[i].rows == rows else { return nil }
+            }
+        } else {
+            let titles = stride(from: 0, to: tables.count, by: 2).map { MinitabProjectGraph(title: tables[$0].title ?? "") }
+            guard run.minitabGraphs == titles ||
+                (originalTitles.count == panels && run.minitabGraphs == originalTitles.map { MinitabProjectGraph(title: $0 ?? "") })
+            else { return nil }
+        }
+        return tables
     }
 
     func rebuildPreview(source: Worksheet? = nil, treeBudget: BoostingTreeArchive.Budget)
@@ -726,9 +768,11 @@ final class MinitabProjectOutput: Decodable {
                     let OutputElements: [Region]?
                     let classID: Int?
                     let index: Int?
+                    let factorEffects: [MinitabProjectTable]?
                     let probabilityPlot: MinitabProjectGraph.ProbabilityPlot?
                     let residuals: [Double]?
                     let histogram: MinitabProjectGraph.Histogram?
+                    let connectedCategories: MinitabProjectGraph.TimeSeries?
                     let scatter: MinitabResidualPlotDocument.Scatter?
                     let effectPareto: MinitabProjectGraph.EffectPareto?
 
@@ -740,10 +784,17 @@ final class MinitabProjectOutput: Decodable {
                         OutputElements = try? fields.decode([Region].self, forKey: .OutputElements)
                         classID = try? fields.decode(Int.self, forKey: .ClassId)
                         index = try? fields.decode(Int.self, forKey: .Index)
+                        switch classID {
+                        case 203: factorEffects = (try? MinitabCategoryPlotDocument.MainEffects(from: decoder))?.tables
+                        case 243: factorEffects = (try? MinitabCategoryPlotDocument.Interactions(from: decoder))?.tables
+                        default: factorEffects = nil
+                        }
                         probabilityPlot = classID == 283 ? (try? MinitabProbabilityPlotDocument.Figure(from: decoder))?.plot : nil
                         residuals = probabilityPlot != nil ? (try? MinitabResidualPlotDocument.ProbabilitySource(from: decoder))?.residuals : nil
                         histogram = classID == 239 ? (try? MinitabHistogramDocument.FigureData(from: decoder))?.histogram : nil
-                        scatter = classID == 279 ? try? MinitabResidualPlotDocument.Scatter(from: decoder) : nil
+                        connectedCategories = classID == 208
+                            ? MinitabCategoryPlotDocument.LegacyBars.connectedCategories(from: decoder) : nil
+                        scatter = classID == 279 || classID == 1382 || classID == 1331 ? try? MinitabResidualPlotDocument.Scatter(from: decoder) : nil
                         effectPareto = classID == 208 && OutputElements?.contains(where: { region in
                             region.Show != false && region.OutputElements.contains { $0.Value.Tag == "Legend of Factor Labels" }
                         }) == true ? (try? MinitabEffectParetoDocument(from: decoder))?.chart : nil
@@ -758,9 +809,18 @@ final class MinitabProjectOutput: Decodable {
                 private let rows: Int?
                 private let columns: Int?
 
+                var factorEffects: [MinitabProjectTable]? {
+                    embedded?.count == 1 ? embedded?.first?.factorEffects : nil
+                }
+
                 var effectPareto: MinitabProjectGraph.EffectPareto? {
                     guard embedded?.count == 1 else { return nil }
                     return embedded?.first?.effectPareto
+                }
+
+                var connectedCategories: MinitabProjectGraph.TimeSeries? {
+                    guard embedded?.count == 1, rows == 1, columns == 1 else { return nil }
+                    return embedded?.first?.connectedCategories
                 }
 
                 var predictiveScatter: MinitabResidualPlotDocument.Scatter? {
@@ -1093,6 +1153,7 @@ final class MinitabProjectOutput: Decodable {
             let overlayColumnLabel: String?
         }
         struct Axis: Decodable { let Title: String?; let Opposite: Bool? }
+        struct ScaleType: Decodable { let `Type`: Int }
         struct HeatData: Decodable {
             struct Bins: Decodable {
                 let Start: Double
@@ -1130,6 +1191,46 @@ final class MinitabProjectOutput: Decodable {
         let XAxis: Axis?
         let YAxis: Axis?
 
+        let parallel: ParallelCoordinates.NativePlot?
+        struct BinInfo: Decodable {
+            let frequenciesByBin: [Double]?
+            let xAxisTransform, yAxisTransform: String?
+            let xAxisLogBase, yAxisLogBase: Double?
+
+            func valid(_ transform: String?, _ base: Double?) -> Bool {
+                if let base { return transform == "log" && (2...10).contains(base) }
+                return transform == nil
+            }
+        }
+        let binInfo: BinInfo?
+        let binLabel: String?
+        let binSubtitle: String?
+
+        func binnedTables(budget: inout Int) -> [MinitabProjectTable]? {
+            guard let binLabel, let series = heatData, series.ClassId == 1386,
+                  let x = XAxis?.Title, let y = YAxis?.Title,
+                  let range = ColorAxis?.Range, ColorAxis?.GradientType == 0,
+                  series.BinStatistics.count <= budget / 4 else { return nil }
+            let frequencies = binInfo?.frequenciesByBin
+            guard binLabel == "Mean" ? frequencies?.count == series.BinStatistics.count : frequencies == nil else { return nil }
+            func axis(_ name: String, _ bins: HeatData.Bins, _ base: Double?) -> [Cell] {
+                [.text(name), .number(bins.Start), .number(bins.Interval), .number(Double(bins.Count)),
+                 base.map(Cell.number) ?? .missing]
+            }
+            let axes = [axis(x, series.XBins, binInfo?.xAxisLogBase), axis(y, series.YBins, binInfo?.yAxisLogBase),
+                        [.text(binLabel), .number(range.Min), .number(range.Max),
+                         .number(Double(GraphColorGradient.diverging.rawValue)), .missing]]
+            var rows: [[Cell]] = []
+            for (i, bin) in series.BinStatistics.enumerated() {
+                guard let ix = series.XBins.index(bin.XMid), let iy = series.YBins.index(bin.YMid),
+                      let value = bin.Statistic else { return nil }
+                rows.append([.number(Double(ix)), .number(Double(iy)), .number(frequencies?[i] ?? value), .number(value)])
+            }
+            let label = [Title, binSubtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            return BinnedScatterPlot.frequencyTables(title: label.isEmpty ? nil : label, axes: axes,
+                                                      bins: rows, budget: &budget)
+        }
+
         var bars: MinitabProjectGraph.Bars? {
             guard type == "barchart", let Series,
                   let categories = ExtraInfo?.categoricalVariables.xAxis.first?.levels else { return nil }
@@ -1164,7 +1265,7 @@ final class MinitabProjectOutput: Decodable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case ClassId, Title, Series, ExtraInfo, XAxis, YAxis, ColorAxis
+            case ClassId, Title, Subtitle, Series, ExtraInfo, XAxis, YAxis, ColorAxis, Legend, ZAxis
             case type = "Type"
         }
 
@@ -1175,7 +1276,26 @@ final class MinitabProjectOutput: Decodable {
             Title = try? fields.decode(String.self, forKey: .Title)
             type = try? fields.decode(String.self, forKey: .type)
             Series = type == "barchart" ? try? fields.decode(SeriesData.self, forKey: .Series) : nil
-            heatData = type == "heatmap" ? try? fields.decode(HeatData.self, forKey: .Series) : nil
+            parallel = type == "parallel_plot" ? try? ParallelCoordinates.NativePlot(from: decoder) : nil
+            if type == "binned_scatterplot",
+               let label = (try? fields.decode(Axis.self, forKey: .Legend))?.Title,
+               label == "N" || label == "Mean",
+               (try? fields.decode(ScaleType.self, forKey: .XAxis).Type) == 0,
+               (try? fields.decode(ScaleType.self, forKey: .YAxis).Type) == 0,
+               (try? fields.decodeNil(forKey: .ZAxis)) == true {
+                binInfo = try fields.decodeIfPresent(BinInfo.self, forKey: .ExtraInfo)
+                if let info = binInfo {
+                    guard info.valid(info.xAxisTransform, info.xAxisLogBase),
+                          info.valid(info.yAxisTransform, info.yAxisLogBase) else { throw WorkbookReading.archiveError }
+                }
+                binSubtitle = try? fields.decode(String.self, forKey: .Subtitle)
+                binLabel = label
+            } else {
+                binInfo = nil
+                binSubtitle = nil
+                binLabel = nil
+            }
+            heatData = type == "heatmap" || binLabel != nil ? try? fields.decode(HeatData.self, forKey: .Series) : nil
             ColorAxis = try? fields.decode(Colors.self, forKey: .ColorAxis)
             ExtraInfo = try? fields.decode(Details.self, forKey: .ExtraInfo)
             XAxis = try? fields.decode(Axis.self, forKey: .XAxis)
@@ -1192,10 +1312,83 @@ final class MinitabProjectOutput: Decodable {
         let content: Content
     }
 
+    // Unlike a rendered table, the original MPX stores depths and leaves as
+    // format strings with typed arguments. Keep leading zeros in the leaves.
+    private struct StemTable: Decodable {
+        struct Sentence: Decodable {
+            let Base: String
+            let MakeSubstitutions: Bool
+            let SentenceValues: [Argument]
+
+            struct Argument: Decodable {
+                let value: Cell
+                private enum CodingKeys: CodingKey { case Key, Value }
+
+                init(from decoder: any Decoder) throws {
+                    let fields = try decoder.container(keyedBy: CodingKeys.self)
+                    switch try fields.decode(Int.self, forKey: .Key) {
+                    case 1: value = .number(try fields.decode(Keyed<Double>.self, forKey: .Value).Value)
+                    case 2: value = .text(try fields.decode(Keyed<String>.self, forKey: .Value).Value)
+                    default: value = .missing
+                    }
+                }
+            }
+
+            var argument: Cell? {
+                MakeSubstitutions && SentenceValues.count == 1 ? SentenceValues[0].value : nil
+            }
+        }
+
+        struct Column: Decodable {
+            struct Entry: Decodable {
+                let String: Keyed<Sentence>?
+                let Value: Double?
+            }
+            let Tag: String
+            let Cells: [Keyed<Entry>]?
+            let StringValues: [Keyed<Sentence>]?
+        }
+
+        let TableCol: [Keyed<Column>]
+        let Titles: [Keyed<Sentence>]
+        let Footnotes: [Keyed<Sentence>]
+
+        func table(section: String?, budget: inout Int) -> MinitabProjectTable? {
+            guard TableCol.map(\.Value.Tag) == ["CountsToMedian", "Stems", "Leaves"],
+                  let depths = TableCol[0].Value.Cells, !depths.isEmpty, depths.count <= budget / 3,
+                  let stems = TableCol[1].Value.Cells, let leaves = TableCol[2].Value.StringValues,
+                  depths.count == stems.count, stems.count == leaves.count,
+                  let title = Titles.first?.Value, title.MakeSubstitutions, title.SentenceValues.count == 2,
+                  case .text(let name) = title.SentenceValues[0].value,
+                  let count = title.SentenceValues[1].value.number.flatMap(Int.init(exactly:)), count > 0,
+                  let unit = Footnotes.first?.Value.argument?.number, unit.isFinite, unit > 0 else { return nil }
+            var rows: [[Cell]] = []
+            var leafCount = 0
+            for i in depths.indices {
+                guard let depth = depths[i].Value.String?.Value,
+                      let n = depth.argument?.number.flatMap(Int.init(exactly:)), (0...count).contains(n),
+                      let rawStem = stems[i].Value.Value, let stem = Int(exactly: rawStem),
+                      leaves[i].Value.Base == "%1", case .text(let digits) = leaves[i].Value.argument,
+                      digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+                let format = depth.Base.trimmingCharacters(in: .whitespaces)
+                guard format == "%1" || format == "(%1)" else { return nil }
+                leafCount += digits.utf8.count
+                let label = stem == 0 && rawStem.sign == .minus ? "-0" : String(stem)
+                rows.append([.text(format == "%1" ? String(n) : "(\(n))"), .text(label),
+                             digits.isEmpty ? .missing : .text(digits)])
+            }
+            guard leafCount == count else { return nil }
+            budget -= rows.count * 3
+            return .init(section: section, title: "\(name) · N = \(count) · Единица листа = \(unit)",
+                         headers: ["Глубина", "Стебель", "Листья"], rows: rows)
+        }
+    }
+
     private struct Node: Decodable {
         private struct Identity: Decodable { let GUID: String? }
 
         let Data: Payload?
+        let stemTable: StemTable?
         let Outputs: [Node]
         let Visible: Bool?
         let GraphDoc: String?
@@ -1208,6 +1401,8 @@ final class MinitabProjectOutput: Decodable {
         init(from decoder: any Decoder) throws {
             let fields = try decoder.container(keyedBy: CodingKeys.self)
             Data = try? fields.decode(Payload.self, forKey: .Data)
+            stemTable = Data?.Tag == "StemAndLeafTable" && Data?.ClassId == 406
+                ? try? fields.decode(StemTable.self, forKey: .Data) : nil
             Outputs = try fields.decodeIfPresent([Node].self, forKey: .Outputs) ?? []
             Visible = try fields.decodeIfPresent(Bool.self, forKey: .Visible)
             GraphDoc = try fields.decodeIfPresent(String.self, forKey: .GraphDoc)
@@ -1231,7 +1426,8 @@ final class MinitabProjectOutput: Decodable {
             if let summary = Data?.recodeTables(section: heading, budget: &budget) {
                 tables += summary
                 recode = true
-            } else if let table = Data?.table(section: heading, budget: &budget) {
+            } else if let table = stemTable?.table(section: heading, budget: &budget)
+                        ?? Data?.table(section: heading, budget: &budget) {
                 tables.append(table)
                 if let id = reportGUID { reportObjects?.append(.init(id: id, content: .table(table))) }
             } else if Data?.ClassId == 403, let strings = Data?.Strings, !strings.isEmpty,
@@ -1243,8 +1439,13 @@ final class MinitabProjectOutput: Decodable {
                 graphs.append(graph)
                 if let id = reportGUID { reportObjects?.append(.init(id: id, content: .graph(graph))) }
             } else if let inlineGraph {
-                let graph = MinitabProjectGraph(title: inlineGraph.Title ?? "", bars: inlineGraph.bars, heatmap: inlineGraph.heatmap)
-                graphs.append(graph)
+                var graph = MinitabProjectGraph(title: inlineGraph.Title ?? "", bars: inlineGraph.bars, heatmap: inlineGraph.heatmap)
+                if let table = inlineGraph.parallel?.table { graph.tables = [table] }
+                if let panel = inlineGraph.binnedTables(budget: &budget) {
+                    tables += panel
+                } else {
+                    graphs.append(graph)
+                }
                 if let id = reportGUID { reportObjects?.append(.init(id: id, content: .graph(graph))) }
             } else if Outputs.isEmpty {
                 complete = false
@@ -1260,6 +1461,11 @@ final class MinitabProjectOutput: Decodable {
     }
 
     private let Outputs: [Node]
+    fileprivate var binnedTitlesWithoutSubtitles: [String?] {
+        Outputs.compactMap { $0.Visible == false ? nil : $0.inlineGraph }
+            .filter { $0.binLabel != nil }.map { $0.Title == "" ? nil : $0.Title }
+    }
+
     var reportOutputIDs: [String] {
         func eligible(_ node: Node) -> [String] {
             guard node.Visible != false else { return [] }
@@ -1521,7 +1727,20 @@ final class MinitabProjectOutput: Decodable {
         if !embeddedProbabilityPlots.isEmpty { plot.probabilityPlots = Array(embeddedProbabilityPlots) }
         if let groups = graph.Graph.FigureList, groups.count == 1, let group = groups.first {
             let path = String(key.dropLast(5))
-            if let residuals = group.residualGrid(graphPath: path) {
+            if graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.footnote).contains(where: {
+                $0.contains("S/N ratio, Slope, S")
+            }) == true, let signals = group.standaloneScatter?.signalTables {
+                plot.tables = signals
+            } else if let effects = group.factorEffects {
+                plot.tables = effects
+            } else if let series = group.connectedCategories, plot.effectPareto == nil {
+                plot.timeSeries = series
+            } else if var panels = group.standaloneScatter?.panelDependence(graphPath: path, graphsheetColumn: {
+                graph.Graph.graphsheetColumn($0, graphPath: path)
+            }) {
+                panels.footnotes = graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.footnote)
+                if panels.isValid { plot.xy = panels }
+            } else if let residuals = group.residualGrid(graphPath: path) {
                 plot.histograms = [residuals.histogram]
                 plot.residualScatters = residuals.scatter
             } else if let residual = group.standaloneScatter?.standaloneResidual(graphsheetColumn: {
@@ -1529,7 +1748,9 @@ final class MinitabProjectOutput: Decodable {
             }) {
                 plot.residualScatters = [residual]
             } else {
-                plot.xy = group.predictiveScatter?.predictiveXY(source: source, readBlob: readBlob)
+                plot.xy = group.predictiveScatter?.predictiveXY(source: source, readBlob: readBlob) {
+                    graph.Graph.graphsheetColumn($0, graphPath: path)
+                }
             }
         }
         if let groups = graph.Graph.FigureList, groups.count == 1, var effects = groups.first?.effectPareto {
@@ -1558,6 +1779,26 @@ final class MinitabProjectOutput: Decodable {
                                               subtitles: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle) ?? [],
                                               footnotes: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.footnote) ?? []) {
                 plot.distributionPlot = saved
+            } else if graph.figurePaths.count == 1, plot.tables == nil,
+                      let dots = try? decoder.decode(DotPlot.NativeDocument.self, from: figure),
+                      let tables = dots.tables() {
+                plot.tables = tables
+            } else if graph.figurePaths.count == 1, plot.tables == nil,
+                      let contour = try? decoder.decode(MinitabContourDocument.self, from: figure),
+                      let tables = contour.tables() {
+                plot.tables = tables
+            } else if graph.figurePaths.count == 1, plot.tables == nil,
+                      let spatial = try? decoder.decode(MinitabSpatialDocument.self, from: figure),
+                      let tables = spatial.tables(source: source) {
+                plot.tables = tables
+            } else if graph.figurePaths.count == 1, plot.tables == nil,
+                      let area = try? decoder.decode(MinitabAreaDocument.self, from: figure),
+                      let table = area.table(source: source) {
+                plot.tables = [table]
+            } else if graph.figurePaths.count == 1, plot.tables == nil,
+                      let pie = try? decoder.decode(MinitabPieDocument.self, from: figure),
+                      let tables = pie.tables() {
+                plot.tables = tables
             } else if let histogram = (try? decoder.decode(MinitabHistogramDocument.self, from: figure))?.Figure.histogram {
                 if plot.histograms == nil { plot.histograms = [] }
                 plot.histograms?.append(histogram)
@@ -1567,6 +1808,10 @@ final class MinitabProjectOutput: Decodable {
                    scales.first?.CalcScaleType == 3, let values = scales.first?.tick?.WorksheetVar?.values {
                     histogramTicks[key] = values
                 }
+            } else if graph.figurePaths.count == 1, plot.tables == nil,
+                      let scatter = try? decoder.decode(MinitabScatterDocument.self, from: figure),
+                      let tables = scatter.tables(source: source) {
+                plot.tables = tables
             } else if let scatter = (try? decoder.decode(LinkedScatter.self, from: figure))?.Figure,
                       let xy = scatter.marginalXY(source: source, readBlob: readBlob) {
                 scatterCount += 1
@@ -1584,6 +1829,11 @@ final class MinitabProjectOutput: Decodable {
                                              subtitles: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.subtitle) ?? [],
                                              footnotes: graph.Graph.AnnotationSet?.GraphElements?.compactMap(\.footnote) ?? []) {
                 plot.ecdfTables = tables
+            } else if graph.figurePaths.count == 1, plot.effectPareto == nil,
+                      let chart = try? decoder.decode(MinitabCategoryPlotDocument.LegacyBars.self, from: figure),
+                      let preview = chart.preview {
+                plot.bars = preview.bars
+                plot.timeSeries = preview.line
             } else if let category = try? decoder.decode(MinitabCategoryPlotDocument.self, from: figure) {
                 let path = String(file.dropLast(5))
                 let parent = "/" + path + "/Figure/GraphModels/0"

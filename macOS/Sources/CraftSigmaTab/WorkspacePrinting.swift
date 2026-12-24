@@ -33,11 +33,19 @@ extension Workspace {
 }
 
 struct WorkspacePrintOptions: Equatable {
-    var rowLabels = true
-    var columnLabels = true
-    var columnNames = true
-    var grid = true
-    var title = ""
+    var rowLabels: Bool
+    var columnLabels: Bool
+    var columnNames: Bool
+    var grid: Bool
+    var title: String
+
+    init(preferences: ApplicationPreferences = .init(), title: String = "") {
+        rowLabels = preferences.printRowLabels ?? true
+        columnLabels = preferences.printColumnLabels ?? true
+        columnNames = preferences.printColumnNames ?? true
+        grid = preferences.printGrid ?? true
+        self.title = title
+    }
 }
 
 struct WorkspacePrintDialog: View {
@@ -75,8 +83,32 @@ struct WorkspacePrintDialog: View {
 
 @MainActor
 enum WorkspacePrinting {
+    static func standaloneBinnedPanels(_ run: AnalysisRun) -> [BinnedScatterPlot]? {
+        guard run.minitabGraphs?.isEmpty != false, run.metrics.isEmpty,
+              let tables = run.minitabTables, !tables.isEmpty else { return nil }
+        let panels = BinnedScatterPlot.plots(in: tables)
+        guard panels.count * 2 == tables.count,
+              panels.enumerated().allSatisfy({ $0.element.index == 2 * $0.offset }) else { return nil }
+        return panels.map(\.plot)
+    }
+
+    static func standaloneParallelTables(_ run: AnalysisRun) -> [MinitabProjectTable]? {
+        guard run.minitabGraphs?.isEmpty != false, run.metrics.isEmpty,
+              let tables = run.minitabTables, !tables.isEmpty,
+              tables.allSatisfy({ $0.section?.hasPrefix("PARPLOT ") == true }) else { return nil }
+        return tables
+    }
+
+    static func standaloneMatrixTables(_ run: AnalysisRun) -> [MinitabProjectTable]? {
+        guard run.minitabGraphs?.isEmpty != false, run.metrics.isEmpty,
+              let tables = run.minitabTables, !tables.isEmpty else { return nil }
+        if tables.count == 1, CorrelationMatrixPlot.isPlotTable(tables[0]),
+           CorrelationMatrixPlot(tables: tables)?.isStandalone == true { return tables }
+        return tables.allSatisfy { $0.section?.hasPrefix("GCORRELATION ") == true } ? tables : nil
+    }
+
     enum ReportPart {
-        case view(AnyView, keepTogether: Bool)
+        case view(AnyView, keepTogether: Bool, keepWithNext: Bool = false)
         case table(MinitabProjectTable)
         case textRows(title: String, headers: [String], rows: [[String]])
         case coloredTextRows([(text: String, color: Color)])
@@ -109,7 +141,7 @@ enum WorkspacePrinting {
                 output.insert(page, at: output.pageCount)
             }
         }
-        for part in parts {
+        for (index, part) in parts.enumerated() {
             switch part {
             case .document(let document):
                 try append(pending)
@@ -120,14 +152,24 @@ enum WorkspacePrinting {
                     }
                     output.insert(page, at: output.pageCount)
                 }
-            case .view(let view, let keepTogether):
+            case .view(let view, let keepTogether, let keepWithNext):
                 if keepTogether {
                     let size = height([view])
                     guard size.isFinite, size <= 539 else {
                         throw SigmaError.invalid("График отчёта не помещается на странице. Уменьшите число подписей или панелей.")
                     }
                 }
-                let combined = pending.isEmpty ? 0 : height(pending + [view])
+                // Move a short figure with its title and caption, but let long content paginate.
+                var group = [view]
+                if keepWithNext && !pending.isEmpty {
+                    for next in parts.dropFirst(index + 1) {
+                        guard case .view(let content, _, let continues) = next else { break }
+                        group.append(content)
+                        if !continues { break }
+                    }
+                    if height(group) > 539 { group = [view] }
+                }
+                let combined = pending.isEmpty ? 0 : height(pending + group)
                 if !pending.isEmpty, !combined.isFinite || combined > 539 {
                     try append(pending)
                     pending.removeAll()

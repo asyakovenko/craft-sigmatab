@@ -2,6 +2,161 @@ import XCTest
 @testable import SigmaCore
 
 final class MixtureGridTests: XCTestCase {
+    func testSpecialContourNormalizedTotalUsesEveryObservedAmount() throws {
+        let totals = [10.0, 15, 25]
+        var data = [[Cell]](repeating: [], count: 5)
+        for total in totals {
+            for axis in 0..<3 {
+                for i in 0..<3 { data[i].append(.number(i == axis ? 1 : 0)) }
+                data[3].append(.number(total))
+                data[4].append(.number(total + Double(axis)))
+            }
+        }
+        let columns = data.enumerated().map { i, values in
+            Column(id: "C\(i+1)", name: "X\(i+1)", kind: .numeric, values: values)
+        }
+        let sheet = Worksheet(id: 1, name: "Blend", rowCount: 9, columns: columns)
+        let book = Workbook(name: "Blend", sheets: [sheet])
+        func run(_ options: String) throws -> SessionCommands.Result {
+            try SessionCommands.execute("""
+                MIXREG C5 = C1 C2 C3 C1*C4 C2*C4 C3*C4;
+                  AMOUNT C4;
+                  INUNIT 1;
+                  DESIGN.
+                SPCONT C5;
+                  TYPE 3;
+                  \(options).
+                """, workbook: book, sheetID: sheet.id)
+        }
+        let result = try run("TOTAL 1")
+        XCTAssertNil(result.issue)
+        let plots = MixtureGrid.Plot.plots(in: result.reports.last?.minitabTables ?? []).map(\.plot)
+        XCTAssertEqual(plots.count, 3)
+        for (plot, total) in zip(plots, totals) {
+            let first = try XCTUnwrap(plot.points.first)
+            XCTAssertEqual(first.z, total + 2, accuracy: 1e-9)
+        }
+        for invalid in ["TOTAL 10 25", "TOTAL 10 16 25", "AMOUNT C1;\nTOTAL 1", "TOTAL 1;\nAHOLD 15"] {
+            let bad = try run(invalid)
+            XCTAssertNotNil(bad.issue, invalid)
+            XCTAssertEqual(bad.worksheet, sheet)
+        }
+    }
+
+    func testSpecialContourBuildsFourPanelsWithSharedLevels() throws {
+        let vertices: [[Double]] = [[1,0,0,0], [0,1,0,0], [0,0,1,0], [0,0,0,1]]
+        let data = vertices.map { $0 + $0 } + [[1,2,3,4,1.1,2.1,3.1,4.1]]
+        let columns = data.enumerated().map { i, values in
+            Column(id: "C\(i+1)", name: "X\(i+1)", kind: .numeric, values: values.map(Cell.number))
+        }
+        let sheet = Worksheet(id: 1, name: "Blend", rowCount: 8, columns: columns)
+        let book = Workbook(name: "Blend", sheets: [sheet])
+        func run(_ request: String) throws -> SessionCommands.Result {
+            try SessionCommands.execute("MIXREG C5 = C1 C2 C3 C4;\nLINEAR;\nDESIGN.\n" + request,
+                                        workbook: book, sheetID: sheet.id)
+        }
+        let result = try run("SPCONT C5;\nTYPE 1;\nSINGLE C4 C3 C2 C1;\nLABEL;\nNLEVELS 5;\nPANEL.")
+        XCTAssertNil(result.issue)
+        let plots = MixtureGrid.Plot.plots(in: result.reports.last?.minitabTables ?? []).map(\.plot)
+        XCTAssertEqual(plots.map(\.settings.names), [["X4","X3","X2"], ["X4","X3","X1"],
+                                                     ["X4","X2","X1"], ["X3","X2","X1"]])
+        for plot in plots {
+            XCTAssertEqual(plot.samples.count, 3)
+            XCTAssertEqual(plot.samples.compactMap { $0.sample?.label }, ["2", "2", "2"])
+            for sample in plot.samples {
+                let rows = try XCTUnwrap(sample.sample?.rows)
+                let first = try XCTUnwrap(rows.first)
+                XCTAssertEqual(rows, [first, first + 4])
+                XCTAssertTrue(plot.settings.names.contains("X\(first)"))
+            }
+            let coefficients = try plot.settings.names.map { try XCTUnwrap(Double($0.dropFirst())) + 0.05 }
+            guard coefficients.count == 3 else { return XCTFail("Expected three components") }
+            XCTAssertEqual(plot.points.count, 496)
+            for point in plot.points {
+                let z = coefficients[0] * point.x + coefficients[1] * point.y
+                    + coefficients[2] * (1 - point.x - point.y)
+                XCTAssertEqual(point.z, z, accuracy: 1e-9)
+            }
+            XCTAssertEqual(plot.settings.levels.count, 5)
+            XCTAssertEqual(plot.settings.levels, plots.first?.settings.levels)
+            XCTAssertEqual(plot.settings.scale, plots.first?.settings.scale)
+        }
+        let held = try run("SPCONT C5;\nCHOLD 0.1 0.2 0.3 0.4.")
+        XCTAssertNil(held.issue)
+        let slices = MixtureGrid.Plot.plots(in: held.reports.last?.minitabTables ?? []).map(\.plot)
+        XCTAssertEqual(slices.count, 4)
+        let fixed = [0.4, 0.3, 0.2, 0.1]
+        for (slice, share) in zip(slices, fixed) {
+            XCTAssertTrue(slice.samples.isEmpty)
+            let coefficients = try slice.settings.names.map { try XCTUnwrap(Double($0.dropFirst())) }
+            guard coefficients.count == 3 else { return XCTFail("Expected three axes") }
+            XCTAssertEqual(slice.settings.maxima, Array(repeating: 1 - share, count: 3))
+            XCTAssertEqual(slice.points.count, 496)
+            for point in slice.points {
+                let blend = [point.x, point.y, 1 - point.x - point.y].map { $0 * (1 - share) }
+                XCTAssertEqual(blend.reduce(share, +), 1, accuracy: 1e-12)
+                let moving = zip(coefficients, blend).reduce(0.0) { $0 + $1.0 * $1.1 }
+                XCTAssertEqual(point.z, 0.05 + moving + share * (10 - coefficients.reduce(0, +)), accuracy: 1e-9)
+            }
+        }
+        let ordinary = try run("MIXCONTOUR C5;\nSINGLE C1 C2 C3;\nCHOLD 0.4.")
+        XCTAssertNil(ordinary.issue)
+        let single = try XCTUnwrap(MixtureGrid.Plot.plots(in: ordinary.reports.last?.minitabTables ?? []).first)
+        XCTAssertEqual(single.plot.points.map(\.z), slices.first?.points.map(\.z))
+        let separate = try run("SPCONT C5;\nSEPARATE.")
+        XCTAssertNil(separate.issue)
+        XCTAssertEqual(separate.reports.count, result.reports.count + 3)
+        for request in ["SPCONT C5;\nCHOLD 0.4.", "SPCONT C5;\nCHOLD 0 0 0 1.2.",
+                        "SPCONT C5 C1.", "SPCONT C5;\nSINGLE C1 C2 C3 C3.",
+                        "SPCONT C5;\nSINGLE C1 C2 C3 C5.", "SPCONT C5;\nTYPE 2."] {
+            let bad = try run(request)
+            XCTAssertNotNil(bad.issue, request)
+            XCTAssertEqual(bad.worksheet, sheet)
+        }
+    }
+
+    func testSimprocUsesAllEightCombinationsWithoutRunningMacros() throws {
+        let rows = (0..<8).map { i in "0.2,0.3,0.5,\(i / 4),\(i / 2 % 2),\(i % 2 == 0 ? "A" : "B")" }
+        let book = try DelimitedWorkbook.read(Data((["A,B,C,Heat,Speed,Line"] + rows).joined(separator: "\n").utf8), name: "Mix")
+        let source = """
+            %SIMPROC C1-C3;
+              SINGLE C3 C2 C1;
+              PROCESS C4-C6;
+              TOTAL 1;
+              LOWER 0 0 0;
+              UPPER 1 1 1;
+              LN1 0 1 0 0 0.6;
+              PROPORTION;
+              TITLE "Blend".
+            """
+        let result = try SessionCommands.execute(source, workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.workbook, book)
+        XCTAssertEqual(result.reports.count, 1)
+        let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: result.reports).encode())
+        let panels = MixtureGrid.Plot.plots(in: try XCTUnwrap(saved.runs.first?.minitabTables))
+        XCTAssertEqual(panels.count, 8)
+        for (i, panel) in panels.enumerated() {
+            XCTAssertEqual(panel.plot.settings.fixed, ["Heat = \(i / 4)", "Speed = \(i / 2 % 2)", i % 2 == 0 ? "Line = A" : "Line = B"])
+            XCTAssertEqual(panel.plot.settings.names, ["C", "B", "A"])
+            XCTAssertEqual(panel.plot.boundary.count, 4)
+            XCTAssertTrue(panel.plot.boundary.allSatisfy { $0.x + $0.y >= 0.4 - 1e-9 })
+            let point = try XCTUnwrap(panel.plot.points.first)
+            XCTAssertEqual(point.sample?.rows, [i + 1])
+            XCTAssertEqual(point.x, 0.5, accuracy: 1e-9)
+            XCTAssertEqual(point.y, 0.3, accuracy: 1e-9)
+        }
+        for option in ["PROCESS C4 C5", "PROCESS C4 C4 C6", "PROCESS C1 C5 C6", "PROCESS C4-C6;\nLN11 0 1 0 0 1",
+                       "PROCESS C4-C6;\nUPPER 0.5 0.25 0.25", "PROCESS C4-C6;\nTOTAL 2", "TYPE 2"] {
+            let rejected = try SessionCommands.execute("%SIMPROC C1-C3;\n" + option + ".", workbook: book, sheetID: 0)
+            XCTAssertNotNil(rejected.issue, option)
+            XCTAssertTrue(rejected.reports.isEmpty)
+            XCTAssertEqual(rejected.workbook, book)
+        }
+        let other = try SessionCommands.execute("%SIMPROC_OTHER C1.", workbook: book, sheetID: 0)
+        XCTAssertTrue(other.issue?.contains("Макросы Minitab") == true)
+    }
+
     func testSimplexDesignPlotsFondueAtBothTemperaturesWithoutFitting() throws {
         guard let directory = ProcessInfo.processInfo.environment["MINITAB_MIXTURE_SAMPLES"] else {
             throw XCTSkip("MINITAB_MIXTURE_SAMPLES is not set")
@@ -109,12 +264,23 @@ final class MixtureGridTests: XCTestCase {
               SINGLE C5 C6 C7;
               NMESH 1 41;
               NMESH 2 41.
+            SPCONT C9;
+              SINGLE C5 C6 C7;
+              TYPE 2;
+              PROCESS C8;
+              NMESH 1 51;
+              NMESH 2 51;
+              CMIN 0 0 0;
+              LEVELS 35 55 75.
             """, workbook: book, sheetID: sheet.id)
         XCTAssertNil(result.issue)
-        XCTAssertEqual(result.reports.count, 4)
+        XCTAssertEqual(result.reports.count, 5)
         let contour = try XCTUnwrap(result.reports.dropFirst().first?.minitabTables)
         let cool = try XCTUnwrap(contour.filter { $0.section == "MIXGRID · Точки" }.first)
         let hot = try XCTUnwrap(contour.filter { $0.section == "MIXGRID · Точки" }.last)
+        let special = try XCTUnwrap(result.reports.last?.minitabTables)
+        XCTAssertEqual(special.filter { $0.section == "MIXGRID · Точки" }.map(\.rows), [cool.rows, hot.rows])
+        XCTAssertEqual(MixtureGrid.Plot.plots(in: special).count, 2)
         for table in [cool, hot] {
             XCTAssertEqual(table.rows.count, 1326)
             XCTAssertEqual(table.rows.filter { $0[3] == .number(1) }.count, 146)
@@ -151,8 +317,12 @@ final class MixtureGridTests: XCTestCase {
         try MinitabProjectWriting.encode(project).write(to: destination)
         let reopened = try WorkbookReading.openProject(destination)
         let plots = reopened.runs.flatMap { MixtureGrid.Plot.plots(in: $0.minitabTables ?? []).map(\.plot) }
-        XCTAssertEqual(plots.count, 4)
-        XCTAssertEqual(plots.map { $0.settings.kind }, [.contour, .contour, .surface, .contour])
+        XCTAssertEqual(plots.count, 6)
+        XCTAssertEqual(plots.map { $0.settings.kind }, [.contour, .contour, .surface, .contour, .contour, .contour])
+        for (actual, expected) in zip(plots.suffix(2), contourPlots) {
+            XCTAssertEqual(actual.settings.fixed, expected.plot.settings.fixed)
+            XCTAssertEqual(actual.points.map(\.z), expected.plot.points.map(\.z))
+        }
         XCTAssertEqual(plots[2].triangles.count, 2500)
         XCTAssertEqual(plots[3].settings.minima, cropped.settings.minima)
     }

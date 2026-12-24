@@ -451,7 +451,24 @@ private struct ODBCStatement {
         return try (1...UInt16(count)).map { index in
             var name = [UInt8](repeating: 0, count: 1024)
             var type: Int16 = 0
-            try check(describe(handle, index, &name, 1024, nil, &type, nil, nil, nil), "получить тип поля")
+            var length: Int16 = 0
+            // SQLDescribeCol reports the byte length without the terminating NUL.
+            func describeField() throws -> Int16 {
+                let capacity = Int16(name.count)
+                let status = describe(handle, index, &name, capacity, &length, &type, nil, nil, nil)
+                try check(status, "получить тип поля")
+                return status
+            }
+            var nameStatus = try describeField()
+            if Int(length) >= name.count, length < Int16.max {
+                name = [UInt8](repeating: 0, count: Int(length) + 1)
+                nameStatus = try describeField()
+            }
+            // Some drivers wrap the Int16 length for very long aliases but still report truncation.
+            guard length >= 0, Int(length) < name.count,
+                  nameStatus == 0 || (Int(length) < name.count - 1 && name.firstIndex(of: 0) == Int(length)) else {
+                throw SigmaError.invalid("Слишком длинное имя поля ODBC. Задайте более короткий псевдоним в запросе.")
+            }
             let date: Column.DateDisplay?
             switch type {
             case 91: date = .date

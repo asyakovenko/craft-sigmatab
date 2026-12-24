@@ -106,7 +106,20 @@ public struct ProbabilityDistributionPlot {
             if kind == .exponential { return x <= second ? 1 : exp(-ContinuousDistribution.standardize(x, location: second, scale: first)) }
             if kind == .geometric {
                 let failures = ceil(x - offset)
-                return failures <= 0 ? 1 : exp(failures * log1p(-first))
+                if failures <= 0 { return 1 }
+                // Preserve exact powers at quantile boundaries without losing tiny event rates.
+                let survival = 1 - first
+                return 1 - survival == first ? pow(survival, failures) : exp(failures * log1p(-first))
+            }
+            // Evaluate P(X >= ceil(x)) directly when the CDF would round to one.
+            if kind == .poisson {
+                return x <= 0 ? 1 : try ChiSquare.gammaTails(first, shape: ceil(x)).lower
+            }
+            if kind == .binomial {
+                if x <= 0 { return 1 }
+                if x > first { return 0 }
+                if ceil(x) == first { return pow(second, first) }
+                return try ContinuousDistribution.binomialTails(Int(ceil(x)) - 1, n: Int(first), p: second).upper
             }
             if let table {
                 return try table.predecessor(of: x).map { 1 - (try calculate("CDF", $0)) } ?? 1
@@ -121,6 +134,23 @@ public struct ProbabilityDistributionPlot {
                 return center + (center - lower)
             }
             if kind == .exponential { return second.addingProduct(-first, log(probability)) }
+            if probability < Double.ulpOfOne.squareRoot(), kind == .poisson || kind == .binomial || kind == .geometric {
+                // Search the drawable grid for the first k with P(X > k) <= probability.
+                // Subtracting a rare tail from one can round the inverse CDF input to 1.
+                guard let start = Int(exactly: try calculate("INVCDF", 0.0005)),
+                      start >= 0, start <= 9_007_199_254_740_991 - ProbabilityDistributionPlot.maxPoints else {
+                    throw Statistics.rangeError
+                }
+                var low = start, high = start + ProbabilityDistributionPlot.maxPoints - 1
+                guard try upperTail(Double(high + 1)) <= probability else {
+                    throw SigmaError.invalid("Диапазон дискретного распределения слишком широк для DPLOT.")
+                }
+                while low < high {
+                    let mid = low + (high - low) / 2
+                    if try upperTail(Double(mid + 1)) > probability { low = mid + 1 } else { high = mid }
+                }
+                return Double(low)
+            }
             return try calculate("INVCDF", 1 - probability)
         }
 
@@ -163,7 +193,7 @@ public struct ProbabilityDistributionPlot {
             if let lower = interval.lower {
                 let tail = try upperTail(lower)
                 guard let upper = interval.upper else { return tail }
-                if kind == .geometric, tail < 0.5 {
+                if tail < 0.5, kind == .geometric || kind == .poisson || kind == .binomial {
                     return tail - (try upperTail(floor(upper) + 1))
                 }
                 let cumulative = try calculate("CDF", upper)

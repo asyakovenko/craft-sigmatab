@@ -10,14 +10,16 @@ struct ApplicationOptionsView: View {
     enum Page: String, CaseIterable {
         case general = "Общие", text = "Импорт текста", statistics = "Описательная статистика"
 
-        case formulas = "Формулы"
+        case formulas = "Формулы", printing = "Печать листа"
 
         var help: String {
             switch self {
+            case .printing:
+                "Задайте, какие подписи и линии будут видны при печати листа. В окне печати можно изменить выбор для одного задания. На печать результатов и истории эти параметры не влияют."
             case .formulas:
-                "Автоматический пересчёт задаёт режим нового проекта. Чтобы изменить режим открытого проекта, выберите «Вычисления → Пересчитывать формулы автоматически». Пересчёт перед сохранением обновляет все листы в файле .sigmatab и оставляет выбранный режим без изменений. Если формулу вычислить нельзя, файл не будет перезаписан."
+                "Автоматический пересчёт задаёт режим нового проекта. Чтобы изменить режим открытого проекта, выберите «Вычисления → Пересчитывать формулы автоматически». При сохранении проекта или экспорте книги пересчитываются все листы, при экспорте листа — только он. Экспорт обновляет копию, не меняя открытый проект. В режиме «Спрашивать» можно оставить текущие значения или отменить запись. Если формулу вычислить нельзя, файл не будет перезаписан."
             case .general:
-                "Папка документов используется при открытии и сохранении файлов. Папка сценариев задаёт начальное расположение для Exec. Если папка сценариев пуста или недоступна, Craft предлагает папку сохранённого проекта."
+                "Обозначение пропусков в буфере применяется при копировании и вырезании чисел и дат. Например, вместо * можно указать NA. Текст и пустые ячейки за пределами данных не меняются. Направление перехода по Enter задаётся при создании пустого листа. Ширина столбцов на новых листах задаётся в символах от 1 до 80. По умолчанию это 8 символов. Для дат, времени и длительностей Craft автоматически увеличивает ширину узких столбцов. Ручная настройка имеет приоритет. Перетащите границу заголовка, чтобы изменить ширину отдельного столбца. Открытые листы сохраняют свои настройки. Папка документов используется при открытии и сохранении файлов. Папка сценариев задаёт начальное расположение для Exec. Если папка сценариев пуста или недоступна, Craft предлагает папку сохранённого проекта."
             case .text:
                 "Эти параметры применяются при открытии CSV, TSV, TXT и DAT. Для выгрузок WSAVE включите «Даты и кавычки Minitab». Если все значения столбца, кроме пропусков, имеют вид 15.03.2023, Craft распознает даты. Для CSV и TEXT из русской Windows дополнительно включите Windows-1251. Настройка действует на все файлы без метки в этом профиле. Для UTF-8 без метки снимите флажок. Укажите, содержит ли первая строка заголовки, какой разделитель используется между полями и как отмечены пропуски. Для CSV с десятичной запятой можно выбрать точку с запятой между полями и «Запятая» как десятичный разделитель."
             case .statistics:
@@ -43,16 +45,37 @@ struct ApplicationOptionsView: View {
 
             Form {
                 switch page {
+                case .printing:
+                    Text("Печатать по умолчанию").font(.headline)
+                    checkbox("Номера строк", option(\.printRowLabels, true))
+                    checkbox("Обозначения столбцов", option(\.printColumnLabels, true))
+                    checkbox("Имена столбцов", option(\.printColumnNames, true))
+                    checkbox("Линии сетки", option(\.printGrid, true))
+                    Text("В окне печати можно изменить выбор для одного задания.")
+                        .foregroundStyle(.secondary)
                 case .general:
                     folder("Папка документов", path: option(\.fileDirectory, ""))
                     folder("Папка сценариев", path: option(\.macroDirectory, ""))
+                    TextField("Пропуски в буфере обмена", text: option(\.clipboardMissing, "*"))
+                    Picker("Enter на новых листах", selection: option(\.enterAcross, false)) {
+                        Text("Вниз по столбцу").tag(false)
+                        Text("Вправо по строке").tag(true)
+                    }
+                    .pickerStyle(.radioGroup)
+                    let width = option(\.newColumnWidth, 8)
+                    Stepper("Ширина столбцов на новых листах (символов)  \(width.wrappedValue)", value: width, in: 1...80)
                 case .text:
                     textOptions
                 case .statistics:
                     metrics
                 case .formulas:
                     checkbox("Пересчитывать формулы автоматически в новых проектах", option(\.automaticFormulas, true))
-                    checkbox("Пересчитывать все формулы перед сохранением .sigmatab", option(\.calculateBeforeSaving, false))
+                    Picker("Перед сохранением проекта или экспортом данных", selection: option(\.formulaSavePolicy, .ask)) {
+                        Text("Всегда пересчитывать").tag(ApplicationPreferences.FormulaSavePolicy.always)
+                        Text("Не пересчитывать").tag(ApplicationPreferences.FormulaSavePolicy.never)
+                        Text("Спрашивать").tag(ApplicationPreferences.FormulaSavePolicy.ask)
+                    }
+                    .pickerStyle(.radioGroup)
                     Text("Режим открытого проекта можно изменить в меню «Вычисления».")
                         .foregroundStyle(.secondary)
                 }
@@ -157,6 +180,14 @@ struct ApplicationOptionsView: View {
 }
 
 struct ManageProfilesView: View {
+    static let instructions = """
+    Выберите профиль в списке «Доступные» и нажмите «Включить». Кнопками «Выше» и «Ниже» задайте порядок активных профилей. Если параметр задан несколько раз, действует верхнее значение.
+
+    «Выключить все» возвращает стандартные настройки и сохраняет профили в списке «Доступные». Чтобы создать профиль с текущими настройками, введите название и нажмите «Создать».
+
+    Нажмите «Применить», чтобы сохранить изменения. «Экспорт» сразу записывает выбранный профиль в файл .sigmaprofile. «Отмена» не удаляет этот файл.
+    """
+    @State private var showsHelp = false
     private static let profileType = UTType(filenameExtension: "sigmaprofile") ?? .json
     let save: (PreferenceProfiles) throws -> Void
 
@@ -174,38 +205,51 @@ struct ManageProfilesView: View {
 
     private var activeIndex: Int? { selected.flatMap { draft.activeIDs.firstIndex(of: $0) } }
 
+    private func profileList(_ title: String, _ profiles: [PreferenceProfiles.Profile]) -> some View {
+        let selection = Binding<UUID?>(
+            get: { profiles.contains(where: { $0.id == selected }) ? selected : nil },
+            set: { if let id = $0 { selected = id } }
+        )
+        return VStack(alignment: .leading) {
+            Text(title).font(.headline)
+            List(profiles, selection: selection) { profile in
+                Text(profile.name).lineLimit(1).help(profile.name)
+            }
+            .listStyle(.inset)
+            .accessibilityLabel(title)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Управление профилями").font(.title2.bold())
             Text("Верхний активный профиль имеет приоритет.").foregroundStyle(.secondary)
-            List(selection: $selected) {
-                Section("Активные") {
-                    ForEach(draft.active) { profile in Text(profile.name).tag(profile.id) }
+            HStack {
+                profileList("Доступные", draft.available)
+                VStack {
+                    Button("Включить →") { if let selected { draft.activate(selected) } }
+                        .disabled(selected == nil || activeIndex != nil)
+                    Button("← Выключить") { if let selected { draft.deactivate(selected) } }
+                        .disabled(activeIndex == nil)
+                    Button("Выключить все") { draft.deactivateAll() }
+                        .disabled(draft.activeIDs.isEmpty)
                 }
-                Section("Доступные") {
-                    ForEach(draft.available) { profile in Text(profile.name).tag(profile.id) }
-                }
+                profileList("Активные", draft.active)
             }
-            .listStyle(.inset)
             .frame(height: 210)
 
             HStack {
-                if let selected, activeIndex != nil {
-                    Button("Выключить") { draft.deactivate(selected) }
-                    Button("Выше") { draft.move(selected, by: -1) }
-                        .disabled(activeIndex == 0)
-                    Button("Ниже") { draft.move(selected, by: 1) }
-                        .disabled(activeIndex == draft.activeIDs.count - 1)
-                } else {
-                    Button("Включить") { if let selected { draft.activate(selected) } }.disabled(selected == nil)
-                    Button("Удалить", role: .destructive) {
-                        if let selected { draft.removeAvailable(selected); self.selected = nil }
-                    }
-                    .disabled(selected == nil)
-                }
-                Spacer()
                 Button("Импорт…", action: readProfile)
                 Button("Экспорт…", action: writeProfile).disabled(selected == nil)
+                Button("Удалить", role: .destructive) {
+                    if let selected { draft.removeAvailable(selected); self.selected = nil }
+                }
+                .disabled(selected == nil || activeIndex != nil)
+                Spacer()
+                Button("Выше") { if let selected { draft.move(selected, by: -1) } }
+                    .disabled(activeIndex == nil || activeIndex == 0)
+                Button("Ниже") { if let selected { draft.move(selected, by: 1) } }
+                    .disabled(activeIndex == nil || activeIndex == draft.activeIDs.count - 1)
             }
 
             HStack {
@@ -228,6 +272,10 @@ struct ManageProfilesView: View {
 
             if let issue { Text(issue).foregroundStyle(.red) }
             HStack {
+                Button("Справка") { showsHelp.toggle() }
+                    .popover(isPresented: $showsHelp) {
+                        Text(Self.instructions).frame(width: 360).padding()
+                    }
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Применить") { perform { try save(draft); dismiss() } }.keyboardShortcut(.defaultAction)

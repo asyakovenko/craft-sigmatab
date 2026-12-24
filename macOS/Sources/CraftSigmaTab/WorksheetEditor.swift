@@ -66,7 +66,7 @@ struct WorksheetEditor: View {
                         .disabled(workspace.loading)
                 }
                 HStack(spacing: 8) {
-                    Text("\(sheet.rowCount.formatted()) строк · \(sheet.columns.count.formatted()) столбцов")
+                    Text("Строк: \(sheet.rowCount.formatted()) · Столбцов: \(sheet.columns.count.formatted())")
                     if !validSelection.isEmpty {
                         Text("· Выбрано строк: \(validSelection.count.formatted())")
                     }
@@ -105,7 +105,7 @@ struct WorksheetEditor: View {
                 }
             }
             Divider()
-            SheetTable(sheet: sheet, models: workspace.project?.runs ?? [], brushedRows: brushed,
+            SheetTable(sheet: sheet, clipboardMissing: workspace.preferences.clipboardMissing ?? "*", models: workspace.project?.runs ?? [], brushedRows: brushed,
                        revealColumnID: workspace.columnToReveal?.sheetID == sheet.id ? workspace.columnToReveal?.columnID : nil,
                        destination: revealCell, onGoTo: showDestination,
                        zoom: workspace.zoom(for: .sheet(sheet.id)),
@@ -117,6 +117,9 @@ struct WorksheetEditor: View {
                            workspace.registerWorksheetLinkTable(table, projectID: projectID, sheetID: sheet.id)
                        },
                        onBlockEdit: editBlock,
+                       onEnter: { destination in
+                           if workspace.error == nil { revealCell = destination }
+                       },
                        onEdit: editCell, onRename: { show(.renameColumn($0), name: $0.name) }, onResize: resizeColumn, onSelection: { selectedRows = $0 }, onValueOrder: { orderColumn = $0 },
                        onDescription: { describedColumn = $0 }, onSheetDescription: { describesSheet = true },
                        onClearConditionalFormatting: { clearFormatting($0) },
@@ -609,7 +612,7 @@ struct WorksheetEditor: View {
                 try $0.renameColumn(id: column.id, name: title)
             }
         case .newSheet:
-            workspace.changeWorkbook("Новый лист") { try $0.addSheet(name: title) }
+            workspace.changeWorkbook("Новый лист") { try $0.addSheet(name: title, enterAcross: workspace.preferences.enterAcross ?? false, columnWidth: workspace.preferences.newColumnWidth ?? 8) }
         case .renameSheet(let id):
             workspace.changeWorkbook("Переименовать лист") {
                 try $0.renameSheet(id: id, name: title)

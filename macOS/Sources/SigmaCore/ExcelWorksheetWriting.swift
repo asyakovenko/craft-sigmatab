@@ -81,12 +81,33 @@ public enum ExcelWorksheetWriting {
                                   exceedsLimit: SigmaError, cancellation: () throws -> Void) throws -> Data {
         let columns = sheet.columns
         let addresses = columns.indices.map { columnAddress($0 + 1) }
-        let rows = columns.map(\.dataRowCount).max() ?? 0
+        let lengths = columns.map(\.dataRowCount)
+        let rows = lengths.max() ?? 0
         let headerRows = includesHeaders ? 1 : 0
         guard rows + headerRows <= 1_048_576 else { throw exceedsLimit }
-        var tab = Data("<worksheet xmlns=\"\(bookNamespace)\"><sheetData>".utf8)
-        if includesHeaders, !columns.isEmpty {
-            var header = "<row r=\"1\">"
+        // First-row text alone cannot distinguish a header from NOVNAMES data.
+        var tab = Data("""
+        <worksheet xmlns="\(bookNamespace)" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:sigma="urn:craft-sigmatab:worksheet:1" mc:Ignorable="sigma">
+        """.utf8)
+        if columns.contains(where: { $0.kind == .dateSerial }) {
+            tab.append(contentsOf: "<cols>".utf8)
+            for (index, column) in columns.enumerated() where column.kind == .dateSerial {
+                let width = switch column.dateDisplay ?? .dateTime {
+                case .date: 14
+                case .dateTime: 24
+                case .time: 12
+                case .elapsedMinutes, .elapsedHours: 18
+                }
+                let position = index + 1
+                tab.append(contentsOf: "<col min=\"\(position)\" max=\"\(position)\" width=\"\(width)\" customWidth=\"1\"/>".utf8)
+            }
+            tab.append(contentsOf: "</cols>".utf8)
+        }
+        tab.append(contentsOf: "<sheetData>".utf8)
+        // A blank worksheet starts with a numeric C1 placeholder. A lone header reopens as data.
+        let placeholder = rows == 0 && columns.count == 1 && columns[0].kind == .numeric && columns[0].name == "C1"
+        if includesHeaders, !columns.isEmpty, !placeholder {
+            var header = "<row r=\"1\" sigma:header=\"1\">"
             for (index, column) in columns.enumerated() {
                 header += try textCell(column.name, at: addresses[index] + "1")
             }
@@ -100,16 +121,25 @@ public enum ExcelWorksheetWriting {
                 let address = addresses[position] + number
                 switch column.values[index] {
                 case .missing:
-                    break
+                    // Only the last stored blank distinguishes a missing value from unused rows.
+                    if index + 1 == lengths[position] {
+                        let hint = column.kind == .text ? " sigma:kind=\"text\"" : " s=\"\(numberStyle(column))\""
+                        line += "<c r=\"\(address)\" sigma:stored=\"1\"\(hint)/>"
+                    }
                 case .text(let value):
                     line += try textCell(value, at: address)
                 case .number(let value):
                     guard value.isFinite else { throw SigmaError.invalid("Excel не сохраняет бесконечные или неопределённые числа.") }
-                    line += "<c r=\"\(address)\" s=\"\(numberStyle(column))\"><v>\(value)</v></c>"
+                    // Excel reserves serial 60 for the fictitious 1900-02-29.
+                    let display = column.dateDisplay ?? .dateTime
+                    let calendar = column.kind == .dateSerial && (display == .date || display == .dateTime)
+                    let serial = calendar && value < 61 ? value - 1 : value
+                    line += "<c r=\"\(address)\" s=\"\(numberStyle(column))\"><v>\(serial)</v></c>"
                 }
             }
             if !line.isEmpty {
-                tab.append(contentsOf: "<row r=\"\(number)\">\(line)</row>".utf8)
+                let marker = number == "1" ? " sigma:header=\"0\"" : ""
+                tab.append(contentsOf: "<row r=\"\(number)\"\(marker)>\(line)</row>".utf8)
                 guard tab.count < byteLimit else { throw exceedsLimit }
             }
         }
@@ -122,6 +152,8 @@ public enum ExcelWorksheetWriting {
         let forbidden = CharacterSet(charactersIn: "[]:*?/\\").union(.controlCharacters)
         var name = source.components(separatedBy: forbidden).joined(separator: "-")
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "'")))
+        // Bound repeated UTF-16 counts before trimming whole graphemes to Excel's limit.
+        name = String(name.prefix(31))
         while name.utf16.count > 31 { name.removeLast() }
         name = name.trimmingCharacters(in: CharacterSet(charactersIn: "'"))
         return name.isEmpty || name.caseInsensitiveCompare("History") == .orderedSame ? "Sheet1" : name
@@ -153,7 +185,33 @@ public enum ExcelWorksheetWriting {
 
     private static func textCell(_ text: String, at address: String) throws -> String {
         guard text.utf16.count <= 32_767 else { throw SigmaError.invalid("Ячейка Excel содержит больше 32 767 знаков.") }
-        return "<c r=\"\(address)\" t=\"inlineStr\"><is><t xml:space=\"preserve\">\(try escaped(text))</t></is></c>"
+        var encoded = text
+        if text.contains("_x") {
+            // Adjacent escape-like literals can share an underscore. Escape the x before that boundary.
+            if text.range(of: "_x[0-9A-Fa-f]{4}_x[0-9A-Fa-f]{4}_", options: .regularExpression) != nil {
+                encoded = text.replacingOccurrences(of: "_x(?=[0-9A-Fa-f]{4}_)", with: "__x0078_", options: .regularExpression)
+            } else {
+                encoded = text.replacingOccurrences(of: "_(x[0-9A-Fa-f]{4}_)", with: "_x005F_$1", options: .regularExpression)
+            }
+        }
+        if encoded.unicodeScalars.contains(where: { $0.value < 32 && ![9, 10, 13].contains($0.value) }) {
+            // The leading underscore of an encoded control could complete a literal _xHHHH prefix.
+            if encoded.contains("_x") {
+                encoded = encoded.replacingOccurrences(of: #"_x([0-9A-Fa-f]{4})(?=[\x00-\x08\x0B\x0C\x0E-\x1F])"#,
+                                                       with: "__x0078_$1", options: .regularExpression)
+            }
+            var output = ""
+            for scalar in encoded.unicodeScalars {
+                if scalar.value < 32 && ![9, 10, 13].contains(scalar.value) {
+                    output += String(format: "_x%04X_", scalar.value)
+                } else {
+                    output.unicodeScalars.append(scalar)
+                }
+            }
+            encoded = output
+        }
+        let marker = encoded == text ? "" : " sigma:escaped=\"1\""
+        return "<c r=\"\(address)\" t=\"inlineStr\"\(marker)><is><t xml:space=\"preserve\">\(try escaped(encoded))</t></is></c>"
     }
 
     private static func escaped(_ text: String) throws -> String {
@@ -164,11 +222,11 @@ public enum ExcelWorksheetWriting {
             }
         }
         guard valid else { throw SigmaError.invalid("Текст содержит символ, который нельзя сохранить в XML книги Excel.") }
-        return text.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
-            .replacingOccurrences(of: "\r", with: "&#13;")
+        return text.replacingOccurrences(of: "&", with: "&amp;", options: .literal)
+            .replacingOccurrences(of: "<", with: "&lt;", options: .literal)
+            .replacingOccurrences(of: ">", with: "&gt;", options: .literal)
+            .replacingOccurrences(of: "\"", with: "&quot;", options: .literal)
+            .replacingOccurrences(of: "\r", with: "&#13;", options: .literal)
     }
 
     private static func contentTypes(_ overrides: String) -> String {

@@ -11,7 +11,8 @@ enum ExternalDataSource: Sendable {
     case excel(ExcelWorkbook)
     case workbook(Workbook)
 
-    private static let extensions = ["xlsx", "mwx", "mtw", "mpx", "mpj", "sigmatab", "csv", "tsv", "txt", "dat"]
+    static let textExtensions = ["csv", "tsv", "txt", "dat"]
+    private static let extensions = ["xlsx", "mwx", "mtw", "mpx", "mpj", "sigmatab"] + textExtensions
 
     var sheets: [Sheet] {
         switch self {
@@ -52,7 +53,7 @@ enum ExternalDataSource: Sendable {
             switch suffix {
             case "xlsx":
                 return .excel(try ExcelWorkbook(data: WorkbookReading.fileData(file), name: name))
-            case "csv", "tsv", "txt", "dat":
+            case _ where textExtensions.contains(suffix):
                 var text = options
                 text.hasHeaders = false
                 text.skipBlankRows = false

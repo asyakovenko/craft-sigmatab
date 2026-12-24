@@ -98,6 +98,17 @@ public struct BinnedScatterPlot {
                 .init(section: Self.binsSection, title: panel, headers: Self.binHeaders, rows: rows)]
     }
 
+    static func frequencyTables(title: String?, axes: [[Cell]], bins: [[Cell]],
+                                budget: inout Int) -> [MinitabProjectTable]? {
+        let cost = axisHeaders.count * 3 + binHeaders.count * bins.count
+        guard cost <= budget else { return nil }
+        let tables = [MinitabProjectTable(section: axesSection, title: title, headers: axisHeaders, rows: axes),
+                      MinitabProjectTable(section: binsSection, title: title, headers: binHeaders, rows: bins)]
+        guard safeForExport(tables) else { return nil }
+        budget -= cost
+        return tables
+    }
+
     public static func plots(in tables: [MinitabProjectTable]) -> [(index: Int, plot: BinnedScatterPlot)] {
         zip(tables.indices, zip(tables, tables.dropFirst())).compactMap { index, pair in
             guard let plot = Self(axes: pair.0, bins: pair.1) else { return nil }

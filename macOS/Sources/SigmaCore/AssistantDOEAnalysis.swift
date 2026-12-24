@@ -33,15 +33,28 @@ public enum AssistantDOEAnalysis {
         return sheet.columns.filter { $0.kind == .numeric && !roles.contains($0.id) }
     }
 
+    public static func defaultResponse(in candidates: [Column]) -> Column? {
+        var found: Column?
+        for column in candidates where column.values.contains(where: { $0.number != nil }) {
+            guard found == nil else { return nil }
+            found = column
+        }
+        return found
+    }
+
     static func fit(_ kind: Kind, response: Column?, in sheet: Worksheet, command: String,
                     cancellation: () throws -> Void) throws -> AnalysisRun {
+        let eligible = responses(in: sheet)
         guard kind != .augment, actions(in: sheet).contains(kind),
               let layout = sheet.responseSurfacePlan?.columns ?? sheet.factorialLayout,
-              let response = response ?? responses(in: sheet).last,
-              responses(in: sheet).contains(where: { $0.id == response.id }) else {
-            throw SigmaError.invalid("Укажите числовой отклик на листе с подходящим планом эксперимента.")
+              let response = response ?? defaultResponse(in: eligible),
+              eligible.contains(where: { $0.id == response.id }) else {
+            throw SigmaError.invalid("Выберите числовой отклик на листе с подходящим планом эксперимента. В команде укажите RESPONSE и столбец.")
         }
-        let columns = Dictionary(uniqueKeysWithValues: sheet.columns.map { ($0.id, $0) })
+        // Decode a local copy so the fit and optimizer share natural units and category labels.
+        let decode = layout.coded && layout.factors.allSatisfy { layout.levels[$0] != nil }
+        let design = decode ? try ModifyDesign.apply(.init(coded: false), to: sheet, cancellation: cancellation) : sheet
+        let columns = Dictionary(uniqueKeysWithValues: design.columns.map { ($0.id, $0) })
         let factors = layout.factors.compactMap { columns[$0] }
         guard factors.count == layout.factors.count else { throw ModifyDesign.invalid }
         let candidates = layout.block.flatMap { columns[$0] }
@@ -63,7 +76,7 @@ public enum AssistantDOEAnalysis {
         settings.assistant = true
         settings.screening = kind == .screening
         settings.plackettBurman = kind == .screening
-        settings.coded = layout.coded
+        settings.coded = layout.coded && !decode
         settings.categorical = sheet.responseSurfacePlan?.categorical ?? Set(factors.filter { $0.kind == .text }.map(\.id))
         settings.levels = layout.levels.filter { settings.screening || !settings.categorical.contains($0.key) }
         settings.curvature = usedCenter != nil
@@ -161,7 +174,8 @@ public enum AssistantDOEAnalysis {
             spec = .init(model: model, goal: .target, lower: min(low, target - spread),
                          target: target, upper: max(high, target + spread))
         }
-        let inputs = try ResponseOptimizer.factorialSettings(models: [model], in: sheet).factors.map { factor in
+        let family: OverlaidContour.Family = sheet.responseSurfacePlan == nil ? .factorial : .responseSurface
+        let inputs = try ResponseOptimizer.factorialSettings(models: [model], in: sheet, family: family).factors.map { factor in
             guard factor.id == block?.id,
                   let level = fit.model.predictors.first(where: { $0.id == factor.id })?.levels.last else { return factor }
             return ResponseOptimizer.Factor(id: factor.id, name: factor.name, domain: .levels([level]))

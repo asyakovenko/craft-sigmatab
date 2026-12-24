@@ -3,6 +3,31 @@ import XCTest
 @testable import CraftSigmaTab
 
 final class ReleaseUpdateTests: XCTestCase {
+    func testInstalledVersionUsesReleaseChannelAndFallsBackOnlyForMissingMetadata() {
+        var info = ["CraftSigmaTabReleaseVersion": "1.0.0-beta.1", "CFBundleShortVersionString": "1.0.0"]
+        XCTAssertEqual(ReleaseUpdate.installedVersion(in: info), "1.0.0-beta.1")
+        for empty in ["", "  ", "\n"] {
+            info["CraftSigmaTabReleaseVersion"] = empty
+            XCTAssertEqual(ReleaseUpdate.installedVersion(in: info), "1.0.0")
+        }
+        info["CraftSigmaTabReleaseVersion"] = nil
+        XCTAssertEqual(ReleaseUpdate.installedVersion(in: info), "1.0.0")
+        XCTAssertNil(ReleaseUpdate.installedVersion(in: ["CFBundleShortVersionString": " "]))
+        XCTAssertNil(ReleaseUpdate.installedVersion(in: [:]))
+        XCTAssertNil(ReleaseUpdate.installedVersion(in: nil))
+    }
+
+    @MainActor
+    func testUpdateCheckRejectsMissingVersionBeforeCatalogRequest() async {
+        do {
+            _ = try await ReleaseUpdate.check(installed: "")
+            XCTFail("Expected a missing version error")
+        } catch ReleaseUpdate.CheckError.invalidInstalledVersion {
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
     func testSelectsNewestDownloadableMacReleaseWithoutTrustingFeedLinks() throws {
         let feed = try data([
             release("v0.3.0-alpha.9"),

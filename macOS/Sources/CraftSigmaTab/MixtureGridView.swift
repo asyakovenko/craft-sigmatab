@@ -240,8 +240,8 @@ struct MixtureGridView: View {
             ctx.stroke(border, with: .color(.white.opacity(0.87)), lineWidth: 3)
             ctx.stroke(border, with: .color(.primary.opacity(0.82)), lineWidth: 1.25)
         }
-        if isSimplex {
-            for point in plot.points {
+        if isSimplex || !plot.samples.isEmpty {
+            for point in (isSimplex ? plot.points : plot.samples) {
                 let center = screen(point.x, point.y)
                 let style = marker(point.sample?.type)
                 let box = CGRect(x: center.x - 4, y: center.y - 4, width: 8, height: 8)
@@ -254,6 +254,7 @@ struct MixtureGridView: View {
                                                   CGPoint(x: box.minX, y: box.maxY)])
                 case .test: shape = Path(ellipseIn: box)
                 }
+                if !isSimplex { ctx.stroke(shape, with: .color(.white), lineWidth: 3) }
                 ctx.fill(shape, with: .color(style.color))
                 if let label = point.sample?.label {
                     ctx.draw(Text(label).font(.caption2.monospacedDigit()),

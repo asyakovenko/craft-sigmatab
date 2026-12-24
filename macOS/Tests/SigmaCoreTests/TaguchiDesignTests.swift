@@ -220,6 +220,53 @@ final class TaguchiDesignTests: XCTestCase {
         XCTAssertTrue(reopened.runs.contains { $0.minitabTables?.contains { $0.rows.count == 8 } == true })
     }
 
+    func testRepositoryImportKeepsOnlyCurrentTaguchiInputsAfterReopening() throws {
+        guard let directory = ProcessInfo.processInfo.environment["MINITAB_TAGUCHI_SAMPLES"] else {
+            throw XCTSkip("MINITAB_TAGUCHI_SAMPLES is not set")
+        }
+        let url = URL(fileURLWithPath: directory).appendingPathComponent("GolfBall.MWX")
+        let original = try WorkbookReading.read(url)
+        let sheet = try XCTUnwrap(original.sheets.first)
+        let expected = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: sheet))
+        var local = original
+        _ = try local.duplicateSheet(id: sheet.id)
+        let duplicate = try XCTUnwrap(local.sheets.last)
+        XCTAssertEqual(duplicate.minitabIdentity?.columns, [:])
+        XCTAssertEqual(TaguchiAnalysis.importedInputs(in: duplicate)?.responseIDs, expected.responseIDs)
+        local.sheets[0].dataRevision = UUID()
+        _ = try local.duplicateSheet(id: sheet.id)
+        XCTAssertNil(try XCTUnwrap(local.sheets.last).minitabIdentity?.taguchiSettings)
+
+        var destination = original
+        _ = try destination.appendImportedWorksheets(from: SigmaProject(workbook: original))
+        var changed = original
+        changed.sheets[0].dataRevision = UUID()
+        _ = try destination.appendImportedWorksheets(from: SigmaProject(workbook: changed))
+        let reopened = try SigmaProject.decode(SigmaProject(workbook: destination).encode())
+        let sheets = reopened.workbook.sheets
+        XCTAssertEqual(sheets.count, 3)
+        let copy = try XCTUnwrap(sheets.dropFirst().first)
+        XCTAssertNotEqual(copy.id, sheet.id)
+        XCTAssertNotEqual(copy.name, sheet.name)
+        XCTAssertNotEqual(copy.dataRevision, sheet.dataRevision)
+        XCTAssertNil(copy.minitabIdentity?.id)
+        XCTAssertNil(TaguchiAnalysis.importedInputs(in: try XCTUnwrap(sheets.last)))
+        let actual = try XCTUnwrap(TaguchiAnalysis.importedInputs(in: copy))
+        XCTAssertEqual(actual.responseIDs, expected.responseIDs)
+        XCTAssertEqual(actual.factorIDs, expected.factorIDs)
+        XCTAssertEqual(actual.interactionTerms, expected.interactionTerms)
+        XCTAssertEqual(copy.minitabIdentity?.taguchiSettings?.document, sheet.minitabIdentity?.taguchiSettings?.document)
+
+        let responses = actual.responseIDs.joined(separator: " ")
+        let terms = (actual.factorIDs + actual.interactionTerms).joined(separator: " ")
+        let result = try SessionCommands.execute("ROBUST \(responses) = \(terms);\n HIGHER;\n TSN.",
+                                                 workbook: reopened.workbook, sheetID: copy.id)
+        XCTAssertNil(result.issue)
+        let sn = try XCTUnwrap(result.reports.first?.minitabTables?.first { $0.title == "Таблица откликов · Отношение сигнал/шум" })
+        XCTAssertEqual(try XCTUnwrap(sn.rows.first?[2].number), 42.1483859318771, accuracy: 1e-9)
+        XCTAssertEqual(result.workbook.sheets.first, sheets.first)
+    }
+
     func testImportedTaguchiAnalysisSettingsSurviveCompatibleExport() throws {
         guard let directory = ProcessInfo.processInfo.environment["MINITAB_TAGUCHI_SAMPLES"] else {
             throw XCTSkip("MINITAB_TAGUCHI_SAMPLES is not set")
@@ -414,7 +461,14 @@ final class TaguchiDesignTests: XCTestCase {
             let project = SigmaProject(workbook: run.workbook)
             let nativeSheet = try MinitabWorksheetWriting.encode(run.worksheet)
             let nativeProject = try MinitabProjectWriting.encode(project)
-            let restored = [run.worksheet,
+            var duplicated = run.workbook
+            let copyID = try duplicated.duplicateSheet(id: id)
+            let reopened = try SigmaProject.decode(SigmaProject(workbook: duplicated).encode())
+            let duplicate = try XCTUnwrap(reopened.workbook.sheets.first { $0.id == copyID })
+            XCTAssertNil(duplicate.minitabIdentity?.id)
+            XCTAssertNil(duplicate.minitabIdentity?.uri)
+            XCTAssertNotEqual(duplicate.dataRevision, run.worksheet.dataRevision)
+            let restored = [run.worksheet, duplicate,
                             try XCTUnwrap(SigmaProject.decode(project.encode()).workbook.sheets.first),
                             try XCTUnwrap(WorkbookReading.readMinitab(nativeSheet, isProject: false).sheets.first),
                             try XCTUnwrap(WorkbookReading.readMinitab(nativeProject, isProject: true).sheets.first)]

@@ -171,7 +171,8 @@ struct DotPlotView: View {
         if let tick = value.as(Double.self) {
             let relative = (tick - plot.displayedDomain.lowerBound) / (plot.displayedDomain.upperBound - plot.displayedDomain.lowerBound)
             AxisValueLabel(centered: false, anchor: relative < 0.03 ? .topLeading : relative > 0.97 ? .topTrailing : .top) {
-                Text(axisLabel(tick)).fixedSize()
+                let label = axisLabel(tick)
+                Text(label).font(plot.dateDisplay == nil && label.count >= 9 ? .caption2 : nil).fixedSize()
             }
         }
     }
@@ -179,9 +180,25 @@ struct DotPlotView: View {
     private func axisLabel(_ value: Double) -> String {
         if let display = plot.dateDisplay {
             let column = Column(id: "", name: "", kind: .dateSerial, values: [], dateDisplay: display)
+            // A one-millisecond bin is centred halfway between two worksheet timestamps.
+            if display == .time || display == .dateTime,
+               let ticks = Int(exactly: ((value - floor(value)) * 864_000_000).rounded()),
+               !ticks.isMultiple(of: 10) {
+                let whole = floor(value) + Double(ticks / 10_000) / 86_400
+                let clock = column.displayText(for: .number(whole))
+                if clock.contains(":") {
+                    return clock.replacingOccurrences(of: " ", with: "\n") + String(format: ".%04d", ticks % 10_000)
+                }
+            }
             return column.displayText(for: .number(value))
         }
-        return value.formatted(.number.precision(.significantDigits(1...5)))
+        if let ticks = plot.axisTicks, let index = ticks.firstIndex(of: value) {
+            return plotScaleLabels(ticks)[index]
+        }
+        // Older projects leave the tick positions to Charts.
+        let format = FloatingPointFormatStyle<Double>.number.grouping(.never).precision(.significantDigits(1...15))
+        let label = value.formatted(format)
+        return label.count > 20 ? value.formatted(format.notation(.scientific)) : label
     }
 }
 

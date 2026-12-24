@@ -2,6 +2,23 @@ import XCTest
 @testable import SigmaCore
 
 final class PieChartTests: XCTestCase {
+    func testNativePieAndLineKeepCountsAndMeans() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: root)
+            .appendingPathComponent("releases/20261218_D69_D75_ACCEPTANCE/D69-D75-Graph-1218.MPX")
+        let project = try WorkbookReading.openProject(file)
+        let graphs = project.runs.flatMap { $0.minitabGraphs ?? [] }
+        let line = try XCTUnwrap(graphs.first { $0.title.hasPrefix("Line Plot") }?.timeSeries)
+        XCTAssertEqual(line.stamps, ["1", "2"])
+        XCTAssertEqual(line.values, [12.041666666666666, 11.491666666666667])
+        let table = try XCTUnwrap(graphs.first { $0.title.hasPrefix("Pie Chart") }?.tables?.first)
+        let chart = try XCTUnwrap(PieChart(table: table))
+        XCTAssertEqual(chart.panels.first?.slices.map(\.amount), [12, 12])
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testGreenBeltPanelsUseTheirOwnDenominatorAfterProjectExport() throws {
         let source = "Pitch,Result,Count\nPitch 1,not sold,50\nPitch 1,sold,32\nPitch 2,not sold,60\nPitch 2,sold,26"
         let workbook = try DelimitedWorkbook.read(Data(source.utf8), name: "Sales Pitch")

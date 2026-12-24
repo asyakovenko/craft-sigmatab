@@ -179,6 +179,17 @@ struct ScatterPlotMatrix: View {
         }
     }
 
+    var printParts: [WorkspacePrinting.ReportPart] {
+        guard let correlation else { return [] }
+        return (0..<pageCount(yIndices)).flatMap { y in
+            (0..<pageCount(xIndices)).map { x in
+                .view(AnyView(ScatterPlotMatrix(correlation: correlation, xPage: x, yPage: y)), keepTogether: true)
+            }
+        }
+    }
+
+    private var cellHeight: CGFloat { printLayout && correlation?.isStandalone == true ? 110 : 132 }
+
     private var matrixGrid: some View {
         Grid(horizontalSpacing: 8, verticalSpacing: 8) {
             if usesBoundary {
@@ -210,10 +221,10 @@ struct ScatterPlotMatrix: View {
     @ViewBuilder
     private func cell(row: Int, column: Int) -> some View {
         if row == column, !usesBoundary {
-            Text(names[row]).fontWeight(.semibold).frame(width: 188, height: 132)
+            Text(names[row]).fontWeight(.semibold).frame(width: 188, height: cellHeight)
                 .background(.quaternary.opacity(0.23), in: RoundedRectangle(cornerRadius: 5))
         } else if row == column || (correlation?.layout == .LL && row < column) || (correlation?.layout == .UR && row > column) {
-            Color.clear.frame(width: 188, height: 132).accessibilityHidden(true)
+            Color.clear.frame(width: 188, height: cellHeight).accessibilityHidden(true)
         } else {
             let points = zip(columns[column], columns[row]).compactMap { x, y -> (Double, Double)? in
                 guard let x, let y else { return nil }
@@ -221,7 +232,7 @@ struct ScatterPlotMatrix: View {
             }
             ItemScatter(x: points.map { $0.0 }, y: points.map { $0.1 },
                         xName: names[column], yName: names[row], showsSmoother: correlation == nil,
-                        summary: correlation?.summary(row: row, column: column))
+                        summary: correlation?.summary(row: row, column: column), cellHeight: cellHeight)
                 .id(row * names.count + column)
         }
     }
@@ -234,6 +245,7 @@ private struct ItemScatter: View {
     let yName: String
     let showsSmoother: Bool
     let summary: String?
+    let cellHeight: CGFloat
     @State private var curve: [Lowess.Point] = []
 
     private struct Axis {
@@ -305,7 +317,7 @@ private struct ItemScatter: View {
         }
         .font(.system(size: 9))
         .padding(8)
-        .frame(width: 188, height: 132)
+        .frame(width: 188, height: cellHeight)
         .background(.quaternary.opacity(0.23), in: RoundedRectangle(cornerRadius: 5))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(["Диаграмма \(yName) по \(xName). Число наблюдений — \(x.count).",

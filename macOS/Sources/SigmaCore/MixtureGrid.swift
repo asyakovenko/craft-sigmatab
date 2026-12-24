@@ -1,6 +1,7 @@
 import Foundation
 
 public enum MixtureGrid {
+    static let sampleSection = "MIXGRID · Точки плана"
     public static let dataSection = "MIXGRID · Точки"
     public static let boundarySection = "MIXGRID · Граница"
     public static let settingsSection = "MIXGRID · Настройки"
@@ -23,12 +24,16 @@ public enum MixtureGrid {
 
     enum Selection {
         case single([String])
+        case matrix([String])
         case triplets
         case processPairs
     }
 
     struct Options {
         var selection: Selection?
+        var designPoints = false
+        var labelReplicates = false
+        var labelID: String?
         var panel = false
         var allLevels = false
         var grid = [31, 31]
@@ -94,6 +99,7 @@ public enum MixtureGrid {
         public let settings: Settings
         public let points: [Point]
         public let boundary: [SIMD2<Double>]
+        public let samples: [Point]
         public var zRange: ClosedRange<Double> {
             let values = points.map(\.z)
             return (values.min() ?? 0)...(values.max() ?? 0)
@@ -136,10 +142,11 @@ public enum MixtureGrid {
             return SIMD2(y + z / 2, z)
         }
 
-        init(settings: Settings, points: [Point], boundary: [SIMD2<Double>]) {
+        init(settings: Settings, points: [Point], boundary: [SIMD2<Double>], samples: [Point] = []) {
             self.settings = settings
             self.points = points
             self.boundary = boundary
+            self.samples = samples
         }
 
         public func matchesOverlayGeometry(of other: Self) -> Bool {
@@ -176,7 +183,7 @@ public enum MixtureGrid {
                           validLevels(settings.levels), settings.kind != .overlay || settings.levels.count == 2,
                           tables[i+1].rows.count == settings.rowLengths.reduce(0, +) else { return nil }
                 }
-                let points = tables[i+1].rows.compactMap { row -> Point? in
+                func decode(_ row: [Cell], simplex: Bool) -> Point? {
                     guard row.count == (simplex ? 6 : 4), let x = row[0].number, let y = row[1].number,
                           (0...1).contains(x), (0...1).contains(y),
                           !settings.ternary || x + y <= 1 + MixturePlotRegion.tolerance,
@@ -195,13 +202,22 @@ public enum MixtureGrid {
                     guard let z = row[2].number, z.isFinite else { return nil }
                     return Point(x: x, y: y, z: z, inside: flag == 1)
                 }
+                let points = tables[i+1].rows.compactMap { decode($0, simplex: simplex) }
+                var samples: [Point] = []
+                if i+3 < tables.count, tables[i+3].section == MixtureGrid.sampleSection {
+                    let rows = tables[i+3].rows
+                    guard settings.kind == .contour, settings.ternary, !rows.isEmpty,
+                          rows.count <= SimplexDesignPlot.maximumPlotPoints else { return nil }
+                    samples = rows.compactMap { decode($0, simplex: true) }
+                    guard samples.count == rows.count else { return nil }
+                }
                 let border = tables[i+2].rows.compactMap { row -> SIMD2<Double>? in
                     guard row.count == 2, let x = row[0].number, let y = row[1].number,
                           (-1e-8...1.00000001).contains(x), (-1e-8...1.00000001).contains(y) else { return nil }
                     return SIMD2(x, y)
                 }
                 guard points.count == tables[i+1].rows.count, border.count == tables[i+2].rows.count else { return nil }
-                return (i, Plot(settings: settings, points: points, boundary: border))
+                return (i, Plot(settings: settings, points: points, boundary: border, samples: samples))
             }
         }
 
@@ -209,7 +225,7 @@ public enum MixtureGrid {
             let json = String(decoding: try JSONEncoder().encode(settings), as: UTF8.self)
             let simplex = settings.kind == .simplex
             let headers = simplex ? ["X", "Y", "Тип точки", "В области", "Строки", "Подпись"] : ["X", "Y", "Отклик", "В области"]
-            let rows: [[Cell]] = points.map { p in
+            func encode(_ p: Point) -> [Cell] {
                 let flag = Cell.number(p.inside ? 1 : 0)
                 if let sample = p.sample {
                     return [.number(p.x), .number(p.y), sample.type.map { .number(Double($0)) } ?? .missing, flag,
@@ -217,12 +233,18 @@ public enum MixtureGrid {
                 }
                 return [.number(p.x), .number(p.y), .number(p.z), flag]
             }
-            return [
+            var tables: [MinitabProjectTable] = [
                 .init(section: MixtureGrid.settingsSection, title: settings.title, headers: ["Параметры"], rows: [[.text(json)]]),
-                .init(section: MixtureGrid.dataSection, title: settings.response, headers: headers, rows: rows),
+                .init(section: MixtureGrid.dataSection, title: settings.response, headers: headers, rows: points.map(encode)),
                 .init(section: MixtureGrid.boundarySection, title: settings.response, headers: ["X", "Y"],
                       rows: boundary.map { [.number($0.x), .number($0.y)] })
             ]
+            if !samples.isEmpty {
+                tables.append(.init(section: MixtureGrid.sampleSection, title: settings.response,
+                                    headers: ["X", "Y", "Тип точки", "В области", "Строки", "Подпись"],
+                                    rows: samples.map(encode)))
+            }
+            return tables
         }
     }
 
@@ -245,11 +267,13 @@ public enum MixtureGrid {
             var settings = plot.settings
             settings.levels = levels
             settings.scale = high > low ? [low, high] : [low - range / 2, low + range / 2]
-            return Plot(settings: settings, points: plot.points, boundary: plot.boundary)
+            return Plot(settings: settings, points: plot.points, boundary: plot.boundary, samples: plot.samples)
         }
         let groups = options.panel ? [resolved] : resolved.map { [$0] }
         return try groups.map { group in
-            try report(plots: group, models: [model], in: sheet, title: kind.title, command: command)
+            var run = try report(plots: group, models: [model], in: sheet, title: kind.title, command: command)
+            if let id = options.labelID, run.minitabSourceColumns?.contains(id) == false { run.minitabSourceColumns?.append(id) }
+            return run
         }
     }
 
@@ -317,6 +341,9 @@ public enum MixtureGrid {
         let axes: [[String]]
         switch selection {
         case .single(let ids): axes = [ids]
+        case .matrix(let ids):
+            guard ids.count == 4, Set(ids).count == 4, ids.allSatisfy(componentIDs.contains) else { throw invalid }
+            axes = choose(ids, count: 3)
         case .triplets:
             guard (3...5).contains(q) else { throw invalid }
             axes = choose(componentIDs, count: 3)
@@ -395,9 +422,11 @@ public enum MixtureGrid {
         if let holds = options.componentHolds {
             guard holds.count == fixedIndices.count || holds.count == componentIDs.count else { throw invalid }
             fixed = [Double](repeating: 0, count: componentIDs.count)
-            for (position, index) in fixedIndices.enumerated() {
-                let value = holds[holds.count == componentIDs.count ? index : position]
-                fixed[index] = options.pseudo ? region.lower[index] + span * value : value
+            let indices = holds.count == componentIDs.count ? Array(componentIDs.indices) : fixedIndices
+            for (index, value) in zip(indices, holds) {
+                let fraction = options.pseudo ? region.lower[index] + span * value : value
+                guard (region.lower[index] - tolerance...region.upper[index] + tolerance).contains(fraction) else { throw invalid }
+                fixed[index] = fraction
             }
         } else if ternary {
             let fraction = (options.componentLevel + 1) / 2
@@ -482,7 +511,64 @@ public enum MixtureGrid {
         for plane in halfSpaces {
             boundary = clip(boundary) { pt in LinearRegression.dot(plane.coefficients, mix(pt.x, pt.y)) - plane.upper }
         }
-        return Plot(settings: settings, points: points, boundary: boundary)
+        var samples: [Point] = []
+        if options.designPoints {
+            let columns = try componentIDs.map { id -> Column in
+                guard let column = byID[id] else { throw invalid }
+                return column
+            }
+            let labels = options.labelID.flatMap { byID[$0] }
+            guard ternary, let first = columns.first, options.labelID == nil || labels?.values.count == first.values.count,
+                  model.processIDs.allSatisfy({ byID[$0]?.values.count == first.values.count }),
+                  model.amountID.map({ byID[$0]?.values.count == first.values.count }) ?? true else { throw invalid }
+            let conditions = model.processIDs + [model.amountID].compactMap { $0 }
+            var groups: [SIMD2<Int>: Int] = [:]
+            var coordinates: [SIMD2<Double>] = []
+            var rows: [[Int]] = []
+            for row in first.values.indices {
+                if row % 256 == 0 { try cancellation() }
+                guard conditions.allSatisfy({ id in
+                    guard let actual = byID[id]?.values[row], let expected = held[id] else { return false }
+                    if let a = actual.number, let b = expected.number { return abs(a-b) <= tolerance * max(1, abs(b)) }
+                    return actual == expected
+                }) else { continue }
+                var blend = columns.compactMap { $0.values[row].number }
+                guard blend.count == columns.count else { continue }
+                if model.design.input == .amount {
+                    let sum = blend.reduce(0, +)
+                    guard sum > 0 else { continue }
+                    blend = blend.map { $0 / sum }
+                } else if model.design.input == .pseudo {
+                    let lower = model.design.lowerAmounts?.map { $0 / total } ?? model.design.lower
+                    let scale = 1 - lower.reduce(0, +)
+                    blend = zip(blend, lower).map { $0 * scale + $1 }
+                }
+                guard fixedIndices.allSatisfy({ abs(blend[$0] - fixed[$0]) <= tolerance }),
+                      halfSpaces.allSatisfy({ LinearRegression.dot($0.coefficients, blend) <= $0.upper + tolerance }) else { continue }
+                let x = (blend[moving[0]] - corner[0]) / free
+                let y = (blend[moving[1]] - corner[1]) / free
+                guard x >= -tolerance, y >= -tolerance, x + y <= 1 + tolerance else { continue }
+                let key = SIMD2(Int((x / tolerance).rounded()), Int((y / tolerance).rounded()))
+                if let index = groups[key] {
+                    rows[index].append(row + 1)
+                } else {
+                    guard rows.count < SimplexDesignPlot.maximumPlotPoints else { throw Statistics.rangeError }
+                    groups[key] = rows.count
+                    coordinates.append(SIMD2(max(0, min(1, x)), max(0, min(1 - max(0, x), y))))
+                    rows.append([row + 1])
+                }
+            }
+            samples = zip(coordinates, rows).map { point, indices in
+                let label = options.labelReplicates ? (indices.count > 1 ? String(indices.count) : "")
+                    : indices.compactMap { index -> String? in
+                        guard let cell = labels?.values[index - 1], cell != .missing else { return nil }
+                        return cell.text
+                    }.joined(separator: ", ")
+                return Point(x: point.x, y: point.y, z: 0, inside: true,
+                             sample: DesignPoint(type: nil, rows: indices, label: label.isEmpty ? nil : label))
+            }
+        }
+        return Plot(settings: settings, points: points, boundary: boundary, samples: samples)
     }
 
     static func clip(_ polygon: [SIMD2<Double>], distance: (SIMD2<Double>) -> Double) -> [SIMD2<Double>] {

@@ -29,9 +29,15 @@ public struct ScatterPlot3D: Sendable {
 
         public var displayedTicks: [Double] {
             guard let minimum, let maximum else { return [] }
+            if let ticks { return ticks.filter { (minimum...maximum).contains($0) } }
             let divisions = (tickCount ?? 5) - 1
-            return (ticks ?? (0...divisions).map { minimum + (maximum - minimum) * Double($0) / Double(divisions) })
-                .filter { (minimum...maximum).contains($0) }
+            var result = [minimum]
+            for index in 1..<divisions {
+                let tick = minimum + (maximum - minimum) * (Double(index) / Double(divisions))
+                if tick > result.last!, tick < maximum { result.append(tick) }
+            }
+            result.append(maximum)
+            return result
         }
     }
 
@@ -245,6 +251,14 @@ public struct ScatterPlot3D: Sendable {
                 low = min(low, sample.values[index])
                 high = max(high, sample.values[index])
             }
+            let axis = settings.axes[index]
+            if low < high, axis.minimum == nil, axis.maximum == nil, axis.ticks == nil, axis.tickCount == nil,
+               let scale = GScale.compute(minimum: low, maximum: high, options: .init(nMinimum: 3, nMaximum: 4)) {
+                settings.axes[index].minimum = scale.sMinimum
+                settings.axes[index].maximum = scale.sMaximum
+                settings.axes[index].ticks = Self.niceTicks(low: scale.sMinimum, high: scale.sMaximum)
+                continue
+            }
             let pad = low == high ? max(0.5, abs(low) * 0.05) : (high - low) * 0.07
             settings.axes[index].minimum = settings.axes[index].minimum ?? (low - pad)
             settings.axes[index].maximum = settings.axes[index].maximum ?? (high + pad)
@@ -297,7 +311,9 @@ public struct ScatterPlot3D: Sendable {
         var ticks: [Double] = []
         while start <= high && ticks.count < 12 {
             ticks.append(start == 0 ? 0 : start)
-            start += step
+            let next = start + step
+            guard next > start else { return nil }
+            start = next
         }
         return ticks.isEmpty ? nil : ticks
     }
@@ -306,6 +322,7 @@ public struct ScatterPlot3D: Sendable {
         private let right: SIMD3<Double>
         private let top: SIMD3<Double>
         public let view: SIMD3<Double>
+        public let eye: SIMD3<Double>
         private let scale: SIMD3<Double>
         public let field: SIMD2<Double>
 
@@ -317,14 +334,20 @@ public struct ScatterPlot3D: Sendable {
             let pitch = simd_quatd(angle: rotation.y, axis: SIMD3(0, 1, 0))
             let roll = simd_quatd(angle: rotation.x, axis: SIMD3(1, 0, 0))
             let transform = yaw * pitch * roll
-            view = simd_normalize(transform.act(settings.position))
+            let eyePosition = transform.act(settings.position)
+            eye = eyePosition
+            view = simd_normalize(eyePosition)
             right = simd_normalize(simd_cross(transform.act(settings.up), view))
             top = simd_cross(view, right)
             field = settings.field
         }
 
+        public func world(_ unit: SIMD3<Double>) -> SIMD3<Double> {
+            (unit - SIMD3(repeating: 0.5)) * scale * 2
+        }
+
         public func project(_ unit: SIMD3<Double>) -> SIMD3<Double> {
-            let point = (unit - SIMD3(repeating: 0.5)) * scale * 2
+            let point = world(unit)
             return SIMD3(simd_dot(point, right), simd_dot(point, top), simd_dot(point, view))
         }
     }

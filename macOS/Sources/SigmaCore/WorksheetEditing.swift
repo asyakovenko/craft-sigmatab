@@ -20,6 +20,8 @@ private struct DateClipboardColumn: Codable {
 private struct DateClipboard: Codable {
     let text: String
     let columns: [DateClipboardColumn?]
+    var emptyText: Data?
+    var missingMarker: String?
 }
 
 private struct PackedDateClipboardColumn: Codable {
@@ -32,6 +34,8 @@ private struct PackedDateClipboard: Codable {
     let version: Int
     let textDigest: Data
     let columns: [PackedDateClipboardColumn?]
+    var emptyText: Data?
+    var missingMarker: String?
 }
 
 extension Worksheet {
@@ -126,12 +130,21 @@ extension Worksheet {
         if !changed.isEmpty { recordColumnEdit(changed) }
     }
 
-    public func dateClipboardData(rows: IndexSet, columns ids: [String], text: String) throws -> Data? {
+    public func dateClipboardData(rows: IndexSet, columns ids: [String], text: String, missingMarker: String? = nil) throws -> Data? {
+        if let missingMarker, !ApplicationPreferences.validMissingMarker(missingMarker) { return nil }
         guard !rows.isEmpty, rows.last.map({ $0 < rowCount }) == true,
               !ids.isEmpty, rows.count <= WorkbookReading.maxCells / ids.count,
               Set(ids).count == ids.count, text.utf8.count <= WorkbookReading.maxFile else { return nil }
         let selected = try ids.map { columns[try columnIndex($0)] }
-        guard selected.contains(where: { $0.kind == .dateSerial }) else { return nil }
+        // TSV encodes both missing cells and explicit empty strings as "".
+        var emptyText: Data?
+        for (index, column) in selected.enumerated() where column.kind == .text {
+            for (position, row) in rows.enumerated() where column.values[row] == .text("") {
+                if emptyText == nil { emptyText = Data(count: rows.count * ids.count) }
+                emptyText?[position * ids.count + index] = 1
+            }
+        }
+        guard missingMarker != nil || emptyText != nil || selected.contains(where: { $0.kind == .dateSerial }) else { return nil }
         let dates = selected.map { column -> DateClipboardColumn? in
             guard column.kind == .dateSerial else { return nil }
             return DateClipboardColumn(display: column.dateDisplay ?? .dateTime, format: column.importedDateFormat,
@@ -139,7 +152,7 @@ extension Worksheet {
         }
         let dateCells = rows.count * dates.compactMap { $0 }.count
         if text.utf8.count + dateCells * 50 <= WorkbookReading.maxFile {
-            let data = try JSONEncoder().encode(DateClipboard(text: text, columns: dates))
+            let data = try JSONEncoder().encode(DateClipboard(text: text, columns: dates, emptyText: emptyText, missingMarker: missingMarker))
             if data.count <= WorkbookReading.maxFile { return data }
         }
         let missing = UInt64(0x7ff8_0000_0000_0000)
@@ -160,12 +173,13 @@ extension Worksheet {
             }
             return PackedDateClipboardColumn(display: column.display, format: column.format, cells: bytes)
         }
-        let data = try JSONEncoder().encode(PackedDateClipboard(version: 2, textDigest: Data(SHA256.hash(data: Data(text.utf8))), columns: packed))
+        let data = try JSONEncoder().encode(PackedDateClipboard(version: 2, textDigest: Data(SHA256.hash(data: Data(text.utf8))), columns: packed, emptyText: emptyText, missingMarker: missingMarker))
         return data.count <= WorkbookReading.maxFile ? data : nil
     }
 
     private static func validDateClipboard(_ data: Data?, text: String, kinds: [Column.Kind]?,
-                                           width: Int, height: Int) -> DateClipboard? {
+                                           fields: [[String]]) -> DateClipboard? {
+        let width = fields.first?.count ?? 0, height = fields.count
         guard let data, data.count <= WorkbookReading.maxFile, let kinds, kinds.count == width,
               width > 0, width <= 2048, height <= WorkbookReading.maxCells / width else { return nil }
         let payload: DateClipboard
@@ -187,10 +201,19 @@ extension Worksheet {
                 }
                 columns.append(DateClipboardColumn(display: column.display, format: column.format, cells: cells))
             }
-            payload = DateClipboard(text: text, columns: columns)
+            payload = DateClipboard(text: text, columns: columns, emptyText: packed.emptyText, missingMarker: packed.missingMarker)
         } else { return nil }
         guard payload.text == text, payload.columns.count == width else { return nil }
-        for (kind, column) in zip(kinds, payload.columns) {
+        if let marker = payload.missingMarker, !ApplicationPreferences.validMissingMarker(marker) { return nil }
+        if let mask = payload.emptyText {
+            guard mask.count == width * height else { return nil }
+            for (offset, flag) in mask.enumerated() where flag != 0 {
+                guard flag == 1, kinds[offset % width] == .text,
+                      fields[offset / width][offset % width].isEmpty else { return nil }
+            }
+        }
+        for (index, kind) in kinds.enumerated() {
+            let column = payload.columns[index]
             guard (kind == .dateSerial) == (column != nil) else { return nil }
             guard let column else { continue }
             guard column.cells.count == height else { return nil }
@@ -198,11 +221,16 @@ extension Worksheet {
                 guard format.modern.count == 5, format.legacy14.map({ $0.count == 3 }) ?? true,
                       format.legacy17.map({ $0.count == 4 }) ?? true else { return nil }
             }
-            for cell in column.cells {
+            // Extra precision is valid only when it reproduces the visible clipboard value.
+            let source = Column(id: "", name: "", kind: .dateSerial, values: [], dateDisplay: column.display)
+            for (row, cell) in column.cells.enumerated() {
+                let field = fields[row][index]
                 switch cell {
-                case .missing: break
+                case .missing:
+                    guard field.isEmpty || field == (payload.missingMarker ?? "*") else { return nil }
                 case .number(let value):
-                    guard value.isFinite, WorksheetDates.normalized(value, as: column.display) != nil else { return nil }
+                    guard value.isFinite, WorksheetDates.normalized(value, as: column.display) != nil,
+                          source.editingText(for: cell) == field else { return nil }
                 case .text: return nil
                 }
             }
@@ -212,10 +240,15 @@ extension Worksheet {
 
     public mutating func pasteCells(_ text: String, rows selectedRows: IndexSet, columns selectedIDs: [String],
                                     sourceKinds: [Column.Kind]? = nil, dateClipboardData: Data? = nil) throws {
-        let fields = try DelimitedWorkbook.clipboardRows(text)
+        var fields = try DelimitedWorkbook.clipboardRows(text)
         guard let width = fields.first?.count, width > 0 else { return }
         let dateClipboard = Self.validDateClipboard(dateClipboardData, text: text, kinds: sourceKinds,
-                                                    width: width, height: fields.count)
+                                                    fields: fields)
+        if let marker = dateClipboard?.missingMarker, let sourceKinds {
+            for column in sourceKinds.indices where sourceKinds[column] != .text {
+                for row in fields.indices where fields[row][column] == marker { fields[row][column] = "*" }
+            }
+        }
         let visible = visibleColumns.map(\.id)
         guard selectedRows.last.map({ $0 < max(rowCount, 1) }) != false,
               selectedIDs.allSatisfy(visible.contains), Set(selectedIDs).count == selectedIDs.count else {
@@ -224,6 +257,9 @@ extension Worksheet {
         let row = selectedRows.first ?? 0
         let column = selectedIDs.first.flatMap { visible.firstIndex(of: $0) } ?? 0
         let repeats = selectedRows.count > 1 || selectedIDs.count > 1
+        if repeats, !selectedRows.count.isMultiple(of: fields.count) || !selectedIDs.count.isMultiple(of: width) {
+            throw SigmaError.invalid("Блок из буфера не помещается в выделение целиком. Выберите одну ячейку или выделите область, кратную размеру блока.")
+        }
         let targetRows = repeats && !selectedRows.isEmpty ? selectedRows : IndexSet(integersIn: row..<(row + fields.count))
         let extra = repeats ? 0 : max(0, column + width - visible.count)
         let height = max(rowCount, (targetRows.last ?? 0) + 1)
@@ -267,7 +303,12 @@ extension Worksheet {
             for (position, row) in targetRows.enumerated() {
                 let value = values[position % values.count]
                 let parsed: Cell
-                if column.kind == .text, sourceKinds?.count == width,
+                if dateClipboard?.emptyText?[(position % values.count) * width + source] == 1 {
+                    guard column.kind == .text else {
+                        throw SigmaError.invalid("Пустая строка станет пропуском. Выберите текстовый столбец.")
+                    }
+                    parsed = .text("")
+                } else if column.kind == .text, sourceKinds?.count == width,
                    sourceKinds?[source] != .text, value == "*" {
                     parsed = .missing
                 } else if column.kind == .dateSerial, let copied = dateClipboard?.columns[source] {
@@ -746,8 +787,14 @@ extension Workbook {
         sheets = calculated
     }
 
-    public mutating func addSheet(name: String) throws -> Int {
-        try appendSheet(Worksheet(blankWithID: 0, name: nonemptyName(name)))
+    public mutating func addSheet(name: String, enterAcross: Bool = false, columnWidth: Int? = nil) throws -> Int {
+        var sheet = Worksheet(blankWithID: 0, name: try nonemptyName(name))
+        if let columnWidth {
+            guard (1...80).contains(columnWidth) else { throw SigmaError.invalid("Укажите ширину от 1 до 80 символов.") }
+            sheet.defaultColumnWidth = columnWidth
+        }
+        if enterAcross { sheet.enterAcross = true }
+        return try appendSheet(sheet)
     }
 
     public mutating func addSheet(name: String, columns: [Column], factorialLayout: FactorialAnalysis.Layout? = nil,
@@ -772,7 +819,8 @@ extension Workbook {
             }
             copy.minitabIdentity = original.minitabIdentity.map { identity in
                 .init(uri: nil, id: nil, columns: [:], columnOrder: identity.columnOrder,
-                      createdDate: identity.createdDate, stockDesign: identity.stockDesign)
+                      createdDate: identity.createdDate, stockDesign: identity.stockDesign,
+                      taguchiSettings: identity.taguchiSettings)
             }
             copy.matrixIdentities = original.matrixIdentities?.mapValues {
                 .init(name: $0.name, uuid: UUID().uuidString.lowercased())
@@ -803,7 +851,13 @@ extension Workbook {
             suffix += 1
             sheet.name = base + " (\(suffix))"
         }
-        sheet.minitabIdentity = nil
+        if let identity = sheet.minitabIdentity, let settings = identity.taguchiSettings,
+           settings.compatibleRevision == sheet.dataRevision {
+            sheet.minitabIdentity = .init(uri: nil, id: nil, columns: [:], columnOrder: identity.columnOrder,
+                                          taguchiSettings: settings)
+        } else {
+            sheet.minitabIdentity = nil
+        }
         sheet.matrixIdentities = sheet.matrixIdentities?.mapValues {
             .init(name: $0.name, uuid: UUID().uuidString.lowercased())
         }
@@ -834,7 +888,11 @@ extension Workbook {
         var replacement = sheets
         for var sheet in additions {
             sheet.id = id
+            let previous = sheet.dataRevision
             sheet.dataRevision = UUID()
+            if sheet.minitabIdentity?.taguchiSettings?.compatibleRevision == previous {
+                sheet.minitabIdentity?.taguchiSettings?.compatibleRevision = sheet.dataRevision
+            }
             replacement.append(sheet)
             id += 1
         }

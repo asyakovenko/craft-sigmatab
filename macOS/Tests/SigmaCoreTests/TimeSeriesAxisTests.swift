@@ -2,6 +2,27 @@ import XCTest
 @testable import SigmaCore
 
 final class TimeSeriesAxisTests: XCTestCase {
+    func testSessionBriefZeroStoresForecastsWithoutReports() throws {
+        let column = Column(id: "C1", name: "Series", kind: .numeric,
+                            values: [80, 103, 121, 83, 102, 125, 87, 106, 123, 90, 108, 128].map(Cell.number))
+        let book = Workbook(name: "Series", sheets: [
+            Worksheet(id: 1, name: "Data", rowCount: column.values.count, columns: [column])
+        ])
+        for method in ["TREND C1", "DECOMP C1 3", "MA C1 2", "SES C1;\nWEIGHT 0.5",
+                       "DES C1;\nWEIGHTS 0.6 0.2", "TSWINT C1 3;\nADDITIVE;\nWEIGHTS 1 1 0"] {
+            let command = method + ";\nFORECASTS 2;\nFSTORE C2."
+            let normal = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+            XCTAssertNil(normal.issue, method)
+            XCTAssertEqual(normal.reports.count, 1, method)
+            let quiet = try SessionCommands.execute("BRIEF 0.\n" + command, workbook: book, sheetID: 1)
+            XCTAssertNil(quiet.issue, method)
+            XCTAssertTrue(quiet.reports.isEmpty, method)
+            XCTAssertEqual(quiet.worksheet.columns.last?.id, "C2", method)
+            XCTAssertEqual(quiet.worksheet.columns.last?.sampleNumbers,
+                           normal.worksheet.columns.last?.sampleNumbers, method)
+        }
+    }
+
     func testCalendarSpacingAndLeapDayWithMultiLevelLabels() throws {
         let book = workbook()
         let monthly = try run("""

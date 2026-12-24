@@ -19,6 +19,7 @@ struct ProjectReportView<AnalysisContent: View>: View {
     let workspace: Workspace
     var isPrinting = false
     var analysisPDF: ((AnalysisRun) throws -> PDFDocument)? = nil
+    var binnedParts: ((AnalysisRun, [BinnedScatterPlot]) -> [WorkspacePrinting.ReportPart])? = nil
     let analysisContent: (AnalysisRun) -> AnalysisContent
 
     private typealias Item = SigmaProject.Report.Item
@@ -97,6 +98,12 @@ struct ProjectReportView<AnalysisContent: View>: View {
 
     @MainActor
     func printDocument() throws -> PDFDocument {
+        func needsPagination(_ run: AnalysisRun) -> Bool {
+            run.fullyNestedANOVA != nil || WorkspacePrinting.standaloneMatrixTables(run) != nil ||
+            WorkspacePrinting.standaloneBinnedPanels(run) != nil ||
+            WorkspacePrinting.standaloneParallelTables(run) != nil ||
+            run.minitabGraphs?.contains(where: MinitabImportedGraphView.needsPagination) == true
+        }
         let hasPaginatedOutput = report.items.contains {
             if case .output(_, .figure, _) = $0.content { return true }
             if case .output(_, .table, _) = $0.content { return true }
@@ -104,8 +111,7 @@ struct ProjectReportView<AnalysisContent: View>: View {
                let graphs = project.runs.first(where: { $0.id == id })?.minitabGraphs,
                graphs.indices.contains(index), printableMarginalGraphWithReferenceList(graphs[index]) != nil { return true }
             if case .analysis(let id, _) = $0.content, analysisPDF != nil,
-               let graphs = project.runs.first(where: { $0.id == id })?.minitabGraphs,
-               graphs.contains(where: { !(MinitabImportedGraphView.marginalReferenceRows($0) ?? []).isEmpty }) { return true }
+               let run = project.runs.first(where: { $0.id == id }), needsPagination(run) { return true }
             return false
         }
         guard hasPaginatedOutput else { return try WorkspacePrinting.report(reportContent) }
@@ -114,15 +120,18 @@ struct ProjectReportView<AnalysisContent: View>: View {
         ]
         for (index, item) in report.items.enumerated() {
             if case .analysis(let id, let caption) = item.content, let analysisPDF,
-               let run = project.runs.first(where: { $0.id == id }),
-               run.minitabGraphs?.contains(where: { !(MinitabImportedGraphView.marginalReferenceRows($0) ?? []).isEmpty }) == true {
-                parts.append(.document(try analysisPDF(run)))
+               let run = project.runs.first(where: { $0.id == id }), needsPagination(run) {
+                if let binnedParts, let panels = WorkspacePrinting.standaloneBinnedPanels(run) {
+                    parts += binnedParts(run, panels)
+                } else {
+                    parts.append(.document(try analysisPDF(run)))
+                }
                 if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
                 if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
             } else if case .output(let id, .table(let tableIndex), let caption) = item.content,
                let tables = project.runs.first(where: { $0.id == id })?.minitabTables,
                tables.indices.contains(tableIndex) {
-                parts.append(.table(tables[tableIndex]))
+                for table in tables[tableIndex].projectReportTables { parts.append(.table(table)) }
                 if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
                 if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
             } else if case .output(let id, .graph(let graphIndex), let caption) = item.content,
@@ -135,11 +144,15 @@ struct ProjectReportView<AnalysisContent: View>: View {
             } else if case .output(let id, .figure, let caption) = item.content,
                let run = project.runs.first(where: { $0.id == id }),
                let figure = ResultOutputExport.reportFigure(run) {
-                parts.append(.view(AnyView(Text(run.title).font(.custom("Helvetica", size: 13).weight(.semibold))), keepTogether: false))
+                parts.append(.view(AnyView(Text(run.title).font(.custom("Helvetica", size: 13).weight(.semibold))), keepTogether: false, keepWithNext: true))
                 if case .ecdf(let tables) = figure, let ecdfParts = printableECDFWithReferenceLists(tables, run: run) {
                     parts += ecdfParts
                 } else {
-                    parts += printableFigure(figure, run: run).map { .view($0.view, keepTogether: $0.keepTogether) }
+                    let views = printableFigure(figure, run: run)
+                    for (position, part) in views.enumerated() {
+                        parts.append(.view(part.view, keepTogether: part.keepTogether,
+                                           keepWithNext: position == views.count - 1 && !caption.isEmpty))
+                    }
                 }
                 if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
                 if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
@@ -359,9 +372,14 @@ struct ProjectReportView<AnalysisContent: View>: View {
         switch selection {
         case .table(let index):
             if let tables = run?.minitabTables, tables.indices.contains(index) {
-                let table = tables[index]
-                if let title = table.title ?? table.section { Text(title).font(isPrinting ? .custom("Helvetica", size: 13).weight(.semibold) : .headline) }
-                DisplayedDataTable(table: table)
+                let parts = tables[index].projectReportTables
+                ForEach(parts.indices, id: \.self) { part in
+                    let table = parts[part]
+                    if let title = table.title ?? table.section {
+                        Text(title).font(isPrinting ? .custom("Helvetica", size: 13).weight(.semibold) : .headline)
+                    }
+                    DisplayedDataTable(table: table)
+                }
             } else {
                 missingOutput
             }

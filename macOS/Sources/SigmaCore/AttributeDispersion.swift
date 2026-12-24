@@ -22,6 +22,15 @@ public struct AttributeDispersion: Codable, Equatable, Sendable {
     public let intercept: Double
     public let slope: Double
 
+    public var metrics: [AnalysisMetric] {
+        [AnalysisMetric("Выборок", Double(subgroups)),
+         AnalysisMetric("Пропущено выборок", Double(missing)),
+         AnalysisMetric("Точек в регрессии", Double(fitCount)),
+         AnalysisMetric(model == .binomial ? "Доля дефектных изделий" : "Дефекты на единицу", rate),
+         AnalysisMetric("Наблюдаемый разброс", observed),
+         AnalysisMetric("Ожидаемый разброс", expected)]
+    }
+
     public var lower: Double { 0.6 }
     public var ratio: Double { observed / expected }
     public var subgroups: Int { points.count }
@@ -44,8 +53,21 @@ public struct AttributeDispersion: Codable, Equatable, Sendable {
 extension ControlCharts {
     public static func diagnoseDispersion(_ model: AttributeDispersion.Model, counts: [Double?],
                                           sizes: [Double?]) throws -> AttributeDispersion {
+        try diagnoseDispersion(model, counts: counts, sizes: sizes, estimation: nil)
+    }
+
+    static func diagnoseDispersion(_ model: AttributeDispersion.Model, counts: [Double?],
+                                   sizes: [Double?], estimation: EstimationSelection?) throws -> AttributeDispersion {
         let binomial = model == .binomial
-        let rows = try attributeRows(counts: counts, sizes: sizes, binomial: binomial)
+        var rows = try attributeRows(counts: counts, sizes: sizes, binomial: binomial)
+        var excluded = 0
+        if let estimation {
+            // Keep original subgroup numbers on the plot and count only missing selected pairs.
+            for index in rows.indices where !estimation.uses(index + 1) {
+                rows[index] = nil
+                excluded += 1
+            }
+        }
         let valid = rows.compactMap { $0 }
         let n = Double(valid.count)
         guard n >= 3 else { throw SigmaError.invalid("Для диагностики нужны хотя бы три заполненные выборки.") }
@@ -90,7 +112,7 @@ extension ControlCharts {
             : exp(0.182 + 5.75 / n + 0.195 / meanCount)
         let rate = meanCount / meanSize
         guard [observed, observed / expected, rate, upper].allSatisfy(\.isFinite) else { throw Statistics.rangeError }
-        return AttributeDispersion(model: model, points: points, missing: counts.count - valid.count,
+        return AttributeDispersion(model: model, points: points, missing: counts.count - excluded - valid.count,
                                    rate: rate, expected: expected, observed: observed, upper: upper,
                                    intercept: fit.intercept, slope: fit.slope)
     }

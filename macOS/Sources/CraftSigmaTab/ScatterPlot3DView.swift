@@ -5,6 +5,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ScatterPlot3DView: View {
+    @Environment(\.workspacePrintLayout) private var isPrinting
     let plot: ScatterPlot3D
     var allowSave = true
     var exportRotation = SIMD3<Double>.zero
@@ -39,7 +40,7 @@ struct ScatterPlot3DView: View {
                 }
             }
             Canvas { context, size in draw(context, size: size, groups: groups) }
-                .frame(height: allowSave ? 270 : 316)
+                .frame(height: (allowSave || isPrinting) ? 270 : 316)
                 .accessibilityLabel(accessiblePlotName + " · " + plot.heading)
                 .accessibilityValue(accessiblePlotValue(groups: groups.count))
                 .gesture(DragGesture(minimumDistance: 2).onChanged { drag in
@@ -236,13 +237,13 @@ struct ScatterPlot3DView: View {
             let origin = origins[index]
             let offset = labelOffsets[index]
             context.stroke(edge(index, origin), with: .color(.primary.opacity(0.63)), lineWidth: 0.85)
-            for tick in axis.displayedTicks {
+            let ticks = axis.displayedTicks
+            for (tick, label) in zip(ticks, distinctPlotLabels(ticks)) {
                 var coordinate = origin
                 coordinate[index] = axis.position(tick)
                 let point = screen(coordinate)
                 let outward = CGPoint(x: point.x + offset.x * 0.22, y: point.y + offset.y * 0.22)
                 context.stroke(line(from: point, to: outward), with: .color(.secondary), lineWidth: 0.7)
-                let label = tick.formatted(.number.grouping(.never).precision(.significantDigits(1...5)))
                 let labelPoint = CGPoint(x: point.x + offset.x * 0.65, y: point.y + offset.y * 0.65)
                 context.draw(Text(label).font(.caption2.monospacedDigit()), at: labelPoint,
                              anchor: index == 2 ? .trailing : .center)
@@ -262,6 +263,7 @@ struct ScatterPlot3DView: View {
         let corners: [SIMD3<Double>]
         let depth: Double
         let normal: SIMD3<Double>
+        let center: SIMD3<Double>
     }
 
     private func renderingAxis(_ nodes: [Double], wireframe: Bool) -> [Double] {
@@ -296,28 +298,35 @@ struct ScatterPlot3DView: View {
                       (0...1).contains((a.x + d.x) / 2), (0...1).contains((a.y + d.y) / 2),
                       (0...1).contains((a.z + b.z + c.z + d.z) / 4) else { continue }
                 let corners = [a, b, d, c].map { simd_clamp($0, .zero, SIMD3(repeating: 1)) }
-                let center = (a + b + c + d) / 4
-                let perpendicular = simd_cross(b - c, d - a)
-                let length = simd_length(perpendicular)
-                let normal = length > 0 && length.isFinite ? perpendicular / length : SIMD3(0, 0, 1)
-                faces.append(SurfaceFace(corners: corners, depth: camera.project(center).z, normal: normal))
+                let center = camera.world((a + b + c + d) / 4)
+                let normal = SurfaceLighting.normal(a: camera.world(a), b: camera.world(b),
+                                                    c: camera.world(c), d: camera.world(d))
+                faces.append(SurfaceFace(corners: corners, depth: simd_dot(center, camera.view),
+                                         normal: normal, center: center))
             }
         }
         let surfaceColor = style.color.flatMap(GraphSessionColor.color)
-        let fillColor = surfaceColor ?? Color(red: 0.26, green: 0.58, blue: 0.43)
+        let fillColor = surfaceColor ?? Color(red: 0.26, green: 0.58, blue: 0.29)
         let material = NSColor(fillColor).usingColorSpace(.deviceRGB) ?? NSColor.systemGreen
         let base = SIMD3(Double(material.redComponent), Double(material.greenComponent), Double(material.blueComponent))
         let wire = style.edgeColor.flatMap(GraphSessionColor.color) ?? Color.workspaceAccent
         let wireFill = surfaceColor ?? Color(nsColor: .controlBackgroundColor)
-        let custom = style.lights.sorted { $0.key < $1.key }.compactMap { _, light -> (SIMD3<Double>, SIMD3<Double>)? in
-            guard light.visible else { return nil }
-            let power = simd_length(light.position)
-            guard power > 0, power.isFinite else { return nil }
+        let custom = style.lights.sorted { $0.key < $1.key }.compactMap { _, light -> SurfaceLighting.Light? in
+            guard light.visible,
+                  [light.position.x, light.position.y, light.position.z].allSatisfy(\.isFinite) else { return nil }
+            // Minitab 22.6 stores light 18 as neutral #515151 in SURFACEPLOT LightStates.
+            if light.color == 18 {
+                return SurfaceLighting.Light(position: light.position, color: SIMD3(repeating: 81.0 / 255))
+            }
             let tint = light.color.flatMap(GraphSessionColor.color) ?? .white
             let color = NSColor(tint).usingColorSpace(.deviceRGB) ?? .white
-            return (light.position / power, SIMD3(Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent)))
+            let rgb = SIMD3(Double(color.redComponent), Double(color.greenComponent), Double(color.blueComponent))
+            return SurfaceLighting.Light(position: light.position, color: rgb)
         }
-        let lights = style.lights.isEmpty ? [(simd_normalize(SIMD3<Double>(-0.65, -0.7, 1)), SIMD3(repeating: 1))] : custom
+        let lights = style.lights.isEmpty
+            ? [SurfaceLighting.Light(position: simd_normalize(SIMD3<Double>(-0.65, -0.7, 1)) * 4,
+                                     color: SIMD3(repeating: 1))]
+            : custom
         for face in faces.sorted(by: { $0.depth < $1.depth }) {
             var path = Path()
             path.addLines(face.corners.map(screen))
@@ -326,11 +335,8 @@ struct ScatterPlot3DView: View {
                 context.fill(path, with: .color(wireFill))
                 context.stroke(path, with: .color(wire), lineWidth: min(style.edgeWidth, 100))
             } else {
-                let illumination = lights.reduce(SIMD3<Double>.zero) { sum, light in
-                    sum + max(0, simd_dot(face.normal, light.0)) * light.1
-                } * (Double(style.brightness) / 100)
-                let rgb = simd_clamp(base * (SIMD3(repeating: 0.34) + illumination * 1.2) + illumination * 0.17,
-                                     .zero, SIMD3(repeating: 1))
+                let rgb = SurfaceLighting.shade(center: face.center, normal: face.normal, eye: camera.eye,
+                                                base: base, brightness: style.brightness, lights: lights)
                 let tint = Color(red: rgb.x, green: rgb.y, blue: rgb.z)
                 context.fill(path, with: .color(tint))
                 context.stroke(path, with: .color(tint), lineWidth: 0.55)
@@ -365,5 +371,55 @@ struct ScatterPlot3DView: View {
         }
         try SessionGraphFile.write(to: destinations) { png(plots[$0]) }
         return destinations.count
+    }
+}
+
+struct SurfaceLighting {
+    struct Light {
+        let position: SIMD3<Double>
+        let color: SIMD3<Double>
+    }
+
+    static func normal(a: SIMD3<Double>, b: SIMD3<Double>, c: SIMD3<Double>, d: SIMD3<Double>) -> SIMD3<Double> {
+        let perpendicular = simd_cross(b - c, d - a)
+        let length = simd_length(perpendicular)
+        guard length > 0, length.isFinite else { return SIMD3(0, 0, 1) }
+        return perpendicular / length
+    }
+
+    static func shade(center: SIMD3<Double>, normal: SIMD3<Double>, eye: SIMD3<Double>,
+                      base: SIMD3<Double>, brightness: Int, lights: [Light]) -> SIMD3<Double> {
+        let normalLength = simd_length(normal)
+        var facing: SIMD3<Double> = normalLength > 0 && normalLength.isFinite
+            ? normal / normalLength : SIMD3(0, 0, 1)
+        let toEye = eye - center
+        let eyeLength = simd_length(toEye)
+        let view: SIMD3<Double>? = eyeLength > 0 && eyeLength.isFinite ? toEye / eyeLength : nil
+        if let view, simd_dot(facing, view) < 0 { facing = -facing }
+        var diffuse = SIMD3<Double>.zero
+        var specular = SIMD3<Double>.zero
+        for light in lights {
+            let toLight = light.position - center
+            let distance = simd_length(toLight)
+            guard distance > 0, distance.isFinite else { continue }
+            let direction = toLight / distance
+            let lambert = max(0, simd_dot(facing, direction))
+            guard lambert > 0 else { continue }
+            diffuse += light.color * lambert
+            if let view {
+                let halfVector = direction + view
+                let halfLength = simd_length(halfVector)
+                if halfLength > 0, halfLength.isFinite {
+                    let highlight = pow(max(0, simd_dot(facing, halfVector / halfLength)), 10)
+                    specular += light.color * highlight
+                }
+            }
+        }
+        let level = min(1, max(0, Double(brightness) / 100))
+        let illumination = diffuse * level
+        let diffuseColor = base * (SIMD3<Double>(repeating: 0.34) + illumination * 1.2)
+        let reflection = illumination * 0.17 + specular * (level * 1.2)
+        let rgb = diffuseColor + reflection
+        return simd_clamp(rgb, .zero, SIMD3<Double>(repeating: 1))
     }
 }

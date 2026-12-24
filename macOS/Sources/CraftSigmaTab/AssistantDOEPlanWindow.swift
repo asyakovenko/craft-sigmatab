@@ -5,7 +5,7 @@ struct AssistantDOEPlanWindow: View {
     let workspace: Workspace
     @Environment(\.dismiss) private var dismiss
 
-    private struct Factor {
+    struct Factor {
         var name: String
         var categorical = false
         var low = "-1"
@@ -105,40 +105,63 @@ struct AssistantDOEPlanWindow: View {
         }
     }
 
-    private func quoted(_ source: String, label: String) throws -> String {
+    static func command(kind: AssistantDOEPlan.Kind, count: Int, factors: [Factor], response: String,
+                        folded: Bool, replicates: Int, goal: AssistantDOEPlan.Goal, target: String) throws -> String {
+        guard kind.factors.contains(count) else {
+            throw SigmaError.invalid("Укажите допустимое число факторов.")
+        }
+        let active = Array(factors.prefix(count))
+        guard active.count == count else {
+            throw SigmaError.invalid("Укажите допустимое число факторов.")
+        }
+        let names = try active.map { try quoted($0.name, label: "Фактор") }
+        let levels = try active.flatMap { factor -> [String] in
+            if factor.categorical {
+                let low = try quoted(factor.low, label: factor.name)
+                let high = try quoted(factor.high, label: factor.name)
+                guard low != high else {
+                    throw SigmaError.invalid("Укажите два различных уровня одного типа для «\(factor.name)».")
+                }
+                return [low, high]
+            }
+            let low = try number(factor.low, label: factor.name)
+            let high = try number(factor.high, label: factor.name)
+            guard low < high else {
+                throw SigmaError.invalid("Нижний уровень фактора «\(factor.name)» должен быть меньше верхнего.")
+            }
+            return [String(low), String(high)]
+        }
+        var clauses = [kind.rawValue + " " + String(count), "FNames " + names.joined(separator: " "),
+                       "Levels " + levels.joined(separator: " "), "RName " + (try quoted(response, label: "Отклик"))]
+        if kind == .screening && count <= 9 && folded { clauses.append("Fold") }
+        if kind == .modeling {
+            clauses.append("Reps " + String(replicates))
+            if goal != .none { clauses.append("Goal " + String(goal.rawValue)) }
+            if goal == .target { clauses.append("Target " + String(try number(target, label: "Целевое значение"))) }
+        }
+        return clauses.joined(separator: ";\n  ") + "."
+    }
+
+    private static func quoted(_ source: String, label: String) throws -> String {
         let text = source.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         guard !text.isEmpty else { throw SigmaError.invalid("Заполните поле «\(label)».") }
         return "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
     }
 
-    private func number(_ source: String, label: String) throws -> String {
+    private static func number(_ source: String, label: String) throws -> Double {
         let text = source.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
         guard let value = Double(text), value.isFinite else { throw SigmaError.invalid("Введите число в поле «\(label)».") }
-        return String(value)
+        return value
     }
 
     private func create() {
         error = nil
         do {
-            let active = factors.prefix(count)
-            let names = try active.map { try quoted($0.name, label: "Фактор") }
-            let levels = try active.flatMap { factor in
-                try [factor.low, factor.high].map { value in
-                    if factor.categorical { return try quoted(value, label: factor.name) }
-                    return try number(value, label: factor.name)
-                }
-            }
-            var command = [kind.rawValue + " " + String(count), "FNames " + names.joined(separator: " "),
-                           "Levels " + levels.joined(separator: " "), "RName " + (try quoted(response, label: "Отклик"))]
-            if kind == .screening && count <= 9 && folded { command.append("Fold") }
-            if kind == .modeling {
-                command.append("Reps " + String(replicates))
-                if goal != .none { command.append("Goal " + String(goal.rawValue)) }
-                if goal == .target { command.append("Target " + (try number(target, label: "Целевое значение"))) }
-            }
+            let command = try Self.command(kind: kind, count: count, factors: factors, response: response,
+                                           folded: folded, replicates: replicates, goal: goal, target: target)
             if workspace.paneMode == .dataOnly { workspace.paneMode = .dataAndOutput }
             submitted = true
-            workspace.runSession(command.joined(separator: ";\n  ") + ".", action: AssistantDOEPlan.title)
+            workspace.runSession(command, action: AssistantDOEPlan.title)
         } catch {
             self.error = error.localizedDescription
         }

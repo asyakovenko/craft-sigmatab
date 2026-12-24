@@ -184,7 +184,7 @@ public actor MCPStdioSession {
         ]
         return [
             tool("list_projects", "List the open project shared by the user.", [:], []),
-            tool("describe_project", "Describe the authorized worksheet, its columns and the current revision.",
+            tool("describe_project", "Describe the authorized worksheet, its visible columns and the current revision. For dateSerial, dateDisplay distinguishes date, dateTime, time, elapsedMinutes and elapsedHours. Values are in days, with calendar dates relative to 1899-12-30.",
                  ["projectId": uuid], ["projectId"]),
             tool("read_range", "Read visible columns from consecutive rows. Rows start at 1. Date serials are numeric and missing cells are null.",
                  ["projectId": uuid, "sheetId": sheet, "columns": ["type": "array", "items": text, "minItems": 1, "maxItems": 20],

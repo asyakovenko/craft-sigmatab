@@ -750,6 +750,15 @@ public struct SigmaProject: Codable, Equatable, Sendable {
                   (command.previewVersion ?? 0) < MinitabGraphCommand.currentPreviewVersion else { continue }
             try command.validate()
             let run = project.runs[index]
+            if run.minitabCommandLines?.first?.split(whereSeparator: { $0.isWhitespace }).first == "NPLOT" {
+                if let tables = command.restoredBinnedTables(for: run, treeBudget: treeBudget) {
+                    project.runs[index].minitabTables = tables
+                    project.runs[index].minitabGraphs = nil
+                }
+                command.previewVersion = MinitabGraphCommand.currentPreviewVersion
+                project.runs[index].minitabGraphCommand = command
+                continue
+            }
             let source = project.isOutdated(run) ? nil : project.workbook.sheets.first { $0.id == run.worksheetID }
             let preview = command.rebuildPreview(source: source, treeBudget: treeBudget)
             let historicalMarginal = source == nil && run.minitabGraphs?.contains(where: { $0.marginalHistogram == true && $0.xy != nil }) == true
@@ -768,11 +777,24 @@ public struct SigmaProject: Codable, Equatable, Sendable {
                         }
                     }
                 }
-            } else if !preview.graphs.isEmpty { project.runs[index].minitabGraphs = preview.graphs }
+            } else if !preview.graphs.isEmpty, preview.graphs.count >= (run.minitabGraphs?.count ?? 0) {
+                // A missing graph document must not shrink a saved report, even when several titles match.
+                var graphs = preview.graphs
+                // Linked plots can yield only a title when the original worksheet revision is unavailable.
+                if let saved = run.minitabGraphs, saved.count == graphs.count {
+                    for i in graphs.indices where graphs[i] == MinitabProjectGraph(title: saved[i].title) {
+                        graphs[i] = saved[i]
+                    }
+                }
+                project.runs[index].minitabGraphs = graphs
+            }
             if preview.actions.contains(.printForm) { project.runs[index].offersCollectionForm = true }
             if preview.actions.contains(.checklist) { project.runs[index].offersExperimentChecklist = true }
             if preview.actions.contains(.fitScreening) { project.runs[index].offersScreeningModel = true }
-            if !preview.text.isEmpty { project.runs[index].minitabOutputText = preview.text }
+            // Missing output groups can leave only part of the original report available.
+            if !preview.text.isEmpty, preview.text.count >= (run.minitabOutputText?.count ?? 0) {
+                project.runs[index].minitabOutputText = preview.text
+            }
             command.previewVersion = MinitabGraphCommand.currentPreviewVersion
             project.runs[index].minitabGraphCommand = command
         }

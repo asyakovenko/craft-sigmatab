@@ -161,6 +161,57 @@ final class ProbabilityDistributionPlotTests: XCTestCase {
         }
     }
 
+    func testRareDiscreteTailsRetainMassAtFractionalCutoffs() throws {
+        // Sum P(X=k) directly, independently of the cumulative distribution functions.
+        let poisson20 = exp(-1.0) / 2_432_902_008_176_640_000.0
+        var poissonTail = poisson20, term = poisson20
+        for k in 21...45 { term /= Double(k); poissonTail += term }
+        let cases: [(ContinuousDistribution, Double, Double, Double, Double, Double)] = [
+            (.poisson, 1, 0, 19.5, poissonTail, poisson20),
+            (.binomial, 60, 0.5, 59.5, pow(0.5, 60), pow(0.5, 60))
+        ]
+        for (kind, first, second, cutoff, tail, single) in cases {
+            let distribution = ProbabilityDistributionPlot.Distribution(
+                kind: kind, first: first, second: second, third: 0, table: nil, countTrials: false, label: "DPLOT")
+            for (region, bounds, expected) in [(ProbabilityDistributionPlot.Region.right, [cutoff], tail),
+                                                (.middle, [cutoff, cutoff + 1], single)] {
+                let tables = try distribution.tables(shade: .init(region: region, byX: true, values: bounds), cancellation: {})
+                let mass = try XCTUnwrap(tables.last?.rows.first?[2].number)
+                XCTAssertEqual(mass, expected, accuracy: expected * 1e-12)
+            }
+        }
+    }
+
+    func testRareRightTailProbabilitySelectsFirstDiscreteQuantile() throws {
+        // Smallest k with P(X > k) <= 1e-19, from direct sums of the discrete masses.
+        let cases: [(ContinuousDistribution, Double, Double, Bool, Double)] = [
+            (.poisson, 1, 0, false, 20), (.binomial, 100, 0.5, false, 92),
+            (.geometric, 0.5, 1, false, 63), (.geometric, 0.5, 1, true, 64)
+        ]
+        for (kind, first, second, trials, expected) in cases {
+            let distribution = ProbabilityDistributionPlot.Distribution(
+                kind: kind, first: first, second: second, third: 0, table: nil, countTrials: trials, label: "DPLOT")
+            let tables = try distribution.tables(shade: .init(region: .right, byX: false, values: [1e-19]), cancellation: {})
+            XCTAssertEqual(tables.last?.rows.first?[0].number, expected)
+            let plot = try XCTUnwrap(ProbabilityDistributionPlot(tables: tables))
+            XCTAssertEqual(plot.series.first?.points.first { $0.shadedRegion == 1 }?.x, expected)
+        }
+    }
+
+    func testDiscreteQuantilesIncludeExactTailBoundary() throws {
+        let p = pow(0.5, 60.0)
+        for kind in [ContinuousDistribution.geometric, .binomial] {
+            let distribution = ProbabilityDistributionPlot.Distribution(
+                kind: kind, first: kind == .binomial ? 60 : 0.5, second: kind == .binomial ? 0.5 : 1,
+                third: 0, table: nil, countTrials: false, label: "DPLOT")
+            for (probability, expected) in [(p.nextDown, 60.0), (p, 59.0), (p.nextUp, 59.0)] {
+                let shade = ProbabilityDistributionPlot.Shade(region: .right, byX: false, values: [probability])
+                let tables = try distribution.tables(shade: shade, cancellation: {})
+                XCTAssertEqual(tables.last?.rows.first?[0].number, expected)
+            }
+        }
+    }
+
     func testDiscreteGridIncludesFarTailAndPreservesSmallMass() throws {
         for trials in [false, true] {
             let distribution = ProbabilityDistributionPlot.Distribution(

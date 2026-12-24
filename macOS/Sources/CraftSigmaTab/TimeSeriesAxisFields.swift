@@ -4,8 +4,8 @@ import SwiftUI
 struct TimeSeriesAxisFields: View {
     private typealias Unit = TimeSeriesAxis.Unit
 
-    struct Form {
-        enum Mode: String, CaseIterable {
+    struct Form: Codable, Equatable {
+        enum Mode: String, CaseIterable, Codable {
             case index = "Индекс"
             case calendar = "Календарь"
             case clock = "Часы"
@@ -55,6 +55,15 @@ struct TimeSeriesAxisFields: View {
             return .init(scale: .calendar(try .init(units: units, overrides: values, increment: step, monthsInYear: months)))
         }
 
+        mutating func sanitize(for sheet: Worksheet) {
+            let columns = Set(sheet.columns.map(\.id))
+            var seen = Set<String>()
+            stamps = stamps.map { value -> String? in
+                guard let id = value, columns.contains(id), seen.insert(id).inserted else { return nil }
+                return id
+            }
+        }
+
         private func number(_ text: String, field: String) throws -> Int? {
             let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if value.isEmpty { return nil }
@@ -87,7 +96,11 @@ struct TimeSeriesAxisFields: View {
                     ForEach(form.stamps.indices, id: \.self) { index in
                         Picker("Метки \(index + 1)", selection: $form.stamps[index]) {
                             Text("Выберите столбец").tag(String?.none)
-                            ForEach(sheet.columns) { column in
+                            ForEach(sheet.columns.filter { column in
+                                !form.stamps.indices.contains { other in
+                                    other != index && form.stamps[other] == column.id
+                                }
+                            }) { column in
                                 Text("\(column.id)  \(column.name)").tag(Optional(column.id))
                             }
                         }

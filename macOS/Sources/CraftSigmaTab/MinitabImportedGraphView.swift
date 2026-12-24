@@ -18,7 +18,50 @@ struct MinitabImportedGraphView: View {
             Text(graph.title).font(printLayout ? .custom("Helvetica", size: 13).weight(.semibold) : .headline).textSelection(.enabled)
         }
         if let effects = graph.effectPareto { effectParetoChart(effects) }
-        if let tables = graph.tables {
+        if let panels = graph.tables?.compactMap(DotPlot.init(table:)), !panels.isEmpty,
+           panels.count == graph.tables?.count {
+            panelGrid(count: panels.count, layout: panels.first?.panelLayout) { index in
+                DotPlotView(plot: panels[index], accent: .workspaceAccent, brushing: brushing)
+            }
+        } else if let tables = graph.tables, let contour = ContourPlot.plots(in: tables).first,
+                  contour.index == 0, contour.plot.tableCount == tables.count {
+            ContourPlotView(plot: contour.plot, allowSave: !printLayout)
+        } else if let tables = graph.tables, let spatial = ScatterPlot3D.plots(in: tables).first,
+                  spatial.index == 0, spatial.plot.tableCount == tables.count {
+            ScatterPlot3DView(plot: spatial.plot, allowSave: !printLayout)
+        } else if let tables = graph.tables, !tables.isEmpty,
+                  tables.allSatisfy({ $0.section == TaguchiAnalysis.signalPlotSection }) {
+            TaguchiSignalPlots(tables: tables, showTitle: graph.title.isEmpty)
+        } else if let tables = graph.tables, let settings = tables.first,
+                  tables.count > 1,
+                  (settings.section == RawEffectsPlot.optionsSection && settings.rows.first?.count == 6
+                      && settings.rows.first?[1].text == "MAIN")
+                  || (settings.section == TaguchiAnalysis.interactionMatrixSection && !settings.rows.isEmpty
+                      && settings.rows.allSatisfy { $0.count == 2 }),
+                  tables.dropFirst().allSatisfy({ $0.section == RawEffectsPlot.panelSection && $0.headers.count == 3
+                      && !$0.rows.isEmpty && $0.rows.allSatisfy { $0.count == 3 } }) {
+            FactorialEffectsPlotView(tables: Array(tables.dropFirst()), settings: settings)
+        } else if let tables = graph.tables, tables.count == 1, let plot = ParallelCoordinates(table: tables[0]) {
+            if printLayout {
+                ForEach(Array(ParallelCoordinatesView.pages(plot).enumerated()), id: \.offset) { _, page in
+                    page
+                }
+            } else {
+                ParallelCoordinatesView(plot: plot)
+            }
+        } else if let tables = graph.tables, tables.count == 1,
+                  let area = tables[0].stackedAreaPlot, let facet = area.facets.first {
+            TimeSeriesFigure(result: area, facet: facet, charts: [Array(area.series.indices)],
+                             brushing: brushing, highlightedRows: highlightedRows)
+        } else if let tables = graph.tables, tables.count == 1, let pie = PieChart(table: tables[0]) {
+            PieChartView(chart: pie, accent: .workspaceAccent)
+        } else if let tables = graph.tables, let matrix = CorrelationMatrixPlot(tables: tables) {
+            ScatterPlotMatrix(correlation: matrix)
+        } else if let tables = graph.tables, let bubble = BubblePlot.panels(in: tables).first?.plot {
+            MarginalPlotView(plot: bubble.scatter, accent: .workspaceAccent, bubbles: bubble, brushing: brushing)
+        } else if let tables = graph.tables, let scatter = MarginalPlot(tables: tables) {
+            MarginalPlotView(plot: scatter, accent: .workspaceAccent, brushing: brushing)
+        } else if let tables = graph.tables {
             ForEach(tables.indices, id: \.self) { index in
                 let table = tables[index]
                 if let title = table.title {
@@ -36,7 +79,8 @@ struct MinitabImportedGraphView: View {
         if let paired = graph.pairedDependence {
             TreeNetPairedDependenceView(plot: paired)
         } else if let tables = graph.ecdfTables, let ecdf = EmpiricalCDF(tables: tables) {
-            EmpiricalCDFView(plot: ecdf, inputs: ecdf.xAxisLabel.map { [$0] } ?? [], brushing: nil)
+            EmpiricalCDFView(plot: ecdf, inputs: ecdf.xAxisLabel.map { [$0] } ?? [], brushing: nil,
+                             chartHeight: printLayout ? 220 : 280)
         } else if let distribution = graph.distributionPlot {
             ForEach(distribution.subtitles.indices, id: \.self) { Text(distribution.subtitles[$0]).font(.subheadline) }
             ProbabilityDistributionPlotView(plot: .init(imported: distribution), shadeLabels: distribution.shadeLabels)
@@ -65,6 +109,16 @@ struct MinitabImportedGraphView: View {
         } else if let xy = graph.xy {
             if xy.separatePanels == true, xy.series.count > 1 {
                 diagnosticPanels(xy)
+            } else if xy.connected && (xy.equalityLine == true || xy.referenceY == 1) {
+                diagnosticsChart(xy, samples: xy.series)
+                    .chartXScale(range: .plotDimension(padding: 14))
+                    .chartXAxis {
+                        AxisMarks(values: .automatic(desiredCount: 5)) {
+                            AxisGridLine()
+                            AxisTick()
+                            AxisValueLabel(anchor: .top)
+                        }
+                    }
             } else {
                 diagnosticsChart(xy, samples: xy.series)
             }
@@ -161,6 +215,10 @@ struct MinitabImportedGraphView: View {
                      opacity: Double(value & 255) / 255)
     }
 
+    static func needsPagination(_ graph: MinitabProjectGraph) -> Bool {
+        graph.ecdfTables != nil || !(marginalReferenceRows(graph) ?? []).isEmpty
+    }
+
     static func marginalReferenceRows(_ graph: MinitabProjectGraph) -> [(text: String, color: Color)]? {
         guard let plot = MarginalPlot(importedGraph: graph) else { return nil }
         let view = MarginalPlotView(plot: plot, accent: .accentColor,
@@ -188,24 +246,50 @@ struct MinitabImportedGraphView: View {
         let xs = points.map(\.x), ys = points.map(\.y)
         let xDomain = (xs.min() ?? 0)...(xs.max() ?? 1)
         let yDomain = (ys.min() ?? 0)...(ys.max() ?? 1)
-        let panels = HStack(alignment: .top, spacing: 16) {
-            ForEach(plot.series, id: \.label) { sample in
-                VStack(alignment: .leading) {
-                    Text(sample.label).font(.subheadline)
-                    if xDomain.lowerBound < xDomain.upperBound, yDomain.lowerBound < yDomain.upperBound {
-                        diagnosticsChart(plot, samples: [sample])
-                            .chartXScale(domain: xDomain)
-                            .chartYScale(domain: yDomain)
-                    } else {
-                        diagnosticsChart(plot, samples: [sample])
+        func panel(_ sample: MinitabProjectGraph.XY.Series) -> some View {
+            VStack(alignment: .leading) {
+                Text(sample.label).font(.subheadline)
+                if plot.connected, xDomain.lowerBound < xDomain.upperBound, yDomain.lowerBound < yDomain.upperBound {
+                    diagnosticsChart(plot, samples: [sample])
+                        .chartXScale(domain: xDomain, range: .plotDimension(padding: 12))
+                        .chartYScale(domain: yDomain, range: .plotDimension(padding: 6))
+                        .chartXAxis {
+                            AxisMarks(values: .automatic(desiredCount: 3)) {
+                                AxisGridLine()
+                                AxisTick()
+                                AxisValueLabel(anchor: .top, collisionResolution: .greedy)
+                            }
+                        }
+                } else if xDomain.lowerBound < xDomain.upperBound, yDomain.lowerBound < yDomain.upperBound {
+                    diagnosticsChart(plot, samples: [sample])
+                        .chartXScale(domain: xDomain)
+                        .chartYScale(domain: yDomain)
+                } else {
+                    diagnosticsChart(plot, samples: [sample])
+                }
+            }
+            .frame(minWidth: 220, maxWidth: .infinity)
+        }
+        return Group {
+            if plot.connected {
+                Grid(horizontalSpacing: 16, verticalSpacing: 12) {
+                    ForEach(Array(stride(from: 0, to: plot.series.count, by: 2)), id: \.self) { index in
+                        GridRow {
+                            panel(plot.series[index])
+                            if index + 1 < plot.series.count { panel(plot.series[index + 1]) }
+                        }
                     }
                 }
-                .frame(minWidth: 220, maxWidth: .infinity)
+                ForEach(plot.footnotes ?? [], id: \.self) { Text(verbatim: $0).font(.caption) }
+            } else {
+                let panels = HStack(alignment: .top, spacing: 16) {
+                    ForEach(plot.series, id: \.label) { panel($0) }
+                }
+                ViewThatFits(in: .horizontal) {
+                    panels
+                    ScrollView(.horizontal) { panels }
+                }
             }
-        }
-        return ViewThatFits(in: .horizontal) {
-            panels
-            ScrollView(.horizontal) { panels }
         }
     }
 
@@ -236,7 +320,8 @@ struct MinitabImportedGraphView: View {
                         LineMark(x: .value(plot.xAxis, point.x), y: .value(plot.yAxis, point.y),
                                  series: .value("Выборка", series.label))
                             .foregroundStyle(by: .value("Выборка", series.label))
-                    } else {
+                    }
+                    if !plot.connected || series.points.count == 1 || plot.separatePanels == true {
                         PointMark(x: .value(plot.xAxis, point.x), y: .value(plot.yAxis, point.y))
                             .foregroundStyle(by: .value("Выборка", series.label))
                             .symbolSize(12)
@@ -247,7 +332,7 @@ struct MinitabImportedGraphView: View {
         .chartXAxisLabel(plot.xAxis)
         .chartYAxisLabel(plot.yAxis)
         .chartLegend(samples.count > 1 ? .visible : .hidden)
-        .frame(minHeight: 260)
+        .frame(minHeight: plot.connected && plot.separatePanels == true && plot.series.count > 2 ? 210 : 260)
     }
 
     private func effectParetoChart(_ plot: MinitabProjectGraph.EffectPareto) -> some View {
@@ -286,10 +371,23 @@ struct MinitabImportedGraphView: View {
     private func probabilityChart(_ plot: MinitabProjectGraph.ProbabilityPlot, height: CGFloat = 240) -> some View {
         let levels = [0.01, 0.05, 0.10, 0.25, 0.50, 0.75, 0.90, 0.95, 0.99]
         let distribution = GroupedProbabilityPlot.Distribution.normal
-        let ticks = levels.map { distribution.score($0) }
+        let ticks = plot.yScale?.ticks ?? levels.map { distribution.score($0) }
         return VStack(alignment: .leading, spacing: 8) {
             Text("Нормальный вероятностный график").font(.subheadline)
-            Chart {
+            let chart = Chart {
+                if let limits = plot.limits, limits.lower.count == plot.fit.count, limits.upper.count == plot.fit.count {
+                    ForEach(plot.fit.indices, id: \.self) { index in
+                        let low = limits.lower[index], high = limits.upper[index]
+                        LineMark(x: .value(plot.xAxis, low.x), y: .value("Процент", low.score),
+                                 series: .value("Граница", "Нижняя"))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            .foregroundStyle(.secondary)
+                        LineMark(x: .value(plot.xAxis, high.x), y: .value("Процент", high.score),
+                                 series: .value("Граница", "Верхняя"))
+                            .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 ForEach(plot.fit.indices, id: \.self) { index in
                     let point = plot.fit[index]
                     LineMark(x: .value(plot.xAxis, point.x), y: .value("Процент", point.score))
@@ -301,20 +399,36 @@ struct MinitabImportedGraphView: View {
                         .accessibilityValue(distribution.probability(point.score).formatted(.percent))
                 }
             }
+            Group {
+                if let x = plot.xScale, let y = plot.yScale {
+                    chart.chartXScale(domain: x.lower...x.upper)
+                        .chartYScale(domain: y.lower...y.upper)
+                        .chartXAxis {
+                            AxisMarks(values: x.ticks) { tick in
+                                if x.grid { AxisGridLine() }
+                                AxisTick()
+                                AxisValueLabel(anchor: tick.index == x.ticks.count - 1 ? .topTrailing : .top)
+                            }
+                        }
+                        .chartPlotStyle { $0.clipped() }
+                } else {
+                    chart.chartXScale(domain: .automatic(includesZero: false))
+                }
+            }
             .chartXAxisLabel(plot.xAxis)
             .chartYAxisLabel("Процент")
             .chartYAxis {
                 AxisMarks(position: .leading, values: ticks) { tick in
-                    AxisGridLine()
+                    if plot.yScale?.grid != false { AxisGridLine() }
                     AxisTick()
                     AxisValueLabel {
-                        if let score = tick.as(Double.self), let index = ticks.firstIndex(of: score) {
-                            Text(levels[index].formatted(.percent))
+                        if let score = tick.as(Double.self) {
+                            Text(distribution.probability(score).formatted(.percent.precision(.fractionLength(0...4))))
                         }
                     }
                 }
             }
-            .frame(height: height)
+            .frame(height: max(height, CGFloat(ticks.count) * 19 + 40))
         }
     }
 
@@ -741,7 +855,7 @@ private struct ImportedTimeSeriesChart: View {
         } else if series.positions != nil {
             chart
         } else {
-            chart.chartXAxis {
+            chart.chartXScale(domain: -0.5...(Double(series.values.count) - 0.5)).chartXAxis {
                 AxisMarks(values: Array(stride(from: 0, to: series.values.count, by: max(1, (series.values.count + 5) / 6)))) { tick in
                     AxisTick()
                     if let index = tick.as(Int.self), series.stamps.indices.contains(index) {

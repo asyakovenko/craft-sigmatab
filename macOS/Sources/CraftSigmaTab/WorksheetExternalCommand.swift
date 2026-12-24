@@ -43,9 +43,12 @@ enum WorksheetExternalCommand {
                 reply.append(chunk)
             }
             process.waitUntilExit()
-            let result = String(decoding: reply, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Strip only osascript's final LF, even when the reply ends in CR.
+            if reply.last == 0x0a { reply.removeLast() }
+            let result = String(decoding: reply, as: UTF8.self)
             guard process.terminationStatus == 0 else {
-                throw SigmaError.invalid(result.isEmpty ? "Приложение не выполнило команду." : result)
+                let message = result.trimmingCharacters(in: .whitespacesAndNewlines)
+                throw SigmaError.invalid(message.isEmpty ? "Приложение не выполнило команду." : message)
             }
             return result
         }.value

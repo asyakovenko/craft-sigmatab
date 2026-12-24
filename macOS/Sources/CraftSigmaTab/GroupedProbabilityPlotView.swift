@@ -5,6 +5,7 @@ import SwiftUI
 struct GroupedProbabilityPlotView: View {
     let plot: GroupedProbabilityPlot
     let brushing: GraphBrushing?
+    let printedResultTitle: String?
     @State private var brushingEnabled = false
 
     var body: some View {
@@ -25,7 +26,7 @@ struct GroupedProbabilityPlotView: View {
         let activeBrush = sourceRows.isEmpty ? nil : brushing
         let dense = plot.groups.reduce(0) { $0 + $1.fit.points.count } > 600
         VStack(alignment: .leading, spacing: 10) {
-            Text(plot.title).font(.headline)
+            if printedResultTitle != plot.title { Text(plot.title).font(.headline) }
             let level = plot.confidence.map { " · " + $0.formatted(.percent) + " ДИ" } ?? ""
             let position = plot.position == .medianRank ? "" : " · " + plot.position.rawValue
             Text(plot.distribution.title + level + position).font(.caption).foregroundStyle(.secondary)
@@ -122,7 +123,7 @@ struct GroupedProbabilityPlotView: View {
                     }
                 }
             }
-            .frame(height: 275)
+            .frame(height: printedResultTitle == nil ? 275 : 235)
             AnalysisResultsTable(header: ["Группа", "N"] + plot.distribution.parameterHeaders + ["AD", "p"],
                                  rows: plot.groups.map { group in
                 let fit = group.fit

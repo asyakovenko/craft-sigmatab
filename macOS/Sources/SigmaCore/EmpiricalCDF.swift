@@ -633,7 +633,8 @@ public struct EmpiricalCDF {
         return safeForExport(tables) ? tables : nil
     }
 
-    static func tables(columns: [Column], groups: [Column], frequency: Column?, scale: Scale, fit: Fit?,
+    static func tables(columns: [Column], groups: [Column], frequency: Column?, scale: Scale, fit requestedFit: Fit?,
+                       automaticNormalFit: Bool,
                        parameters: [Double?]?, omitMissing: Bool, selectedRows: IndexSet?, referenceRequests: [ReferenceRequest] = [],
                        graphTitle: String? = nil, xAxisLabel: String? = nil, yAxisLabel: String? = nil,
                        subtitles: [String] = [], footnotes: [String] = [], xReferenceLines: [Double] = [], yReferenceLines: [Double] = [], majorGrid: Bool = true, noFrame: Bool = false,
@@ -643,6 +644,7 @@ public struct EmpiricalCDF {
                        axisDisplays: [MarginalPlot.AxisDisplay?] = [nil, nil, nil, nil],
                        panelSourceGroups: [(Column, Cell)] = [],
                        cancellation: () throws -> Void) throws -> [MinitabProjectTable] {
+        let fit = automaticNormalFit ? .normal : requestedFit
         guard groups.count <= 3, panelSourceGroups.count <= 3,
               Set((groups + panelSourceGroups.map(\.0)).map(\.id)).count == groups.count + panelSourceGroups.count else { throw Statistics.rangeError }
         let formats = Set(columns.map { $0.kind == .dateSerial ? ($0.dateDisplay ?? .dateTime).rawValue : "" })
@@ -748,7 +750,10 @@ public struct EmpiricalCDF {
                     let scaled = difference.isFinite ? difference * weight : x * weight - center * weight
                     return hypot(sum, scaled)
                 }
-                guard center.isFinite, s.isFinite, s > 0 else { throw Statistics.rangeError }
+                guard center.isFinite, s.isFinite, s > 0 else {
+                    if automaticNormalFit { return [empirical] }
+                    throw Statistics.rangeError
+                }
                 summary = .init(count: cumulative, mean: center, standardDeviation: s)
                 model = { erfc(-ContinuousDistribution.standardize($0, location: center, scale: s) / sqrt(2)) / 2 }
                 quantile = { center.addingProduct(s, Statistics.normalQuantile($0)) }

@@ -4,6 +4,31 @@ import XCTest
 
 @MainActor
 final class CARTValidationFormTests: XCTestCase {
+    func testPredictionOnlyPrefillsAnUnambiguousColumn() {
+        let first = Column(id: "C1", name: "Age", kind: .numeric, values: [.number(20)])
+        let second = Column(id: "C2", name: "AGE", kind: .numeric, values: [.number(60)])
+        let blank = Column(id: "C3", name: " ", kind: .numeric, values: [.number(10)])
+        XCTAssertEqual(CARTPredictionDialog.defaultColumn(named: "age", among: [first]), "C1")
+        XCTAssertEqual(CARTPredictionDialog.defaultColumn(named: "Age", among: [first, second]), "")
+        XCTAssertEqual(CARTPredictionDialog.defaultColumn(named: "Age", among: [second, first]), "")
+        XCTAssertEqual(CARTPredictionDialog.defaultColumn(named: "Weight", among: [first]), "")
+        XCTAssertEqual(CARTPredictionDialog.defaultColumn(named: " ", among: [blank]), "")
+    }
+
+    func testPredictionChecksDataLengthBeforeClosingDialog() {
+        let x = Column(id: "C3", name: "X", kind: .numeric, values: [.number(1), .missing, .number(3)])
+        var y = Column(id: "C1", name: "Y", kind: .numeric, values: [.number(2), .missing, .missing])
+        let invalid = CARTPredictionDialog.columnRequest([x, y])
+        XCTAssertNil(invalid.clauses)
+        XCTAssertEqual(invalid.issue, "Выберите столбцы одинаковой длины. Число строк в C3 — 3, в C1 — 1.")
+        y = Column(id: "C1", name: "Y", kind: .numeric, values: y.values, storedRowCount: 3)
+        let valid = CARTPredictionDialog.columnRequest([x, y])
+        XCTAssertNil(valid.issue)
+        XCTAssertEqual(valid.clauses, ["CPREDICTORS C3 C1"])
+        let empty = Column(id: "C4", name: "Z", kind: .numeric, values: [.missing])
+        XCTAssertNil(CARTPredictionDialog.columnRequest([empty]).clauses)
+    }
+
     func testWorksheetIDsFromTheFormRunAndStoreValidationAssignments() throws {
         let testLabel = Cell.text("O'Neil; test #2")
         let rows = 0..<12

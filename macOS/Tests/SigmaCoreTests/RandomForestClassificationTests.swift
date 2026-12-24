@@ -2,6 +2,46 @@ import XCTest
 @testable import SigmaCore
 
 final class RandomForestClassificationTests: XCTestCase {
+    func testImportedForestROCAndLiftKeepRepeatedCoordinates() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
+            throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let plots = project.runs.compactMap(\.minitabGraphCommand).flatMap {
+            $0.rebuildPreview(source: project.workbook.sheets.first, treeBudget: .init()).graphs
+        }.filter { $0.title.hasPrefix("Fill State =") }.compactMap(\.xy)
+        XCTAssertEqual(plots.count, 9)
+        XCTAssertTrue(plots.allSatisfy { $0.isValid && $0.connected && $0.series.count == 1 })
+        XCTAssertEqual(plots.flatMap { $0.series.map { $0.points.count } }, [201, 201, 201, 202, 202, 202, 202, 202, 202])
+        XCTAssertTrue(plots.prefix(6).allSatisfy { $0.equalityLine == true && $0.referenceY == nil })
+        XCTAssertTrue(plots.suffix(3).allSatisfy { $0.equalityLine != true && $0.referenceY == 1 })
+        var roc = try XCTUnwrap(plots.first)
+        let points = try XCTUnwrap(roc.series.first?.points)
+        XCTAssertEqual(points.prefix(2).map(\.x), [0, 0])
+        XCTAssertEqual(points.dropFirst().first?.y, 0.035175879396984924)
+        roc.equalityLine = nil
+        XCTAssertFalse(roc.isValid)
+    }
+
+    func testImportedCARTClassificationPreservesTrainingAndTestCurves() throws {
+        guard let path = ProcessInfo.processInfo.environment["MINITAB_CART_CLASSIFICATION_PROJECT"] else {
+            throw XCTSkip("Set MINITAB_CART_CLASSIFICATION_PROJECT to HeartDiseaseBinary-ModelOps.MPX")
+        }
+        let project = try WorkbookReading.openProject(URL(fileURLWithPath: path))
+        let plots = project.runs.compactMap(\.minitabGraphCommand).flatMap {
+            $0.rebuildPreview(source: project.workbook.sheets.first, treeBudget: .init()).graphs
+        }.compactMap(\.xy)
+        XCTAssertEqual(plots.count, 4)
+        let cost = try XCTUnwrap(plots.first)
+        XCTAssertEqual(cost.referenceX, 4)
+        XCTAssertEqual(cost.series.first?.points.first?.x, 2)
+        XCTAssertEqual(cost.series.first?.points.last?.x, 21)
+        XCTAssertEqual(plots.dropFirst().map { $0.series.map { $0.points.count } }, [[5, 36], [5, 36], [6, 37]])
+        XCTAssertTrue(plots.dropFirst().allSatisfy { $0.series.map(\.label) == ["Training", "Test"] })
+        XCTAssertEqual(plots.filter { $0.equalityLine == true }.count, 2)
+        XCTAssertEqual(plots.last?.referenceY, 1)
+    }
+
     func testPredictsFromOfficialInjectionProcessClassificationForest() throws {
         guard let path = ProcessInfo.processInfo.environment["MINITAB_MARS_PROJECT"] else {
             throw XCTSkip("Set MINITAB_MARS_PROJECT to InjectionProcessMultipleResponses.MPX")

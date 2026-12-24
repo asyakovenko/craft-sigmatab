@@ -4,6 +4,35 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class ResultOutputExportTests: XCTestCase {
+    func testNoteExportKeepsLiteralTextAndRejectsExtraContent() throws {
+        let text = "Партия <A> & B #1; {тест}"
+        var note = AnalysisRun(title: "Примечание", worksheet: "Лист", inputs: [], metrics: [])
+        note.minitabOutputText = [text]
+        let parts = try ResultOutputExport.prepare(note, source: .removed)
+        XCTAssertEqual(parts, [.text("Лист"), .text("Исходный лист удалён"), .text("Примечание"), .text(text)])
+        note.minitabCommandLines = ["DESCRIBE C1"]
+        XCTAssertThrowsError(try ResultOutputExport.prepare(note, source: .current))
+    }
+
+    func testExecTraceExportsOnlySelectedLinesAfterProjectRoundTrip() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lines = ["NOTE Пример <A> & B {1}", "PRINT C1. # hidden", "NOECHO."]
+        try (["ECHO."] + lines + ["NOTE Other"]).joined(separator: "\n").write(
+            to: root.appendingPathComponent("Test.MTB"), atomically: false, encoding: .utf8)
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Test")
+        let result = try SessionCommands.execute("EXECUTE 'Test'.", workbook: book, sheetID: 0, execDirectory: root)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let reopened = try SigmaProject.decode(project.encode())
+        var trace = try XCTUnwrap(reopened.runs.last)
+        let parts = try ResultOutputExport.prepare(trace, source: .current)
+        XCTAssertEqual(parts, [.text(trace.worksheet), .text("Выполнение Exec — Test.MTB")] + lines.map(ResultOutputExport.Part.text))
+        trace.minitabCommandLines = ["DESCRIBE C1"]
+        XCTAssertThrowsError(try ResultOutputExport.prepare(trace, source: .current))
+    }
+
     func testTwoVariancesExportsCompleteResultsAfterProjectRoundTrip() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_TWO_VARIANCES_SAMPLES"] else {
             throw XCTSkip("MINITAB_TWO_VARIANCES_SAMPLES is not set")
@@ -1044,6 +1073,94 @@ final class ResultOutputExportTests: XCTestCase {
         XCTAssertEqual(tables[0].rows.last?.last, .number(1831))
         let tests = try XCTUnwrap(tables.first { $0.title == "Проверка гипотезы о независимости" })
         XCTAssertEqual(try XCTUnwrap(tests.rows[0][1].number), 5.810452076, accuracy: 1e-6)
+    }
+
+
+    func testPlainTextKeepsMinitabTextOutputWithoutDuplicatingHeader() throws {
+        let literal = "Партия <A> & B #1; {тест}"
+        var note = AnalysisRun(title: "Примечание", worksheet: "Лист", inputs: [], metrics: [])
+        note.minitabOutputText = [literal]
+        XCTAssertEqual(try ResultOutputExport.plainText(note), "Лист\nПримечание\n\(literal)")
+        XCTAssertEqual(try ResultOutputExport.plainText(note, source: .removed),
+                       "Лист\nИсходный лист удалён\nПримечание\n\(literal)")
+        let trace = ["NOTE Пример <A> & B {1}", "PRINT C1. # hidden", "NOECHO."]
+        var exec = AnalysisRun(title: "Выполнение Exec — Test.MTB", worksheet: "Данные", inputs: [], metrics: [])
+        exec.minitabOutputText = trace
+        XCTAssertEqual(try ResultOutputExport.plainText(exec),
+                       (["Данные", "Выполнение Exec — Test.MTB"] + trace).joined(separator: "\n"))
+        exec.minitabCommandLines = ["DESCRIBE C1"]
+        XCTAssertThrowsError(try ResultOutputExport.plainText(exec))
+    }
+
+    func testPlainTextRendersPrintTablesOnceWithoutHeadingOrGraphics() throws {
+        let book = try DelimitedWorkbook.read(Data("A,B\n1,3\n2,*\n".utf8), name: "Data")
+        let setup = try SessionCommands.execute("COPY C1-C2 M1.\nLET K2 = 5\nNAME M1 \"Pair\" K2 \"Scale\".",
+                                                workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(setup.issue)
+        let result = try SessionCommands.execute("PRINT C2 \"Pair\" \"scale\" C1.",
+                                                 workbook: setup.workbook, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let expected = ([run.worksheet, run.title, run.inputs.joined(separator: " · ")] + [
+            "M1 · Pair", "1\t2", "1\t3", "2\t*",
+            "K2 · Scale", "5",
+            "B\tA", "3\t1", "*\t2"
+        ]).joined(separator: "\n")
+        let text = try ResultOutputExport.plainText(run)
+        XCTAssertEqual(text, expected)
+        XCTAssertFalse(text.contains(ResultOutputExport.tablesHeading))
+        XCTAssertEqual(text.components(separatedBy: "M1 · Pair").count - 1, 1)
+    }
+
+    func testPlainTextRendersOrdinaryStatisticsOnceAndOmitsGraph() throws {
+        let run = try describe("DESCRIBE C1;\nGHISTOGRAM.")
+        let parts = try ResultOutputExport.prepare(run, source: .current)
+        XCTAssertTrue(parts.contains { if case .graph = $0 { return true }; return false })
+        let table = try XCTUnwrap(run.minitabTables?.first)
+        let expected = ([run.worksheet, run.title, run.inputs.joined(separator: " · "), ResultOutputExport.tablesHeading,
+                         table.headers.joined(separator: "\t")]
+            + table.rows.map { $0.map(\.text).joined(separator: "\t") }).joined(separator: "\n")
+        let text = try ResultOutputExport.plainText(run)
+        XCTAssertEqual(text, expected)
+        XCTAssertEqual(text.components(separatedBy: run.title).count - 1, 1)
+    }
+
+    func testPlainTextRendersQuickSummaryMetricsAndRejectsUnsupportedRun() throws {
+        let metrics = [AnalysisMetric("Наблюдения (N)", 5), AnalysisMetric("Среднее", 12)]
+        let run = AnalysisRun(title: DescriptiveStatistics.title, worksheet: "Лист", inputs: ["Измерение"], metrics: metrics)
+        let expected = ["Лист", DescriptiveStatistics.title, "Измерение", "Наблюдения (N)\t5", "Среднее\t12"].joined(separator: "\n")
+        XCTAssertEqual(try ResultOutputExport.plainText(run), expected)
+        var damaged = run
+        damaged.minitabOutputText = ["Лишний текст"]
+        XCTAssertThrowsError(try ResultOutputExport.plainText(damaged))
+    }
+
+    func testPlainTextIncludesWriteRows() throws {
+        let run = try describe("WRITE 10 20 30.")
+        XCTAssertEqual(try ResultOutputExport.plainText(run), run.worksheet + "\nОтображение данных (WRITE)\n10\t20\t30")
+    }
+
+    func testMultilineTextSurvivesTwoProjectOpeningsAndPlainTextExport() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Лист")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sigmatab")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let lines = ["Первая строка", "", "", "  Строка с отступом\nпродолжение  ", ""]
+        let runs = ["Выполнение Exec — Test.MTB", SessionCommands.writeTitle].map { title in
+            var run = AnalysisRun(title: title, worksheet: "Лист", inputs: [], metrics: [])
+            run.minitabOutputText = lines
+            return run
+        }
+        var project = SigmaProject(workbook: book, runs: runs)
+        for _ in 0..<2 {
+            try project.encode().write(to: file, options: .atomic)
+            project = try WorkbookReading.openProject(file)
+            XCTAssertEqual(project.runs.count, runs.count)
+            for (restored, original) in zip(project.runs, runs) {
+                XCTAssertEqual(restored.minitabOutputText, lines)
+                XCTAssertEqual(try ResultOutputExport.plainText(restored),
+                               (["Лист", original.title] + lines).joined(separator: "\n"))
+            }
+        }
     }
 
     private func describe(_ command: String) throws -> AnalysisRun {

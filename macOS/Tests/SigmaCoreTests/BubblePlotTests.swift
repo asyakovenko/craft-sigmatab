@@ -70,6 +70,16 @@ final class BubblePlotTests: XCTestCase {
         XCTAssertEqual(bubbles.points.map(\.row), [1, 3])
         XCTAssertEqual(bubbles.scatter.observationRows, [1, 3])
         XCTAssertEqual(bubbles.points.map(\.value), [2, 8])
+        for (width, height) in [(720.0, 270.0), (240.0, 420.0)] {
+            let scale = bubbles.diameterScale(width: width, height: height)
+            XCTAssertGreaterThan(scale, 0)
+            for (point, size) in zip(bubbles.scatter.points, bubbles.points) {
+                let radius = scale * bubbles.diameterFraction(size) / 2
+                let x = bubbles.x.position(point.x), y = bubbles.y.position(point.y)
+                XCTAssertLessThanOrEqual(radius, width * min(x, 1 - x) + 1e-10)
+                XCTAssertLessThanOrEqual(radius, height * min(y, 1 - y) + 1e-10)
+            }
+        }
         XCTAssertEqual(bubbles.diameterFraction(bubbles.points[1]), 0.20, accuracy: 1e-12)
         XCTAssertEqual(bubbles.diameterFraction(bubbles.points[0]), 0.10, accuracy: 1e-12)
     }
@@ -108,9 +118,21 @@ final class BubblePlotTests: XCTestCase {
         XCTAssertEqual(second.diameterFraction(try XCTUnwrap(second.points.first)), 0.15, accuracy: 1e-12)
         XCTAssertEqual(second.x.position(10), 0.5, accuracy: 1e-12)
 
+        // The largest bubble is in A. B alone could use a larger scale.
+        let automatic = try SessionCommands.execute("BUBBLEPLOT C2*C1;\nBSIZE C3;\nPANEL C5.",
+                                                    workbook: book, sheetID: 0)
+        let grouped = BubblePlot.panels(in: try XCTUnwrap(automatic.reports.first?.minitabTables))
+        let scales = grouped.map { $0.plot.diameterScale(width: 720, height: 270) }
+        XCTAssertEqual(scales.count, 2)
+        let shared = try XCTUnwrap(scales.first)
+        XCTAssertGreaterThan(shared, 0)
+        XCTAssertLessThan(shared, 720)
+        XCTAssertEqual(scales.last, shared)
+
         let absolute = try SessionCommands.execute("BUBBLEPLOT C2*C1;\nBSIZE C3;\nNOSCALE;\nEXCLUDE;\nROWS 1.",
                                                   workbook: book, sheetID: 0)
         let direct = try XCTUnwrap(BubblePlot.panels(in: absolute.reports.first?.minitabTables ?? []).first?.plot)
+        XCTAssertEqual(direct.diameterScale(width: 720, height: 270), 720)
         XCTAssertEqual(direct.points.map(\.row), [2, 3, 4])
         XCTAssertEqual(direct.scatter.observationRows, [2, 3, 4])
         XCTAssertEqual(direct.diameterFraction(try XCTUnwrap(direct.points.first)), 0.25, accuracy: 1e-12)

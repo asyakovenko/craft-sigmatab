@@ -35,7 +35,7 @@ struct AssistantControlComparisonWindow: View {
                 }
                 if stacked {
                     inputs($before, heading: "Данные")
-                    choose("Столбец этапов", selection: $stage, from: columns.filter { $0.id != before.response })
+                    AssistantColumnPicker(title: "Столбец этапов", selection: $stage, candidates: columns.filter { $0.id != before.response })
                 } else {
                     HStack(alignment: .top, spacing: 16) {
                         GroupBox("До") { inputs($before, heading: "До") }
@@ -73,7 +73,7 @@ struct AssistantControlComparisonWindow: View {
     private func inputs(_ selection: Binding<Selection>, heading: String) -> some View {
         let field = kind == .proportion ? "Дефектные изделия" : kind == .defects ? "Число дефектов" : "Измерения"
         return VStack(alignment: .leading, spacing: 10) {
-            choose(field, selection: selection.response, from: numeric)
+            AssistantColumnPicker(title: field, selection: selection.response, candidates: numeric)
                 .accessibilityLabel("\(heading) · \(field)")
             if kind.needsSize {
                 Picker("Подгруппы", selection: selection.usesSizeColumn) {
@@ -83,7 +83,7 @@ struct AssistantControlComparisonWindow: View {
                 .accessibilityLabel("\(heading) · Подгруппы")
                 if selection.wrappedValue.usesSizeColumn {
                     let candidates = (kind.usesCounts ? numeric : columns).filter { $0.id != selection.wrappedValue.response }
-                    choose(kind.usesCounts ? "Размеры" : "Идентификаторы", selection: selection.sizeColumn, from: candidates)
+                    AssistantColumnPicker(title: kind.usesCounts ? "Размеры" : "Идентификаторы", selection: selection.sizeColumn, candidates: candidates)
                         .accessibilityLabel("\(heading) · Столбец подгрупп")
                 } else {
                     TextField("Размер подгруппы", text: selection.size)
@@ -92,13 +92,6 @@ struct AssistantControlComparisonWindow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func choose(_ title: String, selection: Binding<String?>, from candidates: [Column]) -> some View {
-        Picker(title, selection: selection) {
-            Text("Выберите столбец").tag(nil as String?)
-            ForEach(candidates) { Text("\($0.id) · \($0.name)").tag(Optional($0.id)) }
-        }
     }
 
     private func reset() {

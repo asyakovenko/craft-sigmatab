@@ -113,9 +113,17 @@ struct MinitabEmpiricalCDFDocument: Decodable {
               !rawX.isEmpty, rawX.count <= WorkbookReading.maxCells / count,
               let selectedRows = model.Rows.indices(in: rawX.count, allowingAllRows: true) else { return nil }
         var remainingRows = Set(selectedRows.filter { Self.isValue(rawX[$0]) })
+        // ModelDist is zero even for nonnormal fits. Verify the saved curve before accepting its label.
+        let family: ContinuousDistribution
+        switch subtitles.first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "exponential": family = .exponential
+        case "weibull": family = .weibull
+        case "lognormal": family = .lognormal
+        default: family = .normal
+        }
         var series: [EmpiricalCDF.Series] = []
         for index in 0..<count {
-            guard let curve = curve(index, model: model, name: names[index], rawX: rawX, remainingRows: &remainingRows) else { return nil }
+            guard let curve = curve(index, model: model, family: family, name: names[index], rawX: rawX, remainingRows: &remainingRows) else { return nil }
             series.append(curve)
         }
         guard remainingRows.isEmpty else { return nil }
@@ -136,14 +144,14 @@ struct MinitabEmpiricalCDFDocument: Decodable {
         return labels.map { heading + " = " + $0 }
     }
 
-    private func curve(_ index: Int, model: FigureData.Model, name: String, rawX: [Double],
+    private func curve(_ index: Int, model: FigureData.Model, family: ContinuousDistribution, name: String, rawX: [Double],
                        remainingRows: inout Set<Int>) -> EmpiricalCDF.Series? {
         let steps = model.XYZColumns[0], fitted = model.XYZColumns[1], observations = model.XYZColumns[2]
         let parameters = model.Parameters[index]
         guard let x = steps.XCols[index].values.NumericData, let y = steps.YCols[index].values.NumericData,
               x.count == y.count, x.count >= 3, x.count <= rawX.count + 2,
               x.allSatisfy(Self.isValue), zip(x, x.dropFirst()).allSatisfy(<=),
-              y.first == 0, y.last == 100, y[y.count - 2] == 100,
+              y.first == 0, y.last == 100,
               let fitX = fitted.XCols[index].values.NumericData, let fitY = fitted.YCols[index].values.NumericData,
               fitX.count == fitY.count, (2...4096).contains(fitX.count),
               fitX.allSatisfy(Self.isValue),
@@ -153,7 +161,16 @@ struct MinitabEmpiricalCDFDocument: Decodable {
               observations.XCols[index].values.NumericData == rawX,
               let rowPercent = observations.YCols[index].values.NumericData, rowPercent.count == rawX.count,
               let count = Int(exactly: model.DataCount[index]), (1...rawX.count).contains(count),
-              parameters.count == 2, parameters.allSatisfy(Self.isValue), parameters[1] > 0 else { return nil }
+              parameters.count == (family == .exponential ? 1 : 2),
+              parameters.allSatisfy(Self.isValue), let scale = parameters.last, scale > 0 else { return nil }
+        if family != .normal {
+            let second = family == .exponential ? 0 : scale
+            guard (try? family.validate(first: parameters[0], second: second, third: 0)) != nil else { return nil }
+            for (value, percent) in zip(fitX, fitY) {
+                guard let expected = try? family.calculate("CDF", x: value, first: parameters[0], second: second, third: 0),
+                      abs(expected - percent / 100) <= 1e-10 else { return nil }
+            }
+        }
         var rowsAtValue: [Double: [(row: Int, percent: Double)]] = [:]
         for row in rowPercent.indices where rowPercent[row] != WorkbookReading.minitabMissingNumber {
             guard remainingRows.remove(row) != nil, (0...100).contains(rowPercent[row]) else { return nil }
@@ -161,7 +178,9 @@ struct MinitabEmpiricalCDFDocument: Decodable {
         }
         var cumulativeCount = 0
         var points: [EmpiricalCDF.Point] = []
-        for position in 1..<(x.count - 1) {
+        // At the right boundary the maximum can be the last point, without a trailing plateau.
+        let end = y[y.count - 2] == 100 ? x.count - 1 : x.count
+        for position in 1..<end {
             guard let rows = rowsAtValue.removeValue(forKey: x[position]),
                   rows.allSatisfy({ abs($0.percent - y[position]) <= 1e-10 }) else { return nil }
             cumulativeCount += rows.count
@@ -171,7 +190,7 @@ struct MinitabEmpiricalCDFDocument: Decodable {
         guard cumulativeCount == count, rowsAtValue.isEmpty else { return nil }
         let fit = zip(fitX, fitY).map { EmpiricalCDF.Point(x: $0, probability: $1 / 100) }
         return .init(name: name, points: points, fit: fit, references: [],
-                     summary: .init(count: count, mean: parameters[0], standardDeviation: parameters[1]),
+                     summary: family == .normal ? .init(count: count, mean: parameters[0], standardDeviation: scale) : nil,
                      stepDomain: x[0]...x[x.count - 1])
     }
 

@@ -28,9 +28,15 @@ public enum AssistantRegression {
         options.windowTitle = simpleTitle
         let linear = try FittedLine.fit(response: response, predictor: predictor, options: options, cancellation: cancellation)
         let quadratic: FittedLine.Result?
+        var comparisonIssue: String?
         if choice == .quadratic || (linear.observed.count >= 4 && Set(linear.observed.map(\.x)).count >= 3) {
             options.degree = .quadratic
-            quadratic = try FittedLine.fit(response: response, predictor: predictor, options: options, cancellation: cancellation)
+            do {
+                quadratic = try FittedLine.fit(response: response, predictor: predictor, options: options, cancellation: cancellation)
+            } catch SigmaError.invalid(let message) where choice == .linear {
+                quadratic = nil
+                comparisonIssue = "Использована линейная модель. Квадратичная модель не оценена. " + message
+            }
         } else {
             quadratic = nil
         }
@@ -53,13 +59,13 @@ public enum AssistantRegression {
             rows: candidates.map { model in
                 let degree = model.options.degree
                 return [.text(degree.title), .number(100 * max(0, model.fit.adjustedRSquared)), cell(model.fit.coefficients.last?.p),
-                        .text(degree == recommended.options.degree ? "Да" : "Нет"),
+                        comparisonIssue == nil ? .text(degree == recommended.options.degree ? "Да" : "Нет") : .missing,
                         .text(degree == selected.options.degree ? "Да" : "Нет")]
             })
         run.minitabTables = [selection] + (run.minitabTables ?? [])
         return finish(run, fit: selected.fit, alpha: alpha, minimum: 40,
-                      modelNote: selected.options.degree == recommended.options.degree ? selected.options.degree.title
-                        : "Рекомендована: " + recommended.options.degree.title,
+                      modelNote: comparisonIssue ?? (selected.options.degree == recommended.options.degree ? selected.options.degree.title
+                        : "Рекомендована: " + recommended.options.degree.title),
                       timeTable: false, lines: lines)
     }
 

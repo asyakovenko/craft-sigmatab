@@ -17,7 +17,7 @@ public struct ExcelPasteLink: Sendable {
               fields.dropFirst(3).allSatisfy(\.isEmpty),
               let range = String(data: Data(fields[2]), encoding: .ascii),
               range.wholeMatch(of: #/(?:R[1-9][0-9]*)?C[1-9][0-9]*(?::(?:R[1-9][0-9]*)?C[1-9][0-9]*)?/#) != nil,
-              (try? ExternalDataTransfer.Selection(range, rowCount: Int.max, columnCount: Int.max)) != nil,
+              (try? ExternalDataTransfer.Selection(excelRange: range)) != nil,
               let name = Self.descriptorName(descriptor), let separator = name.lastIndex(of: "!"),
               separator != name.startIndex, name[name.index(after: separator)...] == range,
               let path = Self.nativePath(source), path.hasPrefix("/"), !path.contains("\0") else {
@@ -65,8 +65,10 @@ public struct ExcelPasteLink: Sendable {
                   length.isMultiple(of: 2), length <= end - offset - 6 else { return nil }
             // Excel for Mac uses key 7 for its POSIX path after the optional Windows path.
             if bytes[offset + 4] == 7, bytes[offset + 5] == 0 {
-                guard result == nil else { return nil }
-                result = String(data: Data(bytes[offset + 6..<offset + 6 + length]), encoding: .utf16LittleEndian)
+                guard result == nil,
+                      let path = String(data: Data(bytes[offset + 6..<offset + 6 + length]),
+                                        encoding: .utf16LittleEndian) else { return nil }
+                result = path
             }
             offset += 6 + length
         }

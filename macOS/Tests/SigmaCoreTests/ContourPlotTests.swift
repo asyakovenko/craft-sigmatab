@@ -2,6 +2,35 @@ import XCTest
 @testable import SigmaCore
 
 final class ContourPlotTests: XCTestCase {
+    func testNativeContourKeepsSavedMeshAndOmitsClosingLevel() throws {
+        func decode(_ z: [Double]) throws -> [MinitabProjectTable]? {
+            let json = #"""
+            {"Figure":{"ClassId":214,"FigureState":{"NumContourLevels":{"Value":4}},
+              "ContourLevelsC":[1,3,4,7,7],"Panels":[{"GraphModels":[0]}],
+              "DataRepList":[{"GraphType":13,"DataReps":[{"Key":2,"Value":{"Show":true}}]}],
+              "AxisLabelStates":[
+                {"AxisLabel":{"LabelText":{"WorksheetVar":{"WorksheetVarBody":{"VarData":{"VarDataBody":{"TextData":["X"]}}}}}}},
+                {"AxisLabel":{"LabelText":{"WorksheetVar":{"WorksheetVarBody":{"VarData":{"VarDataBody":{"TextData":["Y"]}}}}}}}],
+              "Legends":[{"Show":true,"LegendSection":[{"SectionHeader":{"SectionHeader":["Z"]}}]}],
+              "GraphModels":[{"ClassId":215,"ShowData":true,"ContourGrid":{
+                "IsOnRegularGrid":false,"XMeshSize":3,"YMeshSize":2,"XMesh":[1,2,4],"YMesh":[2,5],
+                "ZValues":\#(z),"XData":[1,2,4],"YData":[2,5,2],"ZData":[4,2,1]}}]}}
+            """#
+            return try JSONDecoder().decode(MinitabContourDocument.self, from: Data(json.utf8)).tables()
+        }
+        let tables = try XCTUnwrap(decode([4, 3, 1, 6, 2, 5]))
+        let plot = try XCTUnwrap(ContourPlot.plots(in: tables).first?.plot)
+        XCTAssertEqual(plot.response, "Z")
+        XCTAssertEqual(plot.settings.x.label, "X")
+        XCTAssertEqual(plot.settings.y.label, "Y")
+        XCTAssertEqual(plot.levels, [1, 3, 4, 7])
+        XCTAssertEqual(plot.mesh, [[4, 3, 1], [6, 2, 5]])
+        XCTAssertFalse(plot.isRegular)
+        XCTAssertEqual(plot.samples.map(\.z), [4, 2, 1])
+        XCTAssertNil(try decode([4, 3, 1, 6, 2]))
+        XCTAssertNil(try decode([4, 3, 1, 6, 2, WorkbookReading.minitabMissingNumber]))
+    }
+
     func testInvalidAutomaticLevelCountsAreRejectedWithoutTrap() throws {
         let mesh = FittedGraphMesh(xs: [0, 1], ys: [0, 1], values: [[0, 1], [2, 3]], isRegular: true)
         let column = Column(id: "C1", name: "X", kind: .numeric, values: [])
@@ -21,6 +50,28 @@ final class ContourPlotTests: XCTestCase {
                                                         probability: false, settings: settings),
                                  "levelCount=\(count)") { error in
                 XCTAssertTrue(error is SigmaError)
+            }
+        }
+    }
+
+    func testFlatMeshStaysOnContourBoundaryWithoutFlatteningCubicExtrema() {
+        let flat = FittedGraphMesh(xs: [0, 1], ys: [0, 1], values: [[7, 7], [7, 7]], isRegular: true)
+        for column in 0...96 {
+            XCTAssertEqual(flat.value(x: Double(column) / 96, y: 0.5), 7)
+        }
+        let ridge = FittedGraphMesh(xs: [0, 1, 2, 3], ys: [0, 1],
+                                    values: [[0, 7, 7, 0], [0, 7, 7, 0]], isRegular: true)
+        XCTAssertEqual(ridge.value(x: 1.5, y: 0.5), 7.875)
+    }
+
+    func testUnevenAxisSpacingPreservesPlaneBetweenSurfaceNodes() throws {
+        let mesh = FittedGraphMesh(xs: [1, 2, 4, 7], ys: [2, 3, 5],
+                                   values: [[7, 8, 10, 13], [9, 10, 12, 15], [13, 14, 16, 19]],
+                                   isRegular: true)
+        let dense = try mesh.resampled(x: 13, y: 7, cancellation: {})
+        for (row, y) in dense.ys.enumerated() {
+            for (column, x) in dense.xs.enumerated() {
+                XCTAssertEqual(dense.values[row][column], x + 2 * y + 2, accuracy: 1e-12)
             }
         }
     }
@@ -222,6 +273,20 @@ final class ContourPlotTests: XCTestCase {
         let surface = try XCTUnwrap(surfaces.first?.plot.mesh)
         XCTAssertEqual(contour.xs, [0, 1, 2, 3, 4])
         XCTAssertEqual(contour.ys, [0, 1, 2, 3])
+        let plot = try XCTUnwrap(contours.first?.plot)
+        // Minitab 22.6 ContourConnectData, D76-Irregular-1219.MPX.
+        for (x, y, level) in [(0.581245, 0.040330, 2.0), (0.938734, 0.294336, 4.0),
+                              (1.920733, 0.331010, 6.0), (2.256195, 0.926843, 8.0)] {
+            XCTAssertEqual(try XCTUnwrap(plot.value(x: x, y: y)), level, accuracy: 0.004)
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(plot.value(x: 2.12, y: 0.95)), 8)
+        XCTAssertLessThan(try XCTUnwrap(plot.value(x: 2, y: 1.12)), 8)
+        XCTAssertNil(plot.value(x: -0.1, y: 0))
+        for (r, y) in contour.ys.enumerated() {
+            for (c, x) in contour.xs.enumerated() {
+                XCTAssertEqual(plot.value(x: x, y: y), contour.values[r][c])
+            }
+        }
         // Unassigned nodes of the DLL's interpolation are filled by the caller.
         let expected: [Double?] = [0, 2.8220944684103904, 3.9607224115951993, 3.363690734426943, 1,
                                    2.198695396208299, 6.068627455166621, 8, 6.067653506461509, nil,
@@ -231,5 +296,36 @@ final class ContourPlotTests: XCTestCase {
             XCTAssertEqual(contour.values[index / 5][index % 5], value ?? 0, accuracy: 1e-8)
             XCTAssertEqual(surface.values[index / 5][index % 5], value ?? -2, accuracy: 1e-8)
         }
+    }
+
+    func testMissingRowsAreSkippedAndSavedLevelsSurviveProjectReopen() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Z\n0,0,1\n1,0,\n0,1,3\n1,1,5\n2,1,7\n".utf8), name: "Contour")
+        let sheet = book.sheets[0]
+        let command = "CONTOURPLOT C3*C2*C1;\nLEVELS 2 4 6;\nNMESH 1 4;\nNMESH 2 3;\nAREA;\nCONNECT;\nNOLEGEND."
+        let output = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(output.issue)
+        let report = try XCTUnwrap(output.reports.first)
+        let plot = try XCTUnwrap(ContourPlot.plots(in: try XCTUnwrap(report.minitabTables)).first?.plot)
+        XCTAssertEqual(plot.samples.map(\.row), [1, 3, 4, 5])
+        XCTAssertEqual(plot.levels, [2, 4, 6])
+        XCTAssertEqual(plot.settings.xMesh, 4)
+        XCTAssertEqual(plot.settings.yMesh, 3)
+        XCTAssertTrue(plot.settings.showsArea)
+        XCTAssertTrue(plot.settings.showsLines)
+        XCTAssertFalse(plot.settings.showsLegend)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [report])).write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        let reopenedReport = try XCTUnwrap(reopened.runs.first)
+        let restored = try XCTUnwrap(ContourPlot.plots(in: try XCTUnwrap(reopenedReport.minitabTables)).first?.plot)
+        XCTAssertEqual(restored.samples.map(\.row), [1, 3, 4, 5])
+        XCTAssertEqual(restored.levels, [2, 4, 6])
+        XCTAssertEqual(restored.mesh, plot.mesh)
+        XCTAssertEqual(restored.settings.xMesh, 4)
+        XCTAssertEqual(restored.settings.yMesh, 3)
+        XCTAssertTrue(restored.settings.showsLines)
+        XCTAssertFalse(restored.settings.showsLegend)
     }
 }

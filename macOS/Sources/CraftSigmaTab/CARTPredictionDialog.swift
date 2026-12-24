@@ -33,6 +33,7 @@ struct CARTPredictionDialog: View {
     private var selectedSheet: Worksheet? { sheets.first { $0.id == sheetID } }
 
     var body: some View {
+        let prediction = predictionRequest
         VStack(alignment: .leading, spacing: 14) {
             Text(title).font(.headline)
             if !inputs.isEmpty {
@@ -65,16 +66,19 @@ struct CARTPredictionDialog: View {
                 .padding(.trailing, 8)
             }
             .frame(idealHeight: 250, maxHeight: 340)
+            if let issue = prediction.issue {
+                Text(issue).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("Отмена") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Рассчитать") {
-                    guard let clauses else { return }
+                    guard let clauses = prediction.clauses else { return }
                     dismiss()
                     submit(sheetID, clauses)
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(clauses == nil)
+                .disabled(prediction.clauses == nil)
             }
         }
         .padding(20)
@@ -87,35 +91,59 @@ struct CARTPredictionDialog: View {
         }
     }
 
-    private func selectedColumn(_ index: Int) -> String {
-        columns[index] ?? choices(index).first {
-            $0.name.caseInsensitiveCompare(inputs[index].name) == .orderedSame
-        }?.id ?? ""
+    nonisolated static func defaultColumn(named name: String, among choices: [Column]) -> String {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        let matches = choices.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+        return matches.count == 1 ? matches[0].id : ""
+    }
+
+    private func selectedColumn(_ index: Int, among candidates: [Column]) -> String {
+        columns[index] ?? Self.defaultColumn(named: inputs[index].name, among: candidates)
     }
 
     private func columnPicker(_ index: Int) -> some View {
-        Picker(inputs[index].name, selection: Binding(get: { selectedColumn(index) }, set: { columns[index] = $0 })) {
+        let candidates = choices(index)
+        return Picker(inputs[index].name, selection: Binding(get: { selectedColumn(index, among: candidates) },
+                                                             set: { columns[index] = $0 })) {
             Text("Выберите столбец").tag("")
-            ForEach(choices(index)) { column in
+            ForEach(candidates) { column in
                 Text(column.id == column.name ? column.id : "\(column.id) · \(column.name)").tag(column.id)
             }
         }
     }
 
-    private var clauses: [String]? {
-        guard selectedSheet != nil else { return nil }
+    nonisolated static func columnRequest(_ columns: [Column]) -> (clauses: [String]?, issue: String?) {
+        guard let first = columns.first else { return (nil, nil) }
+        let count = first.dataRowCount
+        for column in columns.dropFirst() {
+            let other = column.dataRowCount
+            if other != count {
+                return (nil, "Выберите столбцы одинаковой длины. Число строк в \(first.id) — \(count), в \(column.id) — \(other).")
+            }
+        }
+        guard count > 0 else { return (nil, "В выбранных столбцах нет строк для прогноза.") }
+        return (["CPREDICTORS " + columns.map(\.id).joined(separator: " ")], nil)
+    }
+
+    private var predictionRequest: (clauses: [String]?, issue: String?) {
+        guard selectedSheet != nil else { return (nil, nil) }
         if mode == .columns {
-            let ids = inputs.indices.map(selectedColumn)
-            guard ids.allSatisfy({ !$0.isEmpty }) else { return nil }
-            return ["CPREDICTORS " + ids.joined(separator: " ")]
+            var selected: [Column] = []
+            for index in inputs.indices {
+                let candidates = choices(index)
+                let id = selectedColumn(index, among: candidates)
+                guard let column = candidates.first(where: { $0.id == id }) else { return (nil, nil) }
+                selected.append(column)
+            }
+            return Self.columnRequest(selected)
         }
         var result: [String] = []
         for row in entries.prefix(count) {
             let tokens = zip(row, inputs).compactMap { token($0.0, kind: $0.1.kind) }
-            guard tokens.count == inputs.count else { return nil }
+            guard tokens.count == inputs.count else { return (nil, nil) }
             result.append("KPREDICTORS " + tokens.joined(separator: " "))
         }
-        return result
+        return (result, nil)
     }
 
     private func token(_ input: String, kind: Column.Kind?) -> String? {

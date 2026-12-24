@@ -85,6 +85,7 @@ public struct ContourPlot: Sendable {
 
     public let response: String
     public let fitted: FittedGraphMesh
+    private let tangents: [[Tangent]]?
     public let samples: [Sample]
     public var xs: [Double] { fitted.xs }
     public var ys: [Double] { fitted.ys }
@@ -130,6 +131,9 @@ public struct ContourPlot: Sendable {
     private init(response: String, fitted: FittedGraphMesh, samples: [Sample], settings: Settings) {
         self.response = response
         self.fitted = fitted
+        tangents = settings.polynomial && !fitted.isRegular && settings.modelPanel == nil
+            && (3...200).contains(fitted.xs.count) && (3...200).contains(fitted.ys.count)
+            ? Self.akimaTangents(fitted.values) : nil
         self.samples = samples
         self.settings = settings
     }
@@ -148,7 +152,62 @@ public struct ContourPlot: Sendable {
         return tables
     }
 
-    public func value(x: Double, y: Double) -> Double? { fitted.value(x: x, y: y) }
+    // The APOLYNOMIAL grid is uniform. Derivatives here are in grid steps,
+    // independent of the units of the original two predictors.
+    private struct Tangent: Sendable {
+        let x, y, xy: Double
+    }
+
+    private static func akimaTangents(_ grid: [[Double]]) -> [[Tangent]] {
+        func slopes(_ i: Int, _ count: Int, _ value: (Int) -> Double) -> (Double, Double) {
+            func delta(_ k: Int) -> Double { value(k + 1) - value(k) }
+            let last = count - 2
+            func slope(_ k: Int) -> Double {
+                if k < 0 { return delta(0) + Double(k) * (delta(1) - delta(0)) }
+                if k > last { return delta(last) + Double(k - last) * (delta(last) - delta(last - 1)) }
+                return delta(k)
+            }
+            let left = slope(i - 1), right = slope(i)
+            let a = abs(slope(i + 1) - right), b = abs(left - slope(i - 2))
+            let weight = a + b > 0 ? a / (a + b) : 0.5
+            return (weight * left + (1 - weight) * right, weight)
+        }
+        return grid.indices.map { r in
+            grid[r].indices.map { c in
+                let (dx, wx) = slopes(c, grid[r].count) { grid[r][$0] }
+                let (dy, wy) = slopes(r, grid.count) { grid[$0][c] }
+                // Use the same node weights in both directions for the mixed derivative.
+                func derivative(_ row: Int) -> Double {
+                    let line = grid[row]
+                    let i = max(0, min(c - 1, line.count - 3))
+                    let first = line[i + 1] - line[i], second = line[i + 2] - line[i + 1]
+                    return first + (Double(c - i) - wx) * (second - first)
+                }
+                let j = max(0, min(r - 1, grid.count - 3))
+                let middle = derivative(j + 1)
+                let first = middle - derivative(j), second = derivative(j + 2) - middle
+                return Tangent(x: dx, y: dy, xy: first + (Double(r - j) - wy) * (second - first))
+            }
+        }
+    }
+
+    public func value(x: Double, y: Double) -> Double? {
+        guard let tangents else { return fitted.value(x: x, y: y) }
+        guard let (c, r, tx, ty) = fitted.cell(x: x, y: y) else { return nil }
+        func cubic(_ a: Double, _ b: Double, _ da: Double, _ db: Double, _ t: Double) -> Double {
+            if t == 0 { return a }
+            if t == 1 { return b }
+            let step = b - a
+            return a + t * step + t * (1 - t) * ((da - step) * (1 - t) + (step - db) * t)
+        }
+        func along(_ row: Int) -> (Double, Double) {
+            let a = tangents[row][c], b = tangents[row][c + 1]
+            return (cubic(mesh[row][c], mesh[row][c + 1], a.x, b.x, tx), cubic(a.y, b.y, a.xy, b.xy, tx))
+        }
+        let lower = along(r), upper = along(r + 1)
+        let z = cubic(lower.0, upper.0, lower.1, upper.1, ty)
+        return z.isFinite ? z : fitted.value(x: x, y: y)
+    }
 
     private static func validLevels(_ values: [Double]) -> Bool {
         (2...11).contains(values.count) && values.allSatisfy(\.isFinite) && zip(values, values.dropFirst()).allSatisfy(<)

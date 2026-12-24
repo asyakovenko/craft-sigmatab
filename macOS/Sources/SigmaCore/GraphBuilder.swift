@@ -130,6 +130,9 @@ public enum GraphBuilder {
 
         public func accepts(_ column: Column, for field: Field) -> Bool {
             if (self == .wafer || self == .binned) && field == .x { return column.kind == .numeric }
+            if field == .measurements, [.box, .interval, .individual, .line].contains(self) {
+                return column.kind != .text
+            }
             return field.accepts(column)
         }
 
@@ -236,6 +239,7 @@ public enum GraphBuilder {
         public var binnedOptions: BinnedOptions?
         public var ring = false
         public var cumulative = true
+        public static let confidenceRange = 1.0...99.99
         public var confidence = 95.0
         public var variability = VariabilityChart.Settings()
         public var tableStatistics: Set<HeatmapAnalysis.Statistic> = [.mean]
@@ -291,7 +295,7 @@ public enum GraphBuilder {
                 let main = group.isEmpty ? values : "\(values) * \(group)"
                 lines = [verb + " " + main]
                 if kind == .interval {
-                    guard (1...99.99).contains(confidence) else { return nil }
+                    guard Self.confidenceRange.contains(confidence) else { return nil }
                     lines += ["INTBAR", "CIBAR \(confidence)"]
                 }
             case .line:
@@ -420,6 +424,8 @@ public enum GraphBuilder {
     public static func candidates(columns: [Column]) -> [Kind: Input] {
         let numeric = columns.filter { $0.kind == .numeric }
         let categories = columns.filter { $0.kind == .text }
+        let dates = columns.filter { $0.kind == .dateSerial }
+        let measurements = numeric.isEmpty ? dates : numeric
         return Dictionary(uniqueKeysWithValues: Kind.allCases.compactMap { kind -> (Kind, Input)? in
             var input = Input()
             func put(_ field: Field, _ source: [Column], maxCount: Int = 1) {
@@ -468,16 +474,19 @@ public enum GraphBuilder {
                     put(.measurements, [response])
                     put(.factors, factors.isEmpty ? remaining : factors, maxCount: 8)
                 }
+            case .box, .interval, .individual:
+                put(.measurements, measurements, maxCount: kind.interval(for: .measurements).upperBound)
+                put(.group, categories)
             case .line:
-                if let category = categories.first ?? numeric.dropFirst().first {
+                if let category = categories.first ?? measurements.dropFirst().first ?? dates.first {
                     put(.category, [category])
-                    put(.measurements, numeric.filter { $0.id != category.id }, maxCount: 30)
+                    put(.measurements, measurements.filter { $0.id != category.id }, maxCount: 30)
                     put(.group, Array(categories.dropFirst()))
                 }
             default:
                 put(.measurements, numeric, maxCount: kind.interval(for: .measurements).upperBound)
                 if kind.fields.contains(.group) { put(.group, categories) }
-                if kind.fields.contains(.time) { put(.time, columns.filter { $0.kind == .dateSerial }) }
+                if kind.fields.contains(.time) { put(.time, dates) }
             }
             guard kind.fields.allSatisfy({ kind.interval(for: $0).contains(input.columns[$0, default: []].count) }) else {
                 return nil

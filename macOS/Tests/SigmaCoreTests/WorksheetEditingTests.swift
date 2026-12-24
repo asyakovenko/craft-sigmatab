@@ -4,6 +4,48 @@ import CryptoKit
 
 final class WorksheetEditingTests: XCTestCase {
 
+    func testClipboardKeepsEmptyTextDistinctFromMissingAndRejectsNumericOverwrite() throws {
+        let cells: [Cell] = [.text(""), .missing, .text("x")]
+        let source = Worksheet(id: 0, name: "Source", rowCount: 3, columns: [
+            Column(id: "C1", name: "Text", kind: .text, values: cells)
+        ])
+        let text = "\"\"\n\"\"\nx"
+        let rows = IndexSet(integersIn: 0..<3)
+        let payload = try source.dateClipboardData(rows: rows, columns: ["C1"], text: text)
+        var target = Worksheet(id: 1, name: "Target", rowCount: 6, columns: [
+            Column(id: "C1", name: "Text", kind: .text, values: Array(repeating: .missing, count: 6))
+        ])
+        try target.pasteCells(text, rows: IndexSet(integersIn: 0..<6), columns: ["C1"],
+                              sourceKinds: [.text], dateClipboardData: payload)
+        XCTAssertEqual(target.columns[0].values, cells + cells)
+        var numeric = Worksheet(id: 2, name: "Target", rowCount: 1, columns: [
+            Column(id: "C1", name: "Number", kind: .numeric, values: [.number(42)])
+        ])
+        let single = try source.dateClipboardData(rows: IndexSet(integer: 0), columns: ["C1"], text: "\"\"")
+        XCTAssertThrowsError(try numeric.pasteCells("\"\"", rows: IndexSet(integer: 0), columns: ["C1"],
+                                                    sourceKinds: [.text], dateClipboardData: single))
+        XCTAssertEqual(numeric.columns[0].values, [.number(42)])
+        try target.pasteCells("other", rows: IndexSet(integer: 0), columns: ["C1"], sourceKinds: [.text], dateClipboardData: single)
+        XCTAssertEqual(target.columns[0].values[0], .text("other"))
+    }
+
+
+    func testPackedEmptyTextMaskRequiresMatchingSizeFlagsAndFields() throws {
+        let text = "\"\"\nx"
+        for flags: [UInt8] in [[1, 0], [1], [2, 0], [1, 1]] {
+            let object: [String: Any] = [
+                "version": 2, "textDigest": Data(SHA256.hash(data: Data(text.utf8))).base64EncodedString(),
+                "columns": [NSNull()], "emptyText": Data(flags).base64EncodedString()
+            ]
+            var target = Worksheet(id: 0, name: "Target", rowCount: 2, columns: [
+                Column(id: "C1", name: "Text", kind: .text, values: [.missing, .missing])
+            ])
+            try target.pasteCells(text, rows: IndexSet(integer: 0), columns: ["C1"], sourceKinds: [.text],
+                                  dateClipboardData: JSONSerialization.data(withJSONObject: object))
+            XCTAssertEqual(target.columns[0].values, [flags == [1, 0] ? .text("") : .missing, .text("x")])
+        }
+    }
+
     func testPackedDateClipboardValidatesDataAndText() throws {
         let value = 45_659.123_456_789_123
         let source = Column(id: "C1", name: "Date", kind: .dateSerial,
@@ -31,12 +73,28 @@ final class WorksheetEditingTests: XCTestCase {
         let missing = UInt64(0x7ff8_0000_0000_0000)
         let valid = try packed([value.bitPattern, missing])
         XCTAssertEqual(try paste(valid).columns[0].values, [.number(value), .missing])
-        for payload in [try packed([value.bitPattern]),
+        for payload in [try packed([missing, missing]),
+                        try packed([(value + 1).bitPattern, missing]),
+                        try packed([value.bitPattern, value.bitPattern]),
+                        try packed([value.bitPattern]),
                         try packed([Double.nan.bitPattern | 1, missing]),
                         try packed([value.bitPattern, missing], digest: Data(repeating: 0, count: 32))] {
             let restored = try paste(payload)
             XCTAssertEqual(restored.columns[0].values[0].number, WorksheetDates.parse(source.editingText(for: .number(value))))
             XCTAssertNotEqual(restored.columns[0].values[0].number, value)
+            XCTAssertEqual(restored.columns[0].values[1], .missing)
+        }
+    }
+
+    func testDateClipboardCannotReplaceVisibleDateWithDifferentDayOrMissing() throws {
+        let row = IndexSet(integer: 0)
+        for hidden in [Cell.number(45_660), .missing] {
+            let column = Column(id: "C1", name: "Date", kind: .dateSerial, values: [hidden], dateDisplay: .date)
+            var sheet = Worksheet(id: 1, name: "Target", rowCount: 1, columns: [column])
+            let text = column.editingText(for: .number(45_659))
+            let data = try XCTUnwrap(sheet.dateClipboardData(rows: row, columns: ["C1"], text: text))
+            try sheet.pasteCells(text, rows: row, columns: ["C1"], sourceKinds: [.dateSerial], dateClipboardData: data)
+            XCTAssertEqual(sheet.columns[0].values, [.number(45_659)])
         }
     }
 
@@ -439,14 +497,41 @@ final class WorksheetEditingTests: XCTestCase {
         XCTAssertTrue(duplicate.worksheetExports.isEmpty)
     }
 
+    func testDelimiterBeforeCombiningMarkInHeaderAndData() throws {
+        for separator in [";", "👨‍👩‍👦"] {
+            let bytes = Data("A\(separator)\u{301}B\r\n1\(separator)\u{301}text\r\n".utf8)
+            var options = DelimitedWorkbook.Options()
+            if separator != ";" { options.field = separator }
+            let sheet = try DelimitedWorkbook.read(bytes, name: "Data", options: options).sheets[0]
+            XCTAssertEqual(sheet.columns.map(\.name), ["A", "\u{301}B"])
+            XCTAssertEqual(sheet.columns.last?.values, [.text("\u{301}text")])
+        }
+    }
+
+    func testDelimitedLeadingByteOrderMarkBelongsToTheFirstField() throws {
+        let name = "\u{FEFF}Метка"
+        let column = Column(id: "C1", name: name, kind: .text, values: [.text("\u{FEFF}Код")])
+        let sheet = Worksheet(id: 0, name: "Source", rowCount: 1, columns: [column])
+        XCTAssertThrowsError(try DelimitedWorkbook.encode(sheet, options: .init(separator: ",", qualifier: nil)))
+        for tab in [false, true] {
+            let bytes = try DelimitedWorkbook.encode(sheet, tabSeparated: tab)
+            let restored = try DelimitedWorkbook.read(bytes, name: sheet.name, tabSeparated: tab).sheets[0]
+            XCTAssertEqual(restored.columns[0].name, name)
+            XCTAssertEqual(restored.columns[0].values, column.values)
+        }
+    }
+
     func testDelimitedExportPreservesRawValuesAndQuotedFields() throws {
-        let name = "Код;номер"
-        let text = "Код, \"А\"\tстрока\r\nдва"
+        let name = "Код;\u{301}номер"
+        let text = "Код,\u{301} \"\u{301}А\"\tстрока\r\nдва"
         let columns = [Column(id: "C1", name: name, kind: .text, values: [.text("007"), .text(text), .missing]),
-                       Column(id: "C2", name: "Доля", kind: .numeric, values: [.number(0.1234567890123456), .number(-3), .missing])]
+                       Column(id: "C2", name: "\u{301}Доля", kind: .numeric, values: [.number(0.1234567890123456), .number(-3), .missing])]
         let sheet = Worksheet(id: 0, name: "Образец", rowCount: 3, columns: columns)
         for tab in [false, true] {
             let bytes = try DelimitedWorkbook.encode(sheet, tabSeparated: tab)
+            let csv = String(decoding: bytes, as: UTF8.self)
+            XCTAssertTrue(csv.contains("\"Код;\u{301}номер\""))
+            XCTAssertTrue(csv.contains("\"\"\u{301}А"))
             let reopened = try DelimitedWorkbook.read(bytes, name: sheet.name, tabSeparated: tab).sheets[0]
             XCTAssertEqual(reopened.columns.map(\.values), columns.map(\.values))
             XCTAssertEqual(reopened.columns.map(\.name), columns.map(\.name))
@@ -632,6 +717,24 @@ final class WorksheetEditingTests: XCTestCase {
             XCTAssertEqual(sheet.columns[0].values, [.number(7)])
             XCTAssertEqual(sheet.columns[1].values, [.missing])
         }
+    }
+
+    func testPasteRejectsClippedBlocksAndIncompleteRepeatsWithoutChangingSheet() throws {
+        let original = makeSheet()
+        var sheet = original
+        for (text, rows, columns) in [
+            ("7\tnew\n8\tother", [0, 1], ["C1"]),
+            ("7\tnew\n8\tother", [0], ["C1", "C2"]),
+            ("7\n8", [0, 1, 2], ["C1"]),
+            ("7\tnew\t9", [0], ["C1", "C2"])
+        ] {
+            XCTAssertThrowsError(try sheet.pasteCells(text, rows: IndexSet(rows), columns: columns))
+            XCTAssertEqual(sheet, original)
+            sheet = original
+        }
+        try sheet.pasteCells("7\tnew\n8\tother", rows: IndexSet(integersIn: 0..<4), columns: ["C1", "C2"])
+        XCTAssertEqual(sheet.columns[0].numbers, [7, 8, 7, 8])
+        XCTAssertEqual(sheet.columns[1].values, [.text("new"), .text("other"), .text("new"), .text("other")])
     }
 
     func testClipboardBlockEditingPreservesSelectionShapeAndAtomicity() throws {

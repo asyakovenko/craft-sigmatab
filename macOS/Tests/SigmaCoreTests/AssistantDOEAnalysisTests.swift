@@ -3,6 +3,39 @@ import XCTest
 @testable import SigmaCore
 
 final class AssistantDOEAnalysisTests: XCTestCase {
+    func testImplicitResponseRequiresOnePopulatedNonDesignColumn() throws {
+        let empty = Worksheet(id: 1, name: "DOE", rowCount: 0, columns: [])
+        let created = try SessionCommands.execute("""
+            XFFDes 2;
+              FNames "A" "B";
+              Levels -1 1 -1 1;
+              RName "Y";
+              Reps 2;
+              NoRandomize.
+            """, workbook: .init(name: "DOE", sheets: [empty]), sheetID: 1)
+        XCTAssertNil(created.issue)
+        XCTAssertNil(AssistantDOEAnalysis.defaultResponse(in: AssistantDOEAnalysis.responses(in: created.worksheet)))
+        var sheet = try observations(in: created.worksheet, start: 0)
+        sheet.columns.append(Column(id: "C8", name: "Other", kind: .numeric,
+                                    values: Array(repeating: .missing, count: sheet.rowCount)))
+        func analyze(_ command: String) throws -> SessionCommands.Result {
+            try SessionCommands.execute(command, workbook: .init(name: "DOE", sheets: [sheet]), sheetID: 1)
+        }
+        let implicit = try analyze("XFFact.")
+        XCTAssertNil(implicit.issue)
+        XCTAssertEqual(implicit.reports.first?.minitabSourceColumns?.first, "C7")
+        sheet.columns[7].values = sheet.columns[6].values
+        let ambiguous = try analyze("XFFact.")
+        XCTAssertTrue(ambiguous.issue?.contains("RESPONSE") == true)
+        XCTAssertTrue(ambiguous.reports.isEmpty)
+        XCTAssertEqual(ambiguous.worksheet, sheet)
+        for id in ["C7", "C8"] {
+            let explicit = try analyze("XFFact;\nResponse " + id + ".")
+            XCTAssertNil(explicit.issue)
+            XCTAssertEqual(explicit.reports.first?.minitabSourceColumns?.first, id)
+        }
+    }
+
     func testAssistantDOETransitionsFromCurvatureToQuadraticModel() throws {
         let empty = Worksheet(id: 1, name: "DOE", rowCount: 0, columns: [])
         let created = try SessionCommands.execute("""

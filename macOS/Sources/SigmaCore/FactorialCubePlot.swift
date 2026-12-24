@@ -78,7 +78,7 @@ public struct FactorialCubePlot {
               mixture ? center == nil : center?.kind == .numeric || noCenterRole else { throw invalid }
         let cornerCount = 1 << factors.count
         guard fittedMeans.isEmpty || (fittedMeans.count == responses.count && fittedMeans.allSatisfy {
-            $0.kind == .numeric && $0.dataRowCount == cornerCount + 1 &&
+            $0.kind == .numeric && $0.dataRowCount == cornerCount + 1 && $0.values.count > cornerCount &&
                 $0.values[cornerCount].number?.isFinite == true
         }) else {
             throw SigmaError.invalid("Для FMEANS нужен столбец на каждый отклик со значениями вершин и общим средним в последней строке.")

@@ -22,6 +22,15 @@ final class WorksheetExternalCommandTests: XCTestCase {
         XCTAssertThrowsError(try WorksheetExternalCommand.source(applicationID: "com.microsoft.Excel", command: command + "x"))
     }
 
+    func testInterpreterPreservesReplyWhitespaceAndLineEndings() async throws {
+        let reply = try await WorksheetExternalCommand.run("return tab & \"  проба  \" & tab & linefeed & return")
+        XCTAssertEqual(reply, "\t  проба  \t\n\r")
+        let spaces = try await WorksheetExternalCommand.run("return \"   \"")
+        XCTAssertEqual(spaces, "   ")
+        let empty = try await WorksheetExternalCommand.run("return \"\"")
+        XCTAssertEqual(empty, "")
+    }
+
     func testInterpreterBoundsReplyAndRecoversAfterOverflow() async throws {
         // osascript appends a newline to the returned string.
         let script = """
@@ -50,6 +59,21 @@ final class WorksheetExternalCommandTests: XCTestCase {
             XCTFail("The interpreter reported success for an AppleScript error")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("Rejected test command"))
+        }
+    }
+
+    func testInterpreterRecoversAfterDenialAndCancellation() async throws {
+        for code in [-1743, -128] {
+            let prior = try await WorksheetExternalCommand.run("return 42")
+            XCTAssertEqual(prior, "42")
+            do {
+                _ = try await WorksheetExternalCommand.run("error number \(code)")
+                XCTFail("Expected AppleScript error \(code)")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.hasSuffix("(\(code))"), error.localizedDescription)
+            }
+            let next = try await WorksheetExternalCommand.run("return 73")
+            XCTAssertEqual(next, "73")
         }
     }
 }

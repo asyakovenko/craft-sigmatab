@@ -138,19 +138,20 @@ struct AssistantMSAWindow: View {
 
     private func selectColumns() {
         error = nil
-        parts = column(named: ["Деталь", "Образец", "Part", "Parts", "Item", "Sample"])
-        operators = column(named: ["Оператор", "Эксперт", "Operator", "Operators", "Appraiser"])
-        trial = column(named: ["Испытание", "Повтор", "Trial", "Trials", "Replicate"])
-        standard = column(named: ["Эталон", "Standard", "Reference"])
-        response = operation == .attribute ? column(named: ["Оценка", "Rating", "Response", "Assessment"])
-            : column(named: ["Измерение", "Measurement", "Measurements", "Response"], kind: .numeric)
+        parts = Self.column(in: labels, named: ["Деталь", "Образец", "Part", "Parts", "Item", "Sample"])
+        operators = Self.column(in: labels, named: ["Оператор", "Эксперт", "Operator", "Operators", "Appraiser"])
+        trial = Self.column(in: labels, named: ["Испытание", "Повтор", "Trial", "Trials", "Replicate"])
+        standard = Self.column(in: labels, named: ["Эталон", "Standard", "Reference"])
+        response = operation == .attribute ? Self.column(in: labels, named: ["Оценка", "Rating", "Response", "Assessment"])
+            : Self.column(in: labels, named: ["Измерение", "Measurement", "Measurements", "Response"], kind: .numeric)
         good = nil
     }
 
-    private func column(named names: [String], kind: Column.Kind? = nil) -> String? {
-        labels.first { candidate in
+    static func column(in labels: [Column], named names: [String], kind: Column.Kind? = nil) -> String? {
+        let matches = labels.filter { candidate in
             (kind == nil || candidate.kind == kind) && names.contains { candidate.name.caseInsensitiveCompare($0) == .orderedSame }
-        }?.id
+        }
+        return matches.count == 1 ? matches[0].id : nil
     }
 
     private func run() {

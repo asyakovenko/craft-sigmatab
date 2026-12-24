@@ -125,7 +125,8 @@ struct WorkspaceToolbarGroup: Identifiable, Codable, Equatable {
 
 struct WorkspaceToolbarLayout: Codable, Equatable {
     static let storageKey = "sigma.workspaceToolbarLayout.v1"
-    static let shortcutKeys = "abcdefghijklmnopqrstuvwxyz0123456789".map(String.init)
+    // macOS uses Command-Option-H/M/Q/W for application and window commands.
+    static let shortcutKeys = "abcdefghijklmnopqrstuvwxyz0123456789".filter { !"hmqw".contains($0) }.map(String.init)
 
     var overrides: [Int: WorkspaceToolbarItems] = [:]
     var customPanels: [WorkspaceToolbarGroup] = []
@@ -142,16 +143,26 @@ struct WorkspaceToolbarLayout: Codable, Equatable {
         )
     }
 
+    func shortcutConflict(_ key: String, excluding id: String) -> String? {
+        shortcuts.keys.filter { $0 != id && shortcuts[$0] == key }.min()
+    }
+
+    func activeShortcut(for id: String) -> String? {
+        guard let key = shortcuts[id], Self.shortcutKeys.contains(key),
+              WorkspaceToolbar.actionsByID[id] != nil, shortcutConflict(key, excluding: id) == nil else { return nil }
+        return key
+    }
+
     @discardableResult
     mutating func assignShortcut(_ input: String, to id: String) -> Bool {
         let key = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard WorkspaceToolbar.actionsByID[id] != nil else { return false }
+        guard WorkspaceToolbar.actionsByID[id] != nil || (key.isEmpty && shortcuts[id] != nil) else { return false }
         if key.isEmpty {
             shortcuts.removeValue(forKey: id)
             return true
         }
         guard Self.shortcutKeys.contains(key),
-              !shortcuts.contains(where: { $0.key != id && $0.value == key }) else { return false }
+              shortcutConflict(key, excluding: id) == nil else { return false }
         shortcuts[id] = key
         return true
     }

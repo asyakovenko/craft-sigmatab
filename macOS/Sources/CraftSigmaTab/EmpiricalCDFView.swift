@@ -25,6 +25,7 @@ struct EmpiricalCDFView: View {
     let inputs: [String]
     let brushing: GraphBrushing?
     @Environment(\.workspacePrintLayout) private var isPrinting
+    var chartHeight: CGFloat = 280
     var sourceRowCount: Int? = nil
     var source: Worksheet? = nil
     var run: AnalysisRun? = nil
@@ -469,7 +470,7 @@ struct EmpiricalCDFView: View {
             }
             .padding(.top, plot.noFrame || plot.xReferenceLines.isEmpty ? 0 : 14 + topAxisSpace)
             .padding(.trailing, plot.noFrame || plot.yReferenceLines.isEmpty ? 0 : CGFloat(plot.yReferenceLines.map { Cell.number($0).text.count }.max() ?? 0) * 7 + rightAxisSpace)
-            .frame(height: 280)
+            .frame(height: chartHeight)
             .padding(.top, 8)
             .accessibilityLabel("График эмпирической функции распределения")
             .accessibilityHint(plot.series.count == 1 && !plot.series[0].fit.isEmpty

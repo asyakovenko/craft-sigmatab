@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 public enum ResultRTF {
     public enum Block: Sendable {
         case text(String)
+        case preformatted(String)
         case table([[String]])
         case headedTable(headers: [String], rows: [[String]])
         case image(Data)
@@ -29,11 +30,11 @@ public enum ResultRTF {
                 try claim(length)
             }
         }
-        try claim(128)
+        try claim(192)
         for block in blocks {
             switch block {
-            case .text(let text):
-                try claim(16); try claimText(text)
+            case .text(let text), .preformatted(let text):
+                try claim(24); try claimText(text)
             case .table(let rows), .headedTable(_, let rows):
                 let headers: [String]?
                 if case .headedTable(let values, _) = block { headers = values } else { headers = nil }
@@ -41,7 +42,7 @@ public enum ResultRTF {
                       rows.allSatisfy({ $0.count == width }) else {
                     throw SigmaError.invalid("Таблица результата должна быть прямоугольной и непустой.")
                 }
-                let parts = bands(width: width)
+                let parts = bands(width: width, rows: rows)
                 for (index, columns) in parts.enumerated() {
                     try claim(32)
                     if parts.count > 1 {
@@ -63,10 +64,13 @@ public enum ResultRTF {
                 try claim(200 + data.count * 2)
             }
         }
-        var document = "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Helvetica;}}\\uc1\\f0\\fs20\n"
+        // Letter with one-inch margins leaves 9360 × 12960 twips for tables and graphs.
+        var document = "{\\rtf1\\ansi\\deff0{\\fonttbl{\\f0 Helvetica;}{\\f1\\fmodern Courier;}}\\paperw12240\\paperh15840\\margl1440\\margr1440\\margt1440\\margb1440\\uc1\\f0\\fs20\n"
         var remainingPixels = 32_000_000
         for block in blocks {
             switch block {
+            case .preformatted(let text):
+                document += "{\\pard\\f1 " + escape(text) + "\\par}\n"
             case .text(let text):
                 document += "\\pard " + escape(text) + "\\par\n"
             case .table(let rows), .headedTable(_, let rows):
@@ -76,16 +80,34 @@ public enum ResultRTF {
                       rows.allSatisfy({ $0.count == width }) else {
                     throw SigmaError.invalid("Таблица результата должна быть прямоугольной и непустой.")
                 }
-                let parts = bands(width: width)
+                let parts = bands(width: width, rows: rows)
                 for (index, columns) in parts.enumerated() {
                     if index > 0 { document += "\\page\n" }
                     if parts.count > 1 {
                         document += "\\pard " + escape(bandLabel(index: index, count: parts.count, columns: columns)) + "\\par\n"
                     }
-                    let count = columns.count + (parts.count > 1 ? 1 : 0)
+                    // Share the printable width by content, keeping the same stops for every row.
+                    var weights = columns.map { column in
+                        // In split tables, short counts must leave room for full-precision estimates.
+                        let heading = headers?[column].prefix(20).count ?? 0
+                        var length = parts.count > 1 ? max(4, heading + 2) : max(7, heading)
+                        for row in rows {
+                            length = max(length, row[column].prefix(20).count)
+                            if length == 20 { break }
+                        }
+                        return length
+                    }
+                    if parts.count > 1 { weights.insert(8 + String(rows.count).count, at: 0) }
+                    let total = weights.reduce(0, +)
+                    var offset = 0
+                    var stops = ""
+                    for weight in weights {
+                        offset += weight
+                        stops += "\\cellx\(offset * 9360 / total)"
+                    }
                     if headers != nil || parts.count > 1 {
                         document += "\\trowd\\trhdr\\trgaph30"
-                        for column in 1...count { document += "\\cellx\(column * 9360 / count)" }
+                        document += stops
                         document += "\n"
                         if parts.count > 1 { document += "\\intbl " + escape("№ строки") + "\\cell " }
                         for column in columns { document += "\\intbl " + escape(headers?[column] ?? "Столбец \(column + 1)") + "\\cell " }
@@ -93,7 +115,7 @@ public enum ResultRTF {
                     }
                     for (rowIndex, row) in rows.enumerated() {
                         document += "\\trowd\\trgaph30"
-                        for column in 1...count { document += "\\cellx\(column * 9360 / count)" }
+                        document += stops
                         document += "\n"
                         if parts.count > 1 { document += "\\intbl " + escape("Строка \(rowIndex + 1)") + "\\cell " }
                         for column in columns { document += "\\intbl " + escape(row[column]) + "\\cell " }
@@ -129,10 +151,12 @@ public enum ResultRTF {
         return Data(document.utf8)
     }
 
-    private static func bands(width: Int) -> [[Int]] {
-        if width <= 8 { return [Array(0..<width)] }
-        return stride(from: 1, to: width, by: 7).map { first in
-            [0] + Array(first..<min(first + 7, width))
+    private static func bands(width: Int, rows: [[String]]) -> [[Int]] {
+        let longValues = width > 7 && rows.contains { row in row.contains { $0.prefix(13).count == 13 } }
+        let step = longValues ? 5 : 7
+        if width <= step + 1 { return [Array(0..<width)] }
+        return stride(from: 1, to: width, by: step).map { first in
+            [0] + Array(first..<min(first + step, width))
         }
     }
 

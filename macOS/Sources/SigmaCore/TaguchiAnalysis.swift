@@ -331,13 +331,17 @@ public enum TaguchiAnalysis {
         }
         let rowNames = rowIDs.filter(usedRows.contains).compactMap { byID[$0]?.name }
         let columnNames = columnIDs.filter(usedColumns.contains).compactMap { byID[$0]?.name }
+        return [matrixSettings(rowNames: rowNames, columnNames: columnNames,
+                               title: "Матрица взаимодействий · " + response.name)] + panels
+    }
+
+    static func matrixSettings(rowNames: [String], columnNames: [String], title: String?) -> MinitabProjectTable {
         let axes = (0..<max(rowNames.count, columnNames.count)).map { i in
             [rowNames.indices.contains(i) ? Cell.text(rowNames[i]) : .missing,
              columnNames.indices.contains(i) ? Cell.text(columnNames[i]) : .missing]
         }
-        let settings = MinitabProjectTable(section: interactionMatrixSection, title: "Матрица взаимодействий · " + response.name,
+        return MinitabProjectTable(section: interactionMatrixSection, title: title,
                                            headers: ["Строки", "Столбцы"], rows: axes)
-        return [settings] + panels
     }
 
     private static func responseTable(_ metric: Characteristic, values: [Cell], factors: [Column]) -> MinitabProjectTable {
@@ -437,5 +441,18 @@ public enum TaguchiAnalysis {
         if options.logDeviation, let value = metrics[.deviation] { metrics[.deviation] = log(value) }
         return Observation(sourceRow: row, setting: setting, metrics: metrics.filter { $0.value.isFinite },
                            intercept: intercept, coefficientOfVariation: cv, reference: reference)
+    }
+}
+
+extension MinitabProjectTable {
+    /// A signal plot stores its summary before the measurements in a single project table.
+    public var projectReportTables: [MinitabProjectTable] {
+        guard section == TaguchiAnalysis.signalPlotSection, headers.count == 3,
+              let summary = rows.first, summary.count == 3 else { return [self] }
+        let label = title ?? "Отклик от сигнала"
+        return [
+            .init(section: nil, title: "\(label) · Статистика", headers: ["S/N", "Наклон", "Ст. откл."], rows: [summary]),
+            .init(section: nil, title: "\(label) · Измерения", headers: headers, rows: Array(rows.dropFirst()))
+        ]
     }
 }

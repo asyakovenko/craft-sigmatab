@@ -113,6 +113,7 @@ struct WorksheetLinksView: View {
                     .accessibilityLabel("Имя листа источника")
                 TextField("Диапазон", text: draft.range, prompt: Text("Весь лист или R2C1:R5C3"))
                     .accessibilityLabel("Диапазон источника")
+                ExternalDataImportView.textFileHint(draft.wrappedValue.source)
                 TextField("Начальный столбец", text: draft.anchor)
                     .accessibilityLabel("Начальный столбец")
                 Picker("Метод", selection: draft.mode) {

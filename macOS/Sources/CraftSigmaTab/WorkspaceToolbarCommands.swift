@@ -52,10 +52,11 @@ struct WorkspaceToolbarCommands: Commands {
                 }
                 if !layout.customMenus.isEmpty && !layout.shortcuts.isEmpty { Divider() }
                 ForEach(layout.shortcuts.keys.sorted(), id: \.self) { id in
-                    if let action = WorkspaceToolbar.actionsByID[id],
-                       let shortcut = layout.shortcuts[id], let key = shortcut.first, shortcut.count == 1 {
+                    if let action = WorkspaceToolbar.actionsByID[id] {
                         Button(action.title) { router.run(action) }
-                            .keyboardShortcut(KeyEquivalent(key), modifiers: [.command, .option])
+                            .keyboardShortcut(layout.activeShortcut(for: id)?.first.map {
+                                KeyboardShortcut(KeyEquivalent($0), modifiers: [.command, .option])
+                            })
                             .disabled(!router.canRun(action))
                     }
                 }

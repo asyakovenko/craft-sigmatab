@@ -52,6 +52,20 @@ final class ResultHTMLTests: XCTestCase {
         XCTAssertEqual(try ResultHTML.escapedUTF8Length("", limit: 0), 0)
     }
 
+    func testHTMLAndRTFPreserveWhitespaceAndUnicodeInParagraphAndCell() throws {
+        let value = "  А  Б\tВ\r\nГ\rД\n\nЕ 👩‍💻 𝄞 ± σ {α} \\ <&>  "
+        let blocks: [ResultRTF.Block] = [.text(value), .headedTable(headers: ["Группа"], rows: [[value]])]
+        let documents: [(NSAttributedString.DocumentType, Data)] = [
+            (.html, try ResultHTML.encode(blocks)), (.rtf, try ResultRTF.encode(blocks))
+        ]
+        for (type, data) in documents {
+            let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
+            let lines = text.trimmingCharacters(in: .newlines).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).map(String.init)
+            let expected = ["  А  Б\tВ", "Г", "Д", "", "Е 👩‍💻 𝄞 ± σ {α} \\ <&>  "]
+            XCTAssertEqual(lines, expected + ["Группа"] + expected, type.rawValue)
+        }
+    }
+
     func testTextAndTableAreEscapedAndKeepTheirOrder() throws {
         let html = try ResultHTML.encode([
             .text("До <графика> & текста\nстрока"),
@@ -76,10 +90,24 @@ final class ResultHTMLTests: XCTestCase {
         XCTAssertThrowsError(try ResultHTML.encode([.image(Data([0x89, 0x50, 0x4e, 0x47]))]))
     }
 
+    func testWideGraphFitsPrintedHTMLWithoutResamplingPNG() throws {
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 720, pixelsHigh: 360,
+            bitsPerSample: 8, samplesPerPixel: 3, hasAlpha: false, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        memset(try XCTUnwrap(bitmap.bitmapData), 255, bitmap.bytesPerRow * bitmap.pixelsHigh)
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let html = String(decoding: try ResultHTML.encode([.image(png)]), as: UTF8.self)
+        XCTAssertTrue(html.contains("width=\"624\""))
+        XCTAssertTrue(html.contains("max-width:100%"))
+        XCTAssertTrue(html.contains("aspect-ratio:720/360"))
+        XCTAssertTrue(html.contains(png.base64EncodedString()))
+    }
+
     func testPNGIsEmbeddedAndOutputIsBounded() throws {
         let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAYAAACNiR0NAAAAAXNSR0IArs4c6QAAADhlWElmTU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAAqACAAQAAAABAAAAFKADAAQAAAABAAAAFAAAAACRFdLHAAAALElEQVQ4EWP8z8AARNQDTNQzCmLSqIGUh+hoGI6GIRkhMJpsyAg0NC0jMAwBHAQCJp9eQMQAAAAASUVORK5CYII="))
         let html = try XCTUnwrap(String(data: ResultHTML.encode([.image(png)]), encoding: .utf8))
         XCTAssertTrue(html.contains("data:image/png;base64," + png.base64EncodedString()))
+        XCTAssertTrue(html.contains("width=\"20\""))
         XCTAssertThrowsError(try ResultHTML.encode([.text(String(repeating: "x", count: 32 * 1024 * 1024))]))
     }
 }

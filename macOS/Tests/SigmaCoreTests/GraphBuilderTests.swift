@@ -82,6 +82,42 @@ final class GraphBuilderTests: XCTestCase {
         XCTAssertNil(old.symbolSizes)
     }
 
+    func testDateMeasurementsReachCategoryAndLineCommands() throws {
+        let sheet = Worksheet(id: 0, name: "Dates", rowCount: 4, columns: [
+            Column(id: "C1", name: "Date", kind: .dateSerial, values: [.number(46000), .number(46001), .number(46002), .number(46003)]),
+            Column(id: "C2", name: "Group", kind: .text, values: [.text("A"), .text("B"), .text("A"), .text("B")]),
+            Column(id: "C3", name: "Category", kind: .text, values: [.text("X"), .text("Y"), .text("X"), .text("Y")])
+        ])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+
+        let candidates = GraphBuilder.candidates(columns: sheet.columns)
+        for kind in [GraphBuilder.Kind.box, .interval, .individual, .line] {
+            var input = try XCTUnwrap(candidates[kind], kind.rawValue)
+            XCTAssertEqual(input.columns[.measurements], ["C1"])
+            input.statistic = .median
+            input.confidence = 90
+            let command = try XCTUnwrap(input.command(for: kind, in: sheet))
+            if kind == .line { XCTAssertEqual(command, "LPLOT MEDIAN(C1) * C2;\nGROUP C3.") }
+            if kind == .interval { XCTAssertTrue(command.contains("CIBAR 90")) }
+            let output = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+            XCTAssertNil(output.issue, command)
+            XCTAssertEqual(output.reports.count, 1)
+            var changed = sheet
+            changed.columns[0].kind = .text
+            XCTAssertNil(input.command(for: kind, in: changed))
+        }
+        XCTAssertNil(candidates[.histogram])
+        let mixed = GraphBuilder.candidates(columns: sheet.columns + [
+            Column(id: "C4", name: "Value", kind: .numeric, values: [.number(10)])
+        ])
+        XCTAssertEqual(mixed[.box]?.columns[.measurements], ["C4"])
+        var interval = try XCTUnwrap(candidates[.interval])
+        for value in [0, 1, 99.99, 100, Double.nan] {
+            interval.confidence = value
+            XCTAssertEqual(interval.command(for: .interval, in: sheet) != nil, value == 1 || value == 99.99)
+        }
+    }
+
     func testGalleryCandidatesExecuteAgainstTheSameWorksheet() throws {
         let data = """
         Quality,Time,Temp,Operator,Shift

@@ -115,7 +115,7 @@ struct WorkspaceView: View {
             WorkspacePrintDialog(targets: workspace.printTargets,
                                  target: workspace.activeReport != nil ? .projectReport :
                                     workspace.activeDisplay?.isResult == true ? .result : workspace.printTargets.first ?? .history,
-                                 options: .init(title: workspace.activeSheet?.name ?? "")) { target, options in
+                                 options: .init(preferences: workspace.preferences, title: workspace.activeSheet?.name ?? "")) { target, options in
                 printRequest = (target, options)
             }
         }
@@ -327,86 +327,93 @@ struct WorkspaceView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 16)
 
-            List(selection: $workspace.selection) {
-                Section("Листы") {
-                    ForEach(project.workbook.sheets) { sheet in
-                        Button {
-                            workspace.selection = .sheet(sheet.id)
-                        } label: {
-                            Label(sheet.name, systemImage: "tablecells")
+            ScrollViewReader { proxy in
+                List(selection: $workspace.selection) {
+                    Section("Листы") {
+                        ForEach(project.workbook.sheets) { sheet in
+                            Button {
+                                workspace.selection = .sheet(sheet.id)
+                            } label: {
+                                Label(sheet.name, systemImage: "tablecells")
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .tag(Destination.sheet(sheet.id)).id(Destination.sheet(sheet.id))
+                            .help(sheet.name)
+                        }
+                    }
+                    Section("Результаты") {
+                        if project.runs.isEmpty {
+                            Text("Здесь появятся расчёты")
+                                .foregroundStyle(.secondary)
+                                .font(.callout)
+                        }
+                        ForEach(project.runs) { run in
+                            Button {
+                                workspace.selection = .result(run.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Label(run.title, systemImage: project.isOutdated(run) ? "clock.arrow.circlepath" :
+                                            ((run.controlCharts != nil || run.dispersionDiagnostic != nil || run.regression != nil || run.storedLinearRegression != nil || run.binaryLogistic != nil || run.poissonRegression != nil || run.storedGeneralizedModel != nil || run.oneWayANOVA != nil || run.fullyNestedANOVA != nil || run.mixedEffects != nil || run.principalComponents != nil || run.factorAnalysis != nil || run.clustering != nil || run.kMeans != nil || run.discriminant != nil || run.itemAnalysis != nil || run.correspondence != nil || run.multipleCorrespondence != nil || run.seriesCorrelations != nil || run.movingAverage != nil || run.singleExponential != nil || run.doubleExponential != nil || run.holtWinters != nil || run.arima != nil || run.trendAnalysis != nil || run.decomposition != nil || run.timeSeriesPlot != nil || run.surfacePlot != nil || run.responseOptimization != nil) ? "chart.xyaxis.line" : (run.histogram.isEmpty ? "function" : "chart.bar")))
+                                        .lineLimit(run.normalCapability == nil ? 1 : 2)
+                                        .fixedSize(horizontal: false, vertical: run.normalCapability != nil)
+                                    let discriminantMethod = run.discriminant.map { $0.method == .linear ? "Линейная" : "Квадратичная" }
+                                    let itemScale = run.itemAnalysis.map { $0.standardized ? "Стандартизованные пункты" : "Исходные пункты" }
+                                    let method = discriminantMethod ?? itemScale ?? run.binaryLogistic?.model.link.rawValue ?? run.poissonRegression?.model.link.rawValue
+                                    Text(([method].compactMap { $0 } + run.inputs).joined(separator: " · "))
+                                        .lineLimit(1)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .tag(Destination.sheet(sheet.id))
-                        .help(sheet.name)
-                    }
-                }
-                Section("Результаты") {
-                    if project.runs.isEmpty {
-                        Text("Здесь появятся расчёты")
-                            .foregroundStyle(.secondary)
-                            .font(.callout)
-                    }
-                    ForEach(project.runs) { run in
-                        Button {
-                            workspace.selection = .result(run.id)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Label(run.title, systemImage: project.isOutdated(run) ? "clock.arrow.circlepath" :
-                                        ((run.controlCharts != nil || run.dispersionDiagnostic != nil || run.regression != nil || run.storedLinearRegression != nil || run.binaryLogistic != nil || run.poissonRegression != nil || run.storedGeneralizedModel != nil || run.oneWayANOVA != nil || run.fullyNestedANOVA != nil || run.mixedEffects != nil || run.principalComponents != nil || run.factorAnalysis != nil || run.clustering != nil || run.kMeans != nil || run.discriminant != nil || run.itemAnalysis != nil || run.correspondence != nil || run.multipleCorrespondence != nil || run.seriesCorrelations != nil || run.movingAverage != nil || run.singleExponential != nil || run.doubleExponential != nil || run.holtWinters != nil || run.arima != nil || run.trendAnalysis != nil || run.decomposition != nil || run.timeSeriesPlot != nil || run.surfacePlot != nil || run.responseOptimization != nil) ? "chart.xyaxis.line" : (run.histogram.isEmpty ? "function" : "chart.bar")))
-                                    .lineLimit(run.normalCapability == nil ? 1 : 2)
-                                    .fixedSize(horizontal: false, vertical: run.normalCapability != nil)
-                                let discriminantMethod = run.discriminant.map { $0.method == .linear ? "Линейная" : "Квадратичная" }
-                                let itemScale = run.itemAnalysis.map { $0.standardized ? "Стандартизованные пункты" : "Исходные пункты" }
-                                let method = discriminantMethod ?? itemScale ?? run.binaryLogistic?.model.link.rawValue ?? run.poissonRegression?.model.link.rawValue
-                                Text(([method].compactMap { $0 } + run.inputs).joined(separator: " · "))
-                                    .lineLimit(1)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .tag(Destination.result(run.id))
-                        .draggable(ReportAnalysisReference(projectID: workspace.projectID, runID: run.id))
-                        .contextMenu {
-                            Button("Открыть рядом") {
-                                workspace.openBeside(run.id)
-                            }
-                            .disabled(project.runs.count < 2 || workspace.activeOutput?.id == run.id)
-                            Menu("Добавить в отчёт") {
-                                Button("Новый отчёт") { workspace.addReport(with: run.id) }
-                                ForEach(project.reports) { report in
-                                    Button(report.title) {
-                                        guard workspace.commitEditing() else { return }
-                                        workspace.editReport(report.id, select: true) {
-                                            $0.items.append(.init(.analysis(runID: run.id, caption: "")))
+                            .buttonStyle(.plain)
+                            .tag(Destination.result(run.id)).id(Destination.result(run.id))
+                            .draggable(ReportAnalysisReference(projectID: workspace.projectID, runID: run.id))
+                            .contextMenu {
+                                Button("Открыть рядом") {
+                                    workspace.openBeside(run.id)
+                                }
+                                .disabled(project.runs.count < 2 || workspace.activeOutput?.id == run.id)
+                                Menu("Добавить в отчёт") {
+                                    Button("Новый отчёт") { workspace.addReport(with: run.id) }
+                                    ForEach(project.reports) { report in
+                                        Button(report.title) {
+                                            guard workspace.commitEditing() else { return }
+                                            workspace.editReport(report.id, select: true) {
+                                                $0.items.append(.init(.analysis(runID: run.id, caption: "")))
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
-                if !project.reports.isEmpty {
-                    Section("Отчёты") {
-                        ForEach(project.reports) { report in
-                            Button { workspace.openReport(report.id) } label: {
-                                Label(report.title, systemImage: "doc.text")
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-                            .tag(Destination.report(report.id))
-                            .contextMenu {
-                                Button("Удалить отчёт", role: .destructive) { workspace.deleteReport(report.id) }
+                    if !project.reports.isEmpty {
+                        Section("Отчёты") {
+                            ForEach(project.reports) { report in
+                                Button { workspace.openReport(report.id) } label: {
+                                    Label(report.title, systemImage: "doc.text")
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .buttonStyle(.plain)
+                                .tag(Destination.report(report.id)).id(Destination.report(report.id))
+                                .contextMenu {
+                                    Button("Удалить отчёт", role: .destructive) { workspace.deleteReport(report.id) }
+                                }
                             }
                         }
                     }
                 }
+                .listStyle(.sidebar)
+                .onChange(of: workspace.selection, initial: true) { _, destination in
+                    if let destination { proxy.scrollTo(destination) }
+                }
             }
-            .listStyle(.sidebar)
+            // Rebuild the outline when a sheet and its result can enter separate sections together.
+            .id(project.workbook.sheets.map(\.id))
 
             if workspace.loading {
                 ProgressView("Чтение файла…").controlSize(.small).padding()
@@ -487,7 +494,10 @@ struct WorkspaceView: View {
     private func projectReport(_ report: SigmaProject.Report, project: SigmaProject, isPrinting: Bool = false)
         -> ProjectReportView<AnyView> {
         ProjectReportView(report: report, project: project, workspace: workspace, isPrinting: isPrinting,
-                          analysisPDF: { run in try printResultDocument(run, project: project) }) { run in
+                          analysisPDF: { run in try printResultDocument(run, project: project) },
+                          binnedParts: { run, panels in
+                              makeResultView(run, project: project, isPrinting: true).binnedParts(panels)
+                          }) { run in
             AnyView(makeResultView(run, project: project, isPrinting: true).reportContent)
         }
     }
@@ -920,7 +930,7 @@ private struct ResultView: View {
             .frame(maxWidth: (isFishbone || isGraphicalSummary) ? .infinity : (run.title != BestSubsetsRegression.title && run.fittedLine == nil && run.regression == nil && run.binaryLogistic == nil && run.poissonRegression == nil && run.storedGeneralizedModel == nil && run.oneWayANOVA == nil && run.fullyNestedANOVA == nil &&
                    run.mixedEffects == nil && run.mixedPrediction == nil && run.friedman == nil && run.gageRR == nil && run.expandedGage == nil && run.emp == nil && run.typeOneGage == nil && run.gageLinearity == nil && run.gageRunChart == nil && run.attributeGage == nil && run.attributeAgreement == nil &&
                    run.moodMedian == nil && run.generalizedPrediction == nil && run.principalComponents == nil && run.factorAnalysis == nil && run.clustering == nil && run.kMeans == nil && run.discriminant == nil && run.itemAnalysis == nil && run.correspondence == nil && run.multipleCorrespondence == nil && run.seriesCorrelations == nil && run.movingAverage == nil && run.singleExponential == nil && run.doubleExponential == nil && run.holtWinters == nil && run.arima == nil && run.trendAnalysis == nil && run.decomposition == nil && run.timeSeriesPlot == nil ? 660 : 840), alignment: .leading)
-            .padding(26)
+            .padding(isPrinting ? [.horizontal, .top] : .all, 26)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -940,11 +950,85 @@ private struct ResultView: View {
         }
     }
 
+    func binnedParts(_ panels: [BinnedScatterPlot]) -> [WorkspacePrinting.ReportPart] {
+        var parts: [WorkspacePrinting.ReportPart] = [
+            .view(AnyView(VStack(alignment: .leading, spacing: 2) { header }), keepTogether: false)
+        ]
+        for panel in panels {
+            parts.append(.view(AnyView(BinnedScatterPlotView(plot: panel)), keepTogether: true))
+        }
+        return parts
+    }
+
     @MainActor
     func printDocument() throws -> PDFDocument {
+        if run.minitabCommandLines?.first?.uppercased().hasPrefix("DPLOT") == true,
+           run.minitabGraphs?.isEmpty != false, let tables = run.minitabTables,
+           let plot = ProbabilityDistributionPlot(tables: tables) {
+            var parts: [WorkspacePrinting.ReportPart] = [
+                .view(AnyView(header), keepTogether: false, keepWithNext: true),
+                .view(AnyView(ProbabilityDistributionPlotView(plot: plot)), keepTogether: false)
+            ]
+            for table in tables where !ProbabilityDistributionPlot.isPlotTable(table) {
+                let summary = VStack(alignment: .leading, spacing: 6) {
+                    if let section = table.section { Text(section).font(.headline) }
+                    if let title = table.title { Text(title).font(.subheadline) }
+                    AnalysisResultsTable(header: table.headers, rows: table.rows.map { $0.map(\.text) })
+                }
+                parts.append(.view(AnyView(summary), keepTogether: false))
+            }
+            return try WorkspacePrinting.reportParts(parts)
+        }
+        if let panels = WorkspacePrinting.standaloneBinnedPanels(run) {
+            return try WorkspacePrinting.reportParts(binnedParts(panels))
+        }
+        if let tables = WorkspacePrinting.standaloneParallelTables(run) {
+            var parts: [WorkspacePrinting.ReportPart] = [
+                .view(AnyView(VStack(alignment: .leading, spacing: 2) { header }), keepTogether: false)
+            ]
+            for (index, table) in tables.enumerated() {
+                guard let plot = ParallelCoordinates(table: table) else {
+                    throw SigmaError.invalid("Не удалось подготовить параллельные координаты.")
+                }
+                let selected = parallelHighlight?(index)
+                for page in ParallelCoordinatesView.pages(plot, highlightedGroup: selected) {
+                    parts.append(.view(AnyView(page), keepTogether: true))
+                }
+            }
+            return try WorkspacePrinting.reportParts(parts)
+        }
+        if let tables = WorkspacePrinting.standaloneMatrixTables(run) {
+            var parts: [WorkspacePrinting.ReportPart] = [
+                .view(AnyView(VStack(alignment: .leading, spacing: 2) { header }), keepTogether: false)
+            ]
+            if let matrix = CorrelationMatrixPlot(tables: tables) {
+                parts += ScatterPlotMatrix(correlation: matrix).printParts
+            } else {
+                for table in tables {
+                    guard let plot = Correlogram(table: table) else {
+                        throw SigmaError.invalid("Не удалось подготовить коррелограмму.")
+                    }
+                    for page in ResultGraphExport.correlogramRanges(count: plot.coefficients.count) {
+                        let view = CorrelogramView(plot: plot, rowRange: page.rows, columnRange: page.columns)
+                        parts.append(.view(AnyView(view), keepTogether: false))
+                    }
+                }
+            }
+            return try WorkspacePrinting.reportParts(parts)
+        }
+        if let nested = run.fullyNestedANOVA, run.minitabGraphs?.isEmpty != false, run.minitabTables?.isEmpty != false {
+            var parts: [WorkspacePrinting.ReportPart] = [.view(AnyView(header), keepTogether: false)]
+            parts += FullyNestedANOVAView(result: nested).printParts
+            parts.append(.view(AnyView(metrics), keepTogether: false))
+            return try WorkspacePrinting.reportParts(parts)
+        }
         let graphs = run.minitabGraphs ?? []
         let indices = visibleImportedGraphIndices
-        guard indices.contains(where: { !(MinitabImportedGraphView.marginalReferenceRows(graphs[$0]) ?? []).isEmpty }) else {
+        // Lay out the chart and its summary separately to avoid stranding the heading below the chart.
+        let grouped = run.minitabTables?.isEmpty == false && indices.contains {
+            graphs[$0].boxplots != nil || graphs[$0].individualValuePlots != nil
+        }
+        guard grouped || indices.contains(where: { MinitabImportedGraphView.needsPagination(graphs[$0]) }) else {
             return try WorkspacePrinting.report(reportContent)
         }
         var parts: [WorkspacePrinting.ReportPart] = [
@@ -1024,8 +1108,8 @@ private struct ResultView: View {
 
     @ViewBuilder
     private var header: some View {
-        if source != nil && !isPrinting {
-            Button(action: backToSheet) { Label(run.worksheet, systemImage: "tablecells") }
+        if let source, !isPrinting {
+            Button(action: backToSheet) { Label(source.name, systemImage: "tablecells") }
                 .buttonStyle(.link)
         } else {
             Label(run.worksheet, systemImage: "tablecells").foregroundStyle(.secondary)
@@ -1059,7 +1143,8 @@ private struct ResultView: View {
             ForEach(charts) { series in
                 ControlChartView(series: series, accent: accent, interactive: !isPrinting || series.rareEventSplit == nil,
                                  subgroupMeans: betweenWithin,
-                                 standardized: shortRun, stacked: betweenWithin)
+                                 standardized: shortRun, stacked: betweenWithin,
+                                 lineStyles: (try? ControlLineStyles(lines: run.minitabCommandLines ?? [])) ?? .init())
             }
         }
         if let diagnostic = run.dispersionDiagnostic {
@@ -1404,9 +1489,23 @@ private struct ResultView: View {
                                       accent: accent, confidence: nil, normality: normality)
         }
         if let paragraphs = run.minitabOutputText {
-            ForEach(paragraphs.indices, id: \.self) { index in
-                Text(verbatim: paragraphs[index]).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+            if run.title == SessionCommands.writeTitle {
+                let data = Text(verbatim: paragraphs.joined(separator: "\n"))
+                if isPrinting {
+                    data.font(.custom("Menlo", size: 10))
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ScrollView(.horizontal) {
+                        data.font(.system(.body, design: .monospaced))
+                            .fixedSize()
+                            .textSelection(.enabled)
+                    }
+                }
+            } else {
+                ForEach(paragraphs.indices, id: \.self) { index in
+                    Text(verbatim: paragraphs[index]).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
@@ -1535,7 +1634,7 @@ private struct ResultView: View {
             let mixtureTrace = MixtureTrace.Plot(tables: tables)
             if let mixtureTrace { MixtureTraceView(plot: mixtureTrace).id(run.id) }
             let mixtureGrids = MixtureGrid.Plot.plots(in: tables)
-            let mixtureGridIndices = Set(mixtureGrids.flatMap { $0.index..<($0.index + 3) })
+            let mixtureGridIndices = Set(mixtureGrids.flatMap { $0.index..<($0.index + ($0.plot.samples.isEmpty ? 3 : 4)) })
             if let first = mixtureGrids.first?.plot, mixtureGrids.count <= 10,
                mixtureGrids.allSatisfy({ first.matchesOverlayGeometry(of: $0.plot) }) {
                 MixtureGridView(plot: first, overlayLayers: mixtureGrids.map(\.plot)).id(run.id)
@@ -1562,7 +1661,10 @@ private struct ResultView: View {
                 }.id(run.id)
             }
             let probabilityPlot = GroupedProbabilityPlot(tables: tables)
-            if let probabilityPlot { GroupedProbabilityPlotView(plot: probabilityPlot, brushing: brushing).id(run.id) }
+            if let probabilityPlot {
+                GroupedProbabilityPlotView(plot: probabilityPlot, brushing: brushing,
+                                           printedResultTitle: isPrinting && !isGraphPreview ? run.title : nil).id(run.id)
+            }
             if let stability = tables.first(where: { $0.section == StabilityStudy.plotSection }) {
                 StabilityShelfLifePlot(table: stability)
             }
@@ -1651,19 +1753,19 @@ private struct ResultView: View {
             let contourIndices = Set(contours.flatMap { $0.index..<($0.index + $0.plot.tableCount) })
             if contours.first?.plot.settings.modelPanel == true {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 318), alignment: .topLeading)], alignment: .leading) {
-                    ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot) }
+                    ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot, allowSave: !isPrinting) }
                 }
             } else {
-                ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot) }
+                ForEach(contours, id: \.index) { ContourPlotView(plot: $0.plot, allowSave: !isPrinting) }
             }
             let scatter3D = ScatterPlot3D.plots(in: tables)
             let scatter3DIndices = Set(scatter3D.flatMap { $0.index..<($0.index + $0.plot.tableCount) })
             if scatter3D.first?.plot.settings.modelPanel == true {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 318), alignment: .topLeading)], alignment: .leading) {
-                    ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot) }
+                    ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot, allowSave: !isPrinting) }
                 }
             } else {
-                ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot) }
+                ForEach(scatter3D, id: \.index) { ScatterPlot3DView(plot: $0.plot, allowSave: !isPrinting) }
             }
             let outliers = tables.indices.compactMap { index in
                 OutlierTest.Plot(table: tables[index]).map { (index: index, plot: $0) }
@@ -1746,12 +1848,6 @@ private struct ResultView: View {
             let curves = TestPower.curves(in: tables)
             let covariance = verb.map { $0.count >= 4 && "COVARIANCE".hasPrefix($0) } ?? false
             let correlation = verb.map { $0.count >= 4 && "CORRELATION".hasPrefix($0) } ?? false
-            if mixtureTrace == nil, mixtureGrids.isEmpty, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, assistantScatters.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
-               parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, cubes.isEmpty, verb != "TOST", run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
-                if run.title != PredictiveResponseOptimizer.predictionTitle {
-                    Text(ResultOutputExport.tablesHeading).font(.caption).foregroundStyle(.secondary)
-                }
-            }
             if !isPrinting, ["RTREE", "IERTREE", "CTREE", "IECTREE"].contains(verb ?? ""),
                let table = tables.first(where: { $0.title == "Узлы дерева" }),
                let diagram = CARTTreeDiagram(table: table) { diagram }
@@ -1807,6 +1903,12 @@ private struct ResultView: View {
                 }
                 if run.mixedPrediction != nil { return title == "Модель" }
                 return run.generalLinearTablesOnly != false || !standardGLMTables.contains(title)
+            }
+            if !visible.isEmpty, mixtureTrace == nil, mixtureGrids.isEmpty, overlay == nil, acceptanceTables.isEmpty, boxCoxProfile == nil, symmetryPoints == nil, !displayed, !covariance, !correlation, verb != "POWER", plot?.isStandalone != true, ecdf == nil, probabilityPlot == nil, factorialPlots.isEmpty, distribution == nil, marginal == nil, bubbles.isEmpty, assistantScatters.isEmpty, binned.isEmpty, correlograms.isEmpty, fishbone == nil, pie == nil, dots.isEmpty, fittedHistograms.isEmpty, run.title != BestSubsetsRegression.title, run.fittedLine == nil, run.pareto == nil, run.processRunChart == nil,
+               parallelPlots.isEmpty, variability == nil, wafer == nil, contours.isEmpty, cubes.isEmpty, verb != "TOST", run.generalLinearTablesOnly == nil, run.mixedTablesOnly == nil, run.mixedPrediction == nil, run.mixedComparisons == nil {
+                if run.title != PredictiveResponseOptimizer.predictionTitle {
+                    Text(ResultOutputExport.tablesHeading).font(.caption).foregroundStyle(.secondary)
+                }
             }
             ForEach(visible, id: \.self) { index in
                 let table = tables[index]

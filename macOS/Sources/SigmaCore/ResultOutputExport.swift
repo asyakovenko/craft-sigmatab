@@ -6,6 +6,7 @@ public enum ResultOutputExport {
     public enum Source: Sendable { case current, changed, removed }
     public enum Part: Equatable, Sendable {
         case text(String)
+        case preformatted(String)
         case graph(MinitabProjectGraph)
         case categoryGraph(MinitabProjectGraph)
         case histogramGraph(MinitabProjectGraph)
@@ -29,6 +30,7 @@ public enum ResultOutputExport {
         case displayedTable(MinitabProjectTable)
         case triangularTable(MinitabProjectTable)
         case stemTable(MinitabProjectTable)
+        case controlChart(ControlChartSeries)
         case normalityPlot(NormalityTest)
         case tTestPlots(TTestPlots)
         case metrics([AnalysisMetric])
@@ -45,8 +47,94 @@ public enum ResultOutputExport {
         return figures.count == 1 ? figures[0] : nil
     }
 
+    /// Plain text for copying session output: one line per block or table row, cells separated by tabs.
+    /// Graphic parts are omitted. Returns text without a trailing newline.
+    public static func plainText(_ run: AnalysisRun, source: Source = .current) throws -> String {
+        var lines: [String] = []
+        func appendTable(_ table: MinitabProjectTable, missing: String = "—",
+                         hidesUpperTriangle: Bool = false) throws {
+            for block in try ResultTableExport.blocks(for: table, missing: missing,
+                                                      hidesUpperTriangle: hidesUpperTriangle) {
+                switch block {
+                case .text(let text), .preformatted(let text):
+                    lines.append(text)
+                case .table(let rows):
+                    lines.append(contentsOf: rows.map { $0.joined(separator: "\t") })
+                case .headedTable(let headers, let rows):
+                    lines.append(headers.joined(separator: "\t"))
+                    lines.append(contentsOf: rows.map { $0.joined(separator: "\t") })
+                case .image:
+                    break
+                }
+            }
+        }
+        for part in try prepare(run, source: source) {
+            switch part {
+            case .text(let text), .preformatted(let text):
+                lines.append(text)
+            case .table(let table):
+                try appendTable(table)
+            case .displayedTable(let table):
+                try appendTable(table, missing: "*")
+            case .triangularTable(let table):
+                try appendTable(table, hidesUpperTriangle: true)
+            case .stemTable(let table):
+                try appendTable(table)
+            case .metrics(let metrics):
+                for metric in metrics {
+                    let value = metric.value != 0 && abs(metric.value) < 0.001
+                        ? metric.value.formatted(.number.notation(.scientific).precision(.significantDigits(1...8)))
+                        : metric.value.formatted(.number.precision(.significantDigits(1...10)))
+                    lines.append([metric.name, value].joined(separator: "\t"))
+                }
+            default:
+                break
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     public static func prepare(_ run: AnalysisRun, source: Source) throws -> [Part] {
         let verb = run.minitabCommandLines?.first?.prefix(while: { $0.isLetter }).uppercased() ?? ""
+        if let charts = run.controlCharts, let lines = run.minitabCommandLines,
+           ControlChartKind.attributeKind(command: verb) != nil ||
+           ControlCharts.MeasurementMethod.allCases.contains(where: { verb.count >= 4 && $0.rawValue.hasPrefix(verb) }) ||
+           TimeWeightedCharts.Method(rawValue: verb) != nil {
+            let summaries = ["Границы по стадиям", "Стадии процесса", ControlChartTables.laneySigmaTitle]
+            guard let tables = run.minitabTables, !charts.isEmpty, run.metrics.allSatisfy({ $0.value.isFinite }),
+                  ControlChartTables.restore(tables: tables, lines: lines) == charts,
+                  tables.filter({ !summaries.contains($0.title ?? "") }) == charts.map(ControlChartTables.table) else {
+                throw SigmaError.invalid("Не удалось подтвердить соответствие контрольной карты и таблицы точек.")
+            }
+            var supported = AnalysisRun(title: run.title, worksheet: run.worksheet, worksheetID: run.worksheetID,
+                                        worksheetRevision: run.worksheetRevision, inputs: run.inputs, parameters: run.parameters,
+                                        metrics: run.metrics, controlCharts: charts)
+            supported.id = run.id
+            supported.minitabCommandLines = lines
+            supported.minitabSourceColumns = run.minitabSourceColumns
+            supported.minitabTables = tables
+            guard supported == run else { throw SigmaError.invalid("Экспорт этого результата пока не поддерживается.") }
+            var parts = header(run, source: source)
+            if !run.metrics.isEmpty { parts.append(.metrics(run.metrics)) }
+            parts += charts.map(Part.controlChart)
+            parts += tables.map(Part.table)
+            return parts
+        }
+        if let text = run.minitabOutputText, !text.isEmpty,
+           (run.title == "Примечание" && text.count == 1) || run.title.hasPrefix("Выполнение Exec — ") ||
+           run.title == SessionCommands.writeTitle {
+            var note = AnalysisRun(title: run.title, worksheet: run.worksheet, worksheetID: run.worksheetID,
+                                   worksheetRevision: run.worksheetRevision, inputs: [], metrics: [])
+            note.id = run.id
+            note.minitabOutputText = text
+            if note == run {
+                let heading = header(run, source: source, includeInputs: false)
+                if run.title == SessionCommands.writeTitle {
+                    return heading + [.preformatted(text.joined(separator: "\n"))]
+                }
+                return heading + text.map(Part.text)
+            }
+        }
         if run.title == DescriptiveStatistics.title, run.minitabCommandLines == nil, run.inputs.count == 1,
            run.parameters.isEmpty, !run.metrics.isEmpty, run.metrics.allSatisfy({ $0.value.isFinite }) {
             var displayed = AnalysisRun(title: run.title, worksheet: run.worksheet, worksheetID: run.worksheetID,
@@ -138,14 +226,15 @@ public enum ResultOutputExport {
                 expected.histograms = graph.histograms
                 expected.boxplots = graph.boxplots
                 expected.individualValuePlots = graph.individualValuePlots
+                expected.probabilityPlots = graph.probabilityPlots
                 expected.timeSeries = graph.timeSeries
                 expected.ecdfTables = graph.ecdfTables
                 expected.distributionPlot = graph.distributionPlot
                 let shapes = [graph.bars != nil, graph.heatmap != nil, graph.histograms != nil,
                               graph.boxplots != nil, graph.individualValuePlots != nil, graph.timeSeries != nil,
-                              graph.ecdfTables != nil, graph.distributionPlot != nil].filter { $0 }.count
+                              graph.probabilityPlots != nil, graph.ecdfTables != nil, graph.distributionPlot != nil].filter { $0 }.count
                 let single = (graph.histograms?.count ?? 1) == 1 && (graph.boxplots?.count ?? 1) == 1
-                    && (graph.individualValuePlots?.count ?? 1) == 1
+                    && (graph.individualValuePlots?.count ?? 1) == 1 && (graph.probabilityPlots?.count ?? 1) == 1
                 return graph.isValid && expected == graph && shapes == 1 && single
                     && (!metricTable || graph.histograms != nil)
             }
@@ -160,6 +249,13 @@ public enum ResultOutputExport {
             supported.minitabGraphCommand = run.minitabGraphCommand
             if graphs.allSatisfy({ $0.timeSeries != nil || $0.ecdfTables != nil || $0.distributionPlot != nil }) {
                 supported.minitabOutputText = run.minitabOutputText
+            }
+            if graphs.count == 1, standaloneTables.isEmpty, supported == run,
+               let plot = importedScatter(graphs[0], verb: verb) {
+                var parts = header(run, source: source)
+                if !graphs[0].title.isEmpty && graphs[0].title != run.title { parts.append(.text(graphs[0].title)) }
+                parts.append(plot)
+                return parts
             }
             guard supportedGraphs && supported == run else {
                 throw SigmaError.invalid("Экспорт этого результата пока не поддерживается.")
@@ -390,17 +486,8 @@ public enum ResultOutputExport {
                     return row[3] == .missing || row[2] == .missing
                 }
             }
-        let marginal = MarginalPlot(tables: tables)
         let isMarginal = (verb == "PLOT" || (verb.count >= 4 && "MARGPLOT".hasPrefix(verb)))
-            && run.parameters.isEmpty && run.minitabGraphs == nil && marginal != nil
-            && tables.allSatisfy { table in
-                guard MarginalPlot.isPlotTable(table) else { return false }
-                switch table.section {
-                case "MARGPLOT · Наблюдения", "PLOT · Группы": return table.title != nil
-                default: return table.title == nil
-                }
-            }
-            && (!tables.contains { $0.section == "PLOT · Строки листа" } || marginal?.observationRows != nil)
+            && run.parameters.isEmpty && run.minitabGraphs == nil && validScatterTables(tables)
         let categoryKind: CategoryPlots.Kind? = if run.title == CategoryPlots.Kind.boxplot.title && verb.count >= 4 && "BOXPLOT".hasPrefix(verb) {
             .boxplot
         } else if run.title == CategoryPlots.Kind.individual.title && verb.count >= 4 && "INDPLOT".hasPrefix(verb) {
@@ -435,17 +522,23 @@ public enum ResultOutputExport {
         } && !run.metrics.isEmpty && run.metrics.allSatisfy { $0.value.isFinite }
             && validPlot && (plotData.isEmpty || (run.tTestPlots != nil && TTestPlots.restore(tables: plotData) == run.tTestPlots))
             && tTestTables.allSatisfy { $0.section == nil && ["Описательная статистика", "Оценка парной разности"].contains($0.title ?? "") }
-        guard run.metrics.isEmpty || isTTest else {
+        let isSplitPlot = run.title == SplitPlotANOVA.title && (run.minitabCommandLines == nil || verb == "SPFACTORIAL" || verb == "SPFA")
+            && run.inputs.count == 4 && run.parameters.isEmpty && run.minitabGraphs == nil
+            && run.metrics.count == 4 && run.metrics.allSatisfy { $0.value.isFinite }
+            && tables.count == 2 && tables[0].headers == ["Роль", "Столбец"] && tables[0].rows.count == 4
+            && tables[1].headers == ["Источник", "DF", "Сумма квадратов", "Средний квадрат", "F", "p"]
+            && tables[1].rows.count == 6
+        guard run.metrics.isEmpty || isTTest || isSplitPlot else {
             throw SigmaError.invalid("Экспорт этого результата пока не поддерживается.")
         }
-        guard isDescribe || isCrossTab || isTally || isOneProportion || isTwoProportions || isOneVariance || isPrint || isCovariance || isCorrelation || isStem || isTTest || isNormality || isCategory || isDot || isMarginal || isBubble || isBinned || isCorrelogram || isParallel || isSymmetry || isVariability || isFishbone || isECDF || isFitted else {
+        guard isSplitPlot || isDescribe || isCrossTab || isTally || isOneProportion || isTwoProportions || isOneVariance || isPrint || isCovariance || isCorrelation || isStem || isTTest || isNormality || isCategory || isDot || isMarginal || isBubble || isBinned || isCorrelogram || isParallel || isSymmetry || isVariability || isFishbone || isECDF || isFitted else {
             throw SigmaError.invalid("Экспорт этого результата пока не поддерживается.")
         }
 
         // Reject additional result fields until their visible content has an exporter.
         var supported = AnalysisRun(title: run.title, worksheet: run.worksheet, worksheetID: run.worksheetID,
                                     worksheetRevision: run.worksheetRevision, inputs: run.inputs,
-                                    parameters: run.parameters, metrics: isTTest ? run.metrics : [])
+                                    parameters: run.parameters, metrics: (isTTest || isSplitPlot) ? run.metrics : [])
         supported.id = run.id
         supported.minitabCommandLines = run.minitabCommandLines
         supported.minitabSourceColumns = run.minitabSourceColumns
@@ -486,6 +579,9 @@ public enum ResultOutputExport {
         if !isOneProportion && !isTwoProportions && !isOneVariance && !isPrint && !isCovariance && !isCorrelation && !isDot && !isMarginal && !isBubble && !isBinned && !isCorrelogram && !isParallel && !isSymmetry && !isVariability && !isFishbone && !isECDF && !isFitted { parts.append(.text(tablesHeading)) }
         if isNormality {
             parts.append(contentsOf: tables.filter { $0.title != NormalityTest.pointsTitle }.map(Part.table))
+        } else if isSplitPlot {
+            parts.append(.metrics(run.metrics))
+            parts.append(contentsOf: tables.map(Part.table))
         } else if isTTest {
             parts.append(contentsOf: tTestTables.map(Part.table))
             parts.append(.metrics(run.metrics))
@@ -606,7 +702,34 @@ public enum ResultOutputExport {
         }
     }
 
-    private static func header(_ run: AnalysisRun, source: Source) -> [Part] {
+    private static func validScatterTables(_ tables: [MinitabProjectTable]) -> Bool {
+        let marginal = MarginalPlot(tables: tables)
+        return marginal != nil
+            && tables.allSatisfy { table in
+                guard MarginalPlot.isPlotTable(table) else { return false }
+                switch table.section {
+                case "MARGPLOT · Наблюдения", "PLOT · Группы": return table.title != nil
+                default: return table.title == nil
+                }
+            }
+            && (!tables.contains { $0.section == "PLOT · Строки листа" } || marginal?.observationRows != nil)
+    }
+
+    private static func importedScatter(_ graph: MinitabProjectGraph, verb: String) -> Part? {
+        guard let tables = graph.tables, !tables.isEmpty, graph.isValid else { return nil }
+        var expected = MinitabProjectGraph(title: graph.title)
+        expected.tables = tables
+        guard graph == expected else { return nil }
+        switch verb {
+        case "PLOT" where validScatterTables(tables): return .marginalPlot(tables)
+        case "BUBBLEPLOT" where BubblePlot.safeForExport(tables): return .bubblePlot(tables)
+        case "MATRIXPLOT" where tables.count == 1 && CorrelationMatrixPlot(tables: tables) != nil:
+            return .correlationPlot(tables)
+        default: return nil
+        }
+    }
+
+    private static func header(_ run: AnalysisRun, source: Source, includeInputs: Bool = true) -> [Part] {
         var parts: [Part] = [.text(run.worksheet)]
         switch source {
         case .current: break
@@ -614,7 +737,7 @@ public enum ResultOutputExport {
         case .removed: parts.append(.text("Исходный лист удалён"))
         }
         parts.append(.text(run.title))
-        parts.append(.text(run.inputs.joined(separator: " · ")))
+        if includeInputs { parts.append(.text(run.inputs.joined(separator: " · "))) }
         if !run.parameters.isEmpty { parts.append(.text(run.parameters.joined(separator: "   ·   "))) }
         return parts
     }

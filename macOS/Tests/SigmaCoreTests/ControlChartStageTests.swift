@@ -159,6 +159,145 @@ final class ControlChartStageTests: XCTestCase {
         }
     }
 
+    func testZoneRuleOrderAndSensitivitySurviveSigmatabReopen() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n3\n3\n0\n3\n3".utf8), name: "Measurements")
+        let output = try SessionCommands.execute("DEFTEST 5 2.\nICHART C1;\nMU 0;\nSIGMA 1;\nTEST 6 5;\nDEFTEST 6 4.",
+                                                 workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let original = try XCTUnwrap(output.reports.first?.controlCharts)
+        let points = try XCTUnwrap(original.first?.points)
+        XCTAssertEqual(points.map(\.tests), [[], [], [5], [5], [6, 5]])
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            .appendingPathExtension("sigmatab")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try SigmaProject(workbook: book, runs: output.reports).encode().write(to: file, options: .atomic)
+        let reopened = try WorkbookReading.openProject(file)
+        let restored = try XCTUnwrap(reopened.runs.first)
+        XCTAssertEqual(restored.controlCharts, original)
+        XCTAssertEqual(restored.minitabCommandLines, output.reports.first?.minitabCommandLines)
+
+        let repeated = try SessionCommands.execute(
+            try XCTUnwrap(restored.minitabCommandLines).joined(separator: "\n"),
+            workbook: reopened.workbook, sheetID: 0)
+        XCTAssertNil(repeated.issue)
+        XCTAssertEqual(try XCTUnwrap(repeated.reports.first?.controlCharts), original)
+    }
+
+    func testDispersionChartsValidateLocalDEFTESTRulesAndKeepSheetUnchanged() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4".utf8), name: "Measurements")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let charts: [(command: String, kind: ControlChartKind)] = [
+            ("RCHART C1 2", .range),
+            ("SCHART C1 2", .standardDeviation),
+            ("MRCHART C1", .movingRange)
+        ]
+        for (command, kind) in charts {
+            let accepted = try SessionCommands.execute("\(command);\nSIGMA 1;\nDEFTEST 1 2 2 8 3 6 4 13.",
+                                                      workbook: book, sheetID: 0)
+            XCTAssertNil(accepted.issue, command)
+            XCTAssertEqual(accepted.reports.count, 1, command)
+            XCTAssertEqual(accepted.workbook, book, command)
+            XCTAssertEqual(accepted.worksheet, sheet, command)
+            let report = try XCTUnwrap(accepted.reports.first, command)
+            let chart = try XCTUnwrap(report.controlCharts?.first, command)
+            XCTAssertEqual(chart.kind, kind, command)
+            let limits = try XCTUnwrap(chart.points.last?.limits, command)
+            let expected: (Double, Double, Double)
+            if kind == .standardDeviation {
+                let c4 = sqrt(2 / Double.pi)
+                let sd = sqrt(1 - c4 * c4)
+                expected = (c4, max(0, c4 - 2 * sd), c4 + 2 * sd)
+            } else {
+                // For n=2 the range is |N(0, 2)|. Round to the published d2/d3 precision.
+                let d2 = (2 / sqrt(Double.pi) * 1000).rounded() / 1000
+                let d3 = (sqrt(2 - 4 / Double.pi) * 10000).rounded() / 10000
+                expected = (d2, max(0, d2 - 2 * d3), d2 + 2 * d3)
+            }
+            XCTAssertEqual(limits.center, expected.0, accuracy: 1e-12, command)
+            XCTAssertEqual(limits.lower, expected.1, accuracy: 1e-12, command)
+            XCTAssertEqual(limits.upper, expected.2, accuracy: 1e-12, command)
+        }
+    }
+
+    func testDEFTESTValidatesInactiveRulesWithoutEnablingThem() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4".utf8), name: "Measurements")
+        for base in ["RCHART C1 2;\nSIGMA 1", "SCHART C1 2;\nSIGMA 1", "MRCHART C1;\nSIGMA 1", "CCHART C1"] {
+            let baseline = try SessionCommands.execute(base + ";\nDEFTEST 1 2.", workbook: book, sheetID: 0)
+            let result = try SessionCommands.execute(base + ";\nDEFTEST 1 2 5 3 6 4 7 13 8 8.", workbook: book, sheetID: 0)
+            XCTAssertNil(result.issue, base)
+            XCTAssertEqual(result.reports.count, 1, base)
+            XCTAssertEqual(result.reports.first?.controlCharts, try XCTUnwrap(baseline.reports.first?.controlCharts), base)
+            XCTAssertEqual(result.workbook, book, base)
+            for invalid in ["TEST 5", "TEST 6", "TEST 7", "TEST 8", "DEFTEST 5 1", "DEFTEST 6 7",
+                            "DEFTEST 7 11", "DEFTEST 8 11", "DEFTEST 9 1", "DEFTEST 5 3 5 4"] {
+                let input = base + ";\n" + invalid + "."
+                let rejected = try SessionCommands.execute(input, workbook: book, sheetID: 0)
+                XCTAssertNotNil(rejected.issue, input)
+                XCTAssertTrue(rejected.reports.isEmpty, input)
+                XCTAssertEqual(rejected.workbook, book, input)
+                XCTAssertEqual(rejected.worksheet, book.sheets.first, input)
+            }
+        }
+    }
+
+    func testLocalDEFTESTOnRangeChartKeepsGlobalSensitivityForIndividualsChart() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n0\n3\n3\n0\n0\n0".utf8), name: "Measurements")
+        let output = try SessionCommands.execute(
+            "DEFTEST 5 2.\nRCHART C1 2;\nDEFTEST 5 4.\nICHART C1;\nMU 0;\nSIGMA 1;\nTEST 5.",
+            workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        XCTAssertEqual(output.reports.count, 2)
+        XCTAssertEqual(output.workbook, book)
+        let charts = try output.reports.map { try XCTUnwrap($0.controlCharts?.first) }
+        XCTAssertEqual(charts.map(\.kind), [.range, .individuals])
+        XCTAssertEqual(charts.first?.points.map(\.value), [3, 3, 0])
+        let points = try XCTUnwrap(charts.last?.points)
+        XCTAssertEqual(points.map(\.tests), [[], [], [5], [5], [], []])
+    }
+
+    func testLocalDEFTESTReplaysFromCommandLinesForDispersionAndCountCharts() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n1\n1\n20".utf8), name: "Measurements")
+        for base in ["RCHART C1 2;\nSIGMA 1", "SCHART C1 2;\nSIGMA 1", "MRCHART C1;\nSIGMA 1", "CCHART C1"] {
+            let original = try SessionCommands.execute(base + ";\nDEFTEST 1 2 5 3 6 4 7 13 8 8.",
+                                                      workbook: book, sheetID: 0)
+            XCTAssertNil(original.issue, base)
+            XCTAssertEqual(original.reports.count, 1, base)
+            let lines = try XCTUnwrap(original.reports.first?.minitabCommandLines, base)
+            let replay = try SessionCommands.execute(lines.joined(separator: "\n"),
+                                                      workbook: book, sheetID: 0)
+            XCTAssertNil(replay.issue, base)
+            XCTAssertEqual(replay.reports.count, 1, base)
+            let expected = try XCTUnwrap(original.reports.first?.controlCharts?.first, base)
+            let actual = try XCTUnwrap(replay.reports.first?.controlCharts?.first, base)
+            XCTAssertEqual(actual, expected, base)
+            XCTAssertEqual(replay.reports.first?.minitabCommandLines, lines, base)
+            XCTAssertEqual(replay.workbook, book, base)
+            XCTAssertFalse(actual.signals.isEmpty, base)
+        }
+    }
+
+    func testGlobalDEFTESTRulesFiveAndSixDoNotAffectDispersionCharts() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4".utf8), name: "Measurements")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        for command in ["RCHART C1 2", "SCHART C1 2", "MRCHART C1"] {
+            let baseline = try SessionCommands.execute("\(command);\nSIGMA 1.", workbook: book, sheetID: 0)
+            XCTAssertNil(baseline.issue, command)
+            XCTAssertEqual(baseline.reports.count, 1, command)
+            let baselineLines = try XCTUnwrap(baseline.reports.first?.minitabCommandLines, command)
+            let output = try SessionCommands.execute("DEFTEST 5 3 6 3.\n\(command);\nSIGMA 1.",
+                                                      workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue, command)
+            XCTAssertEqual(output.reports.count, 1, command)
+            XCTAssertEqual(output.workbook, book, command)
+            XCTAssertEqual(output.worksheet, sheet, command)
+            XCTAssertEqual(output.reports.first?.controlCharts, baseline.reports.first?.controlCharts, command)
+            let lines = try XCTUnwrap(output.reports.first?.minitabCommandLines, command)
+            XCTAssertEqual(lines, baselineLines, command)
+            XCTAssertFalse(lines.joined().contains("DEFTEST"), command)
+        }
+    }
+
     func testSpecialCauseRunsRestartAtEachStageChange() throws {
         let rows = (0..<12).map { i in "0.5," + (i < 4 || i >= 8 ? "A" : "B") }.joined(separator: "\n")
         let book = try DelimitedWorkbook.read(Data(("Value,Process\n" + rows).utf8), name: "Process")

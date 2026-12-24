@@ -97,7 +97,7 @@ enum WorksheetDates {
         for field in fields.prefix(count) {
             let unit = field & 255, width = Int((field >> 8) & 15)
             if unit == 6, width == 4 {
-                values.append(monthNames[date.month - 1])
+                values.append(displayMonths[date.month - 1])
                 continue
             }
             let value: Int
@@ -216,7 +216,7 @@ enum WorksheetDates {
 
     static func parse(_ text: String) -> Double? {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let match = value.wholeMatch(of: #/([a-zA-Z]{3,9}) +([0-9]{4})/#), let month = month(named: match.1) {
+        if let match = value.wholeMatch(of: #/([a-zA-Zа-яА-ЯёЁ]{3,9}) +([0-9]{4})/#), let month = month(named: match.1) {
             return make(year: match.2, month: Substring(String(month)), day: "1", time: nil)
         }
         if let match = value.wholeMatch(of: #/([0-9]{1,2})\/([0-9]{4})/#) {
@@ -231,15 +231,15 @@ enum WorksheetDates {
         if let match = value.wholeMatch(of: #/([0-9]{1,2})\.([0-9]{1,2})\.([0-9]{2}|[0-9]{4})(?: +(.+))?/#) {
             return make(year: match.3, month: match.2, day: match.1, time: match.4)
         }
-        if let match = value.wholeMatch(of: #/([0-9]{1,2})[- ]([a-zA-Z]{3,9})[- ]([0-9]{2}|[0-9]{4})(?: +(.+))?/#),
+        if let match = value.wholeMatch(of: #/([0-9]{1,2})[- ]([a-zA-Zа-яА-ЯёЁ]{3,9})[- ]([0-9]{2}|[0-9]{4})(?: +(.+))?/#),
            let month = month(named: match.2) {
             return make(year: match.3, month: Substring(String(month)), day: match.1, time: match.4)
         }
-        if let match = value.wholeMatch(of: #/([a-zA-Z]{3,9})[- ]([0-9]{1,2})[,]?[- ]+([0-9]{2}|[0-9]{4})(?: +(.+))?/#),
+        if let match = value.wholeMatch(of: #/([a-zA-Zа-яА-ЯёЁ]{3,9})[- ]([0-9]{1,2})[,]?[- ]+([0-9]{2}|[0-9]{4})(?: +(.+))?/#),
            let month = month(named: match.1) {
             return make(year: match.3, month: Substring(String(month)), day: match.2, time: match.4)
         }
-        if let match = value.wholeMatch(of: #/([0-9]{1,2})[- ]([a-zA-Z]{3,9})(?: +([0-9]{1,2}:.+))?/#),
+        if let match = value.wholeMatch(of: #/([0-9]{1,2})[- ]([a-zA-Zа-яА-ЯёЁ]{3,9})(?: +([0-9]{1,2}:.+))?/#),
            let month = month(named: match.2) {
             let year = Calendar(identifier: .gregorian).component(.year, from: Date())
             return make(year: Substring(String(year)), month: Substring(String(month)), day: match.1, time: match.3)
@@ -332,8 +332,14 @@ enum WorksheetDates {
     private static let monthNames = ["January", "February", "March", "April", "May", "June",
                                      "July", "August", "September", "October", "November", "December"]
 
+    // Minitab uses standalone month names even between the day and year.
+    private static let russianMonths = ["Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+                                        "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"]
+    private static let displayMonths = Locale.current.language.languageCode?.identifier == "ru" ? russianMonths : monthNames
+
     private static func month(named text: Substring) -> Int? {
         let name = text.lowercased()
+        if let index = russianMonths.firstIndex(where: { $0.lowercased() == name }) { return index + 1 }
         return monthNames.firstIndex {
             let full = $0.lowercased()
             return full == name || full.prefix(3) == name

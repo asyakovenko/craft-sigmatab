@@ -3,6 +3,28 @@ import SigmaCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+func plotScaleLabels(_ values: [Double]) -> [String] {
+    let format = FloatingPointFormatStyle<Double>.number.grouping(.never).precision(.significantDigits(1...10))
+    let labels = values.map { $0.formatted(format) }
+    guard labels.allSatisfy({ $0.count <= 11 }), Set(labels).count == Set(values).count else {
+        return distinctPlotLabels(values)
+    }
+    return labels
+}
+
+func distinctPlotLabels(_ values: [Double]) -> [String] {
+    let count = Set(values).count
+    for digits in 5...17 {
+        let format = FloatingPointFormatStyle<Double>.number.grouping(.never).precision(.significantDigits(1...digits))
+        let labels = values.map { value in
+            let label = value.formatted(format)
+            return label.count > 20 ? value.formatted(format.notation(.scientific)) : label
+        }
+        if Set(labels).count == count { return labels }
+    }
+    return values.map { String($0) }
+}
+
 struct ContourPlotView: View {
     let plot: ContourPlot
     var allowSave = true
@@ -47,8 +69,10 @@ struct ContourPlotView: View {
     private var canvas: some View {
         Canvas { context, size in draw(context, size: size) }
             .frame(height: 262)
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isImage)
             .accessibilityLabel("Контурные уровни · " + plot.response)
-            .accessibilityValue(levels.map(format).joined(separator: ", "))
+            .accessibilityValue(distinctPlotLabels(levels).joined(separator: "; "))
             .gesture(SpatialTapGesture().onEnded { selected = $0.location })
     }
 
@@ -68,24 +92,38 @@ struct ContourPlotView: View {
     }
 
     @ViewBuilder private var legend: some View {
+        let labels = distinctPlotLabels(levels)
         Text(plot.response).font(.caption.bold())
         ForEach(0...levels.count, id: \.self) { index in
             HStack(spacing: 4) {
                 RoundedRectangle(cornerRadius: 2).fill(color(index)).frame(width: 12, height: 9)
                     .accessibilityHidden(true)
-                Text(bandLabel(index)).font(.caption.monospacedDigit())
+                Text(bandLabel(index, labels: labels)).font(.caption.monospacedDigit())
             }
         }
     }
 
-    private func bandLabel(_ index: Int) -> String {
-        if index == 0 { return "< " + format(levels[0]) }
-        if index == levels.count { return "≥ " + format(levels[index - 1]) }
-        return format(levels[index - 1]) + " – " + format(levels[index])
+    private func bandLabel(_ index: Int, labels: [String]) -> String {
+        if index == 0 { return (plot.settings.modelPanel == nil ? "≤ " : "< ") + labels[0] }
+        if index == labels.count { return (plot.settings.modelPanel == nil ? "> " : "≥ ") + labels[index - 1] }
+        return labels[index - 1] + " – " + labels[index]
     }
+
+    // Minitab 22.6 uses discrete palettes indexed by band count, including both tails.
+    private static let bandRGB: [Int: [UInt32]] = [
+        5: [0xa7e5bc, 0x80cd8f, 0x51b15a, 0x00841f, 0x006a00],
+        6: [0xa7e5bc, 0x80cd8f, 0x51b15a, 0x00841f, 0x006a00, 0x034e13],
+        7: [0x0a0873, 0x1212e4, 0x7da7d9, 0x80cd8f, 0x51b15a, 0x00841f, 0x006a00],
+        8: [0x0e0dab, 0x1212e4, 0x245ee3, 0x7da7d9, 0x80cd8f, 0x51b15a, 0x00841f, 0x006a00]
+    ]
 
     private func color(_ band: Int) -> Color {
         let codes = plot.settings.colors
+        if codes.isEmpty, plot.settings.modelPanel == nil, let palette = Self.bandRGB[levels.count + 1] {
+            let rgb = palette[band]
+            return Color(red: Double(rgb >> 16) / 255, green: Double((rgb >> 8) & 255) / 255,
+                         blue: Double(rgb & 255) / 255)
+        }
         let fraction = Double(band) / Double(levels.count)
         if let first = codes.first, let tint = GraphSessionColor.color(first) {
             if codes.count == 1 { return tint.opacity(0.17 + fraction * 0.83) }
@@ -139,8 +177,11 @@ struct ContourPlotView: View {
                 let points = corners.compactMap { $0 }
                 guard points.count == 3 else { return }
                 let values = points.map(\.z)
-                let lower = levels.count { $0 <= values.min()! }
-                let upper = levels.count { $0 <= values.max()! }
+                let minimum = values.min()!, maximum = values.max()!
+                // A plateau exactly on a level belongs to the lower band in standalone plots.
+                let plateau = settings.modelPanel == nil && minimum == maximum
+                let lower = levels.count { plateau ? $0 < minimum : $0 <= minimum }
+                let upper = minimum == maximum ? lower : levels.count { $0 <= maximum }
                 if settings.showsArea {
                     for band in lower...upper {
                         var vertices = points

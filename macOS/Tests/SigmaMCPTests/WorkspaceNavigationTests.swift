@@ -14,6 +14,15 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(ordered.map(\.id), [runs[2].id, runs[0].id, runs[1].id])
         XCTAssertEqual(runs.map(\.title), ["First", "Other", "Selected"])
         XCTAssertThrowsError(try Workspace.alternativeModels(runs, sourceID: UUID()))
+
+        var models = runs
+        models[0].automaticRegressionObjectID = 1
+        models[1].multipleRegressionObjectID = 1
+        models[2].automaticRegressionObjectID = 1
+        for selected in [0, 2] {
+            let scoped = try Workspace.alternativeModels(models, sourceID: models[selected].id)
+            XCTAssertEqual(scoped.map(\.id), [models[selected].id, models[1].id])
+        }
     }
 
     func testECDFBrushChecksCurrentFrequencyAfterSparseProjectReopen() throws {
@@ -142,7 +151,12 @@ final class WorkspaceNavigationTests: XCTestCase {
                 XCTAssertTrue(contained, "\(includeFigure): \(value)")
             }
             XCTAssertFalse(text.contains("Строки 1–100"))
-            if includeFigure { XCTAssertTrue(text.contains("График")) }
+            if includeFigure {
+                let page = try XCTUnwrap(pdf.page(at: pdf.pageCount - 1)?.string)
+                XCTAssertTrue(page.contains("График"))
+                XCTAssertTrue(page.contains(graphRun.title))
+                XCTAssertTrue(page.contains("Value"))
+            }
             if let folder = ProcessInfo.processInfo.environment["SIGMATAB_REPORT_ROWS_SAMPLES"] {
                 XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: folder).appendingPathComponent(includeFigure ? "table-figure.pdf" : "table.pdf")))
             }
@@ -265,6 +279,41 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertFalse(pdf.string?.contains("Исходный результат недоступен") == true)
         if let directory = ProcessInfo.processInfo.environment["SIGMATAB_REPORT_FIGURE_SAMPLE"] {
             XCTAssertTrue(pdf.write(to: URL(fileURLWithPath: directory).appendingPathComponent("binned-report.pdf")))
+        }
+    }
+
+    func testBinnedScatterKeepsPanelsTogetherInResultAndWholeReport() throws {
+        _ = NSApplication.shared
+        let data = "X,Y,Group\n1,2,A\n2,3,B\n3,4,C\n4,5,D\n5,6,E\n6,7,A"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Bins")
+        let result = try SessionCommands.execute("NPLOT C2*C1;\nBINNED;\nMULTIPLE C3.", workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        let run = try XCTUnwrap(result.reports.first)
+        let tables = try XCTUnwrap(run.minitabTables)
+        let panels = BinnedScatterPlot.plots(in: tables)
+        XCTAssertEqual(panels.count, 5)
+        var project = SigmaProject(workbook: book, runs: [run])
+        let report = SigmaProject.Report(title: "Panels", items: [
+            .init(.analysis(runID: run.id, caption: "End of panels"))
+        ])
+        project.reports = [report]
+        let workspace = Workspace()
+        workspace.project = project
+        let view = WorkspaceView(workspace: workspace)
+        let active = try view.printResultDocument(run, project: project)
+        let whole = try view.printProjectReportDocument(report, project: project)
+        let last = try XCTUnwrap(whole.page(at: whole.pageCount - 1)?.string)
+        XCTAssertTrue(last.contains("End of panels") && last.contains("Число наблюдений"), last)
+        for document in [active, whole] {
+            let pages = (0..<document.pageCount).compactMap { document.page(at: $0)?.string }
+            for panel in panels {
+                let title = try XCTUnwrap(tables[panel.index].title)
+                let matches = pages.filter { $0.contains(title) }
+                XCTAssertEqual(matches.count, 1, title)
+                let page = try XCTUnwrap(matches.first)
+                XCTAssertTrue(page.contains("Частота"), title)
+                XCTAssertTrue(page.contains("Число наблюдений — \(panel.plot.observations)"), title)
+            }
         }
     }
 
@@ -613,7 +662,7 @@ final class WorkspaceNavigationTests: XCTestCase {
             let selection = try XCTUnwrap(pdf.findString(title, withOptions: []).first)
             let page = try XCTUnwrap(selection.pages.first)
             let pageText = try XCTUnwrap(page.string)
-            XCTAssertTrue(pageText.contains("C1") && pageText.contains("C2") && pageText.contains("24 наблюдений"), title)
+            XCTAssertTrue(pageText.contains("C1") && pageText.contains("C2") && pageText.contains("Число наблюдений — 24"), title)
             if title == "Graph One" { XCTAssertTrue(pageText.contains(run.title), pageText) }
         }
         if let folder = ProcessInfo.processInfo.environment["SIGMATAB_D59_ACTIVE_OUTPUT"] {
@@ -629,7 +678,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         let workspace = Workspace(); workspace.project = project
         let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
         let text = try XCTUnwrap(pdf.string)
-        XCTAssertTrue(text.contains(run.title) && text.contains("C1") && text.contains("C2") && text.contains("24 наблюдений"), text)
+        XCTAssertTrue(text.contains(run.title) && text.contains("C1") && text.contains("C2") && text.contains("Число наблюдений — 24"), text)
         XCTAssertFalse(text.contains("Подписи опорных линий"), text)
     }
 
@@ -1907,6 +1956,111 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(afterDeletion?["levels"] as? String, "1 2 3")
     }
 
+    func testParallelCoordinatesSettingsRestorePerSheetAndAfterReopening() async throws {
+        _ = NSApplication.shared
+        let first = Worksheet(id: 1, name: "Profiles", rowCount: 3, columns: [
+            Column(id: "C1", name: "X", kind: .numeric, values: [.number(1), .number(2), .number(3)]),
+            Column(id: "C2", name: "Y", kind: .numeric, values: [.number(3), .number(2), .number(1)]),
+            Column(id: "C3", name: "Team", kind: .text, values: [.text("A"), .text("A"), .text("B")]),
+            Column(id: "C4", name: "Label", kind: .text, values: [.text("one"), .text("two"), .text("three")]),
+            Column(id: "C5", name: "Panel", kind: .text, values: [.text("P1"), .text("P2"), .text("P1")]),
+            Column(id: "C7", name: "When", kind: .dateSerial, values: [.number(45_000), .number(45_001), .number(45_002)])
+        ])
+        let second = Worksheet(id: 2, name: "Other", rowCount: 2, columns: [
+            Column(id: "C1", name: "X", kind: .numeric, values: [.number(1), .number(2)]),
+            Column(id: "C2", name: "Y", kind: .numeric, values: [.number(4), .number(5)]),
+            Column(id: "C3", name: "Team", kind: .text, values: [.text("A"), .text("B")])
+        ])
+        let workspace = Workspace()
+        workspace.project = SigmaProject(workbook: Workbook(name: "Profiles", sheets: [first, second]))
+        workspace.activeSheetID = first.id
+        let firstKey = "analysis-parallel/\(first.id)"
+        let secondKey = "analysis-parallel/\(second.id)"
+        let savedFirst: [String: Any] = [
+            "axes": ["C2", "C3", "C1", "C999"], "labels": "C4", "group": "C3", "mean": false,
+            "panels": ["C5", "C7", "C999"], "independent": true, "scale": "SHARED", "sort": true
+        ]
+        let savedSecond: [String: Any] = [
+            "axes": ["C2", "C999"], "mean": false, "panels": [], "independent": false,
+            "scale": "STANDARD", "sort": true
+        ]
+        workspace.project?.dialogSettings = [
+            firstKey: try JSONSerialization.data(withJSONObject: savedFirst),
+            secondKey: try JSONSerialization.data(withJSONObject: savedSecond)
+        ]
+        workspace.analysisRequest = .init(sheetID: first.id, method: .parallelCoordinates)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        var restoredFirst: [String: Any]?
+        for _ in 0..<80 {
+            if let data = workspace.project?.dialogSettings?[firstKey],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               decoded["axes"] as? [String] == ["C2", "C1"],
+               decoded["panels"] as? [String] == ["C5"] {
+                restoredFirst = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(restoredFirst?["axes"] as? [String], ["C2", "C1"])
+        XCTAssertEqual(restoredFirst?["labels"] as? String, "C4")
+        XCTAssertEqual(restoredFirst?["group"] as? String, "C3")
+        XCTAssertEqual(restoredFirst?["mean"] as? Bool, false)
+        XCTAssertEqual(restoredFirst?["panels"] as? [String], ["C5"])
+        XCTAssertEqual(restoredFirst?["independent"] as? Bool, true)
+        XCTAssertEqual(restoredFirst?["scale"] as? String, "SHARED")
+        XCTAssertEqual(restoredFirst?["sort"] as? Bool, true)
+
+        workspace.activeSheetID = second.id
+        var restoredSecond: [String: Any]?
+        for _ in 0..<80 {
+            view.layoutSubtreeIfNeeded()
+            if let data = workspace.project?.dialogSettings?[secondKey],
+               let decoded = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+               decoded["axes"] as? [String] == ["C2"] {
+                restoredSecond = decoded
+                break
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(restoredSecond?["axes"] as? [String], ["C2"])
+        XCTAssertEqual(restoredSecond?["scale"] as? String, "STANDARD")
+        XCTAssertEqual(restoredSecond?["sort"] as? Bool, true)
+        XCTAssertEqual(Set(restoredSecond?["panels"] as? [String] ?? []), [])
+        let firstAfterSwitch = try XCTUnwrap(workspace.project?.dialogSettings?[firstKey])
+        let decodedFirstAfterSwitch = try XCTUnwrap(JSONSerialization.jsonObject(with: firstAfterSwitch) as? [String: Any])
+        XCTAssertEqual(decodedFirstAfterSwitch["axes"] as? [String], ["C2", "C1"])
+        XCTAssertEqual(decodedFirstAfterSwitch["scale"] as? String, "SHARED")
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("Parallel.sigmatab")
+        try XCTUnwrap(workspace.project).encode().write(to: url, options: .atomic)
+        let opened = Workspace()
+        opened.open(url, from: .project)
+        for _ in 0..<120 {
+            if !opened.loading { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertFalse(opened.loading)
+        XCTAssertNil(opened.error)
+        let reopenedFirst = try XCTUnwrap(opened.project?.dialogSettings?[firstKey])
+        let decodedFirst = try XCTUnwrap(JSONSerialization.jsonObject(with: reopenedFirst) as? [String: Any])
+        XCTAssertEqual(decodedFirst["axes"] as? [String], ["C2", "C1"])
+        XCTAssertEqual(decodedFirst["scale"] as? String, "SHARED")
+        XCTAssertEqual(decodedFirst["sort"] as? Bool, true)
+        let reopenedSecond = try XCTUnwrap(opened.project?.dialogSettings?[secondKey])
+        let decodedSecond = try XCTUnwrap(JSONSerialization.jsonObject(with: reopenedSecond) as? [String: Any])
+        XCTAssertEqual(decodedSecond["axes"] as? [String], ["C2"])
+        XCTAssertEqual(decodedSecond["scale"] as? String, "STANDARD")
+    }
+
     func testChangingDistributionResetsParametersOnlyWhenFamilyChanges() {
         var settings = DistributionPlotSettings()
         settings.first = "55"
@@ -2166,6 +2320,13 @@ final class WorkspaceNavigationTests: XCTestCase {
         let selected = try points("ECDF C1;\nINCLUDE;\nBRUSHED.", selection: [1, 3])
         XCTAssertEqual(try XCTUnwrap(selected.first { abs($0.x - 12.1) < 1e-12 }).sourceRows, [1])
         XCTAssertEqual(selected.flatMap(\.sourceRows).sorted(), [1, 3])
+
+        let excluded = try points("ECDF C1;\n\(brush.mode);\nBRUSHED.", selection: brush.rows)
+        XCTAssertEqual(excluded.flatMap(\.sourceRows).sorted(), (1...24).filter { $0 != 1 && $0 != 3 })
+        let remaining = try XCTUnwrap(excluded.first { abs($0.x - 12.1) < 1e-12 })
+        XCTAssertEqual(remaining.sourceRows, [8])
+        XCTAssertEqual(remaining.probability, 19.0 / 22, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(excluded.last).probability, 1, accuracy: 1e-12)
     }
 
     func testECDFSavedBrushRequiresExplicitRestore() async throws {
@@ -2618,6 +2779,75 @@ final class WorkspaceNavigationTests: XCTestCase {
         }
         XCTAssertNotNil(cleanedDefault)
         XCTAssertTrue(workspace.dirty)
+    }
+
+    func testHistogramAndProbabilitySettingsStayWithTheirWorksheets() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let first = try XCTUnwrap(workspace.activeSheetID)
+        workspace.newWorksheet()
+        let second = try XCTUnwrap(workspace.activeSheetID)
+        var settings: [String: Data] = [:]
+        for id in [first, second] {
+            var form = HistogramForm()
+            form.primary = "C1"
+            form.columns = ["C1", "C999"]
+            form.groups = ["C2", "C2", "C999"]
+            form.normalFit = id == first
+            form.intervals = .boundaries
+            form.boundaryText = id == first ? "10 11,5 13" : "0 2 4"
+            form.boundaryColumn = "C999"
+            settings["analysis-histogram/\(id)"] = try JSONEncoder().encode(form)
+            let probability: [String: Any] = [
+                "inputs": ["C1", "C999"], "groups": ["C999"], "frequencies": [:],
+                "distribution": id == first ? "WEIBULL" : "LNORMAL", "scale": "PROBABILITY",
+                "overlay": false, "intervals": id == first, "adjustsThreshold": true, "historical": [:]
+            ]
+            settings["analysis-probability/\(id)"] = try JSONSerialization.data(withJSONObject: probability)
+        }
+        workspace.project?.dialogSettings = settings
+        workspace.project = try SigmaProject.decode(XCTUnwrap(workspace.project).encode())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func findBoundary(_ node: NSView) -> NSTextField? {
+            if let field = node as? NSTextField, field.accessibilityLabel() == "Границы интервалов" { return field }
+            return node.subviews.lazy.compactMap(findBoundary).first
+        }
+        for id in [first, second, first] {
+            workspace.activeSheetID = id
+            workspace.selection = .sheet(id)
+            workspace.analysisRequest = .init(sheetID: id, method: .histogram)
+            if window.contentView as? NSHostingView<WorkspaceView> == nil {
+                window.contentView = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+            }
+            let view = try XCTUnwrap(window.contentView)
+            let expected = id == first ? "10 11,5 13" : "0 2 4"
+            let key = "analysis-probability/\(id)"
+            for _ in 0..<100 {
+                view.layoutSubtreeIfNeeded()
+                if findBoundary(view)?.stringValue == expected,
+                   let data = workspace.project?.dialogSettings?[key],
+                   let form = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   (form["groups"] as? [String]) == [] { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertEqual(findBoundary(view)?.stringValue, expected)
+            let data = try XCTUnwrap(workspace.project?.dialogSettings?["analysis-histogram/\(id)"])
+            let histogram = try JSONDecoder().decode(HistogramForm.self, from: data)
+            XCTAssertEqual(histogram.normalFit, id == first)
+            XCTAssertFalse(histogram.columns.contains("C999"))
+            XCTAssertNil(histogram.boundaryColumn)
+            XCTAssertEqual(histogram.groups.count, 3)
+            if id == first { XCTAssertEqual(histogram.groups, ["C2", nil, nil]) }
+            let record = try XCTUnwrap(workspace.project?.dialogSettings?[key])
+            let probability = try XCTUnwrap(JSONSerialization.jsonObject(with: record) as? [String: Any])
+            XCTAssertEqual(probability["distribution"] as? String, id == first ? "WEIBULL" : "LNORMAL")
+            XCTAssertEqual(probability["intervals"] as? Bool, id == first)
+            XCTAssertEqual(probability["groups"] as? [String], [])
+        }
     }
 
     func testProbabilitySettingsRestoreWithoutChangingGlobalPreference() async throws {
@@ -3400,6 +3630,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         saved["category"] = category
         saved["groupOrder"] = ["C3", "C999", "C2", "C2"]
         saved["variablesLast"] = true
+        saved["omitMissing"] = true
         let brush = AnalysisInspector.ECDFBrush(mode: "INCLUDE", revision: sheet.dataRevision, rows: [1, 3])
         saved["brush"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(brush))
         workspace.project?.dialogSettings?[key] = try JSONSerialization.data(withJSONObject: saved)
@@ -3440,6 +3671,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertTrue((cleanCategory["frequenciesByResponse"] as? [String: String])?.isEmpty == true)
         XCTAssertEqual(clean?["groupOrder"] as? [String], ["C3", "C2"])
         XCTAssertEqual(clean?["variablesLast"] as? Bool, true)
+        XCTAssertEqual(clean?["omitMissing"] as? Bool, true)
         XCTAssertNotNil(clean?["brush"])
         XCTAssertTrue(opened.brushedRows(for: try XCTUnwrap(opened.activeSheet)).isEmpty)
         opened.analysisRequest = .init(sheetID: sheetID, method: .intervalPlot)
@@ -3457,10 +3689,31 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(switchedField.stringValue, "7")
         XCTAssertTrue(opened.brushedRows(for: try XCTUnwrap(opened.activeSheet)).isEmpty)
 
+        opened.newWorksheet()
+        let otherID = try XCTUnwrap(opened.activeSheetID)
+        XCTAssertNotEqual(otherID, sheetID)
+        opened.analysisRequest = .init(sheetID: otherID, method: .dotPlot)
+        for _ in 0..<80 {
+            view.layoutSubtreeIfNeeded()
+            if opened.analysisRequest == nil, findField(view)?.stringValue == "" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(findField(view)?.stringValue, "")
+        opened.activeSheetID = sheetID
+        opened.selection = .sheet(sheetID)
+        opened.analysisRequest = .init(sheetID: sheetID, method: .dotPlot)
+        for _ in 0..<80 {
+            view.layoutSubtreeIfNeeded()
+            if findField(view)?.stringValue == "7" { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(findField(view)?.stringValue, "7")
+
         // Настройки, созданные до добавления порядка групп, должны открываться из проекта.
         window.contentView = nil
         saved.removeValue(forKey: "groupOrder")
         saved.removeValue(forKey: "variablesLast")
+        saved.removeValue(forKey: "omitMissing")
         var legacyCategorySettings = try XCTUnwrap(saved["category"] as? [String: Any])
         legacyCategorySettings["layout"] = "Отдельные графики"
         saved["category"] = legacyCategorySettings
@@ -3500,6 +3753,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         let legacySheet = try XCTUnwrap(legacy.activeSheet)
         XCTAssertNil(legacyClean?["groupOrder"])
         XCTAssertNil(legacyClean?["variablesLast"])
+        XCTAssertNil(legacyClean?["omitMissing"])
         XCTAssertEqual(AnalysisInspector.orderedDotPlotGroups(selected: legacyGroups, saved: nil,
                                                                columns: legacySheet.columns.map(\.id)), ["C2", "C3"])
     }
@@ -3524,6 +3778,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(workspace.analysisRequest?.method, .dotPlot)
         XCTAssertTrue(workspace.analysisVisible)
         let project = try XCTUnwrap(workspace.project)
+        XCTAssertFalse(workspace.dirty, "Opening the inspector alone must not trigger a save prompt")
         let dialog = try XCTUnwrap(project.lastDialog)
         XCTAssertEqual(dialog.identifier, "analysis-inspector")
         XCTAssertEqual(dialog.worksheetID, sheetID)
@@ -3545,6 +3800,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(workspace.activeSheetID, sheetID)
         XCTAssertTrue(workspace.analysisVisible)
 
+        XCTAssertTrue(workspace.dirty, "Reopening a dialog must not discard the pending worksheet edit")
         workspace.newWorksheet()
         let otherSheetID = try XCTUnwrap(workspace.activeSheetID)
         workspace.analysisRequest = nil
@@ -3555,6 +3811,116 @@ final class WorkspaceNavigationTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(workspace.activeSheetID, otherSheetID)
         XCTAssertNil(workspace.analysisRequest)
+    }
+
+    func testGraphBuilderDropUsesDestinationIndexAndPreservesRepeatedAxes() throws {
+        let ids = ["C1", "C2", "C3"]
+        for source in ids.indices {
+            for target in ids.indices {
+                let moved = try XCTUnwrap(GraphBuilderDialog.reorderedColumns(ids, dragging: ids[source], to: target,
+                                                                             repeatedField: nil))
+                XCTAssertEqual(moved[target], ids[source])
+                XCTAssertEqual(moved.filter { $0 != ids[source] }, ids.filter { $0 != ids[source] })
+            }
+        }
+        let book = try DelimitedWorkbook.read(Data("X1,X2,Y1,Y2\n1,4,7,10\n2,5,8,11\n3,6,9,12".utf8), name: "Pairs")
+        let x = ["C1", "C2", "C1"]
+        let field = GraphBuilder.Field.x
+        let moved = try XCTUnwrap(GraphBuilderDialog.reorderedColumns(x, dragging: "C1|\(field.rawValue)|0", to: 1,
+                                                                     repeatedField: field))
+        XCTAssertEqual(moved, ["C2", "C1", "C1"])
+        for token in ["C1", "C1|\(field.rawValue)|1", "C1|\(field.rawValue)|3", "C1|\(GraphBuilder.Field.response.rawValue)|0"] {
+            XCTAssertNil(GraphBuilderDialog.reorderedColumns(x, dragging: token, to: 1, repeatedField: field))
+        }
+        var input = GraphBuilder.Input()
+        input.columns = [.x: moved, .response: ["C3", "C4", "C3"]]
+        let restored = try JSONDecoder().decode(GraphBuilder.Input.self, from: JSONEncoder().encode(input))
+        let sheet = book.sheets[0]
+        let command = try XCTUnwrap(restored.command(for: .binned, in: sheet))
+        let output = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(output.issue)
+        XCTAssertEqual(output.reports.map(\.minitabSourceColumns), [["C3", "C2"], ["C4", "C1"], ["C3", "C1"]])
+    }
+
+    func testGraphBuilderFieldDropIsAtomicAndKeepsLayersOnFailure() throws {
+        let sheet = try DelimitedWorkbook.read(Data("A,B,Label\n1,2,Red\n3,4,Blue".utf8), name: "Drop").sheets[0]
+        var input = GraphBuilder.Input()
+        input.columns = [.category: ["C1", "C2"]]
+        input.tableLayers = ["C3"]
+        XCTAssertThrowsError(try GraphBuilderDialog.assigning(["C3"], to: .category, kind: .tabulated,
+                                                             input: input, sheet: sheet))
+        XCTAssertEqual(input.tableLayers, ["C3"])
+        let moved = try GraphBuilderDialog.assigning(["C3"], to: .secondCategory, kind: .tabulated,
+                                                    input: input, sheet: sheet)
+        XCTAssertTrue(moved.tableLayers.isEmpty)
+        XCTAssertEqual(moved.columns[.secondCategory], ["C3"])
+        input = GraphBuilder.Input()
+        input.columns = [.x: ["C1"]]
+        for ids in [["C1", "C3"], ["C3", "C1"], ["C2", "C9"], []] {
+            XCTAssertThrowsError(try GraphBuilderDialog.assigning(ids, to: .response, kind: .scatter,
+                                                                 input: input, sheet: sheet))
+        }
+        XCTAssertThrowsError(try GraphBuilderDialog.assigning(["C1", "C2"], to: .x, kind: .scatter,
+                                                             input: input, sheet: sheet))
+        let result = try GraphBuilderDialog.assigning(["C2", "C1", "C2"], to: .response, kind: .scatter,
+                                                     input: input, sheet: sheet)
+        XCTAssertEqual(result.columns[.response], ["C2", "C1"])
+        XCTAssertEqual(result.columns[.x], [])
+    }
+
+    func testGraphBuilderAxisDropChecksOriginalPositionBeforeAssignment() throws {
+        let sheet = try DelimitedWorkbook.read(Data("A,B\n1,2\n3,4".utf8), name: "Pairs").sheets[0]
+        var input = GraphBuilder.Input()
+        input.columns = [.x: ["C1", "C2", "C1"], .response: ["C2", "C1"]]
+        let x = GraphBuilder.Field.x.rawValue, y = GraphBuilder.Field.response.rawValue
+        let result = try GraphBuilderDialog.assigning(["C1|\(x)|2"], to: .response, kind: .binned,
+                                                     input: input, sheet: sheet)
+        XCTAssertEqual(result.columns[.response], ["C2", "C1", "C1"])
+        XCTAssertEqual(result.columns[.x], input.columns[.x])
+        let reverse = try GraphBuilderDialog.assigning(["C1|\(y)|1"], to: .x, kind: .binned,
+                                                      input: input, sheet: sheet)
+        XCTAssertEqual(reverse.columns[.x], ["C1", "C2", "C1", "C1"])
+        for token in ["C1|\(x)|1", "C1|\(x)|3", "C1|\(x)|-1", "C1|\(y)|0", "C1|\(x)", "C1|\(x)|0|extra",
+                      "C1|\(x)|00", "C1|\(x)|x", "C1|\(GraphBuilder.Field.group.rawValue)|0"] {
+            XCTAssertThrowsError(try GraphBuilderDialog.assigning([token], to: .response, kind: .binned,
+                                                                 input: input, sheet: sheet), token)
+        }
+        XCTAssertThrowsError(try GraphBuilderDialog.assigning(["C1|\(x)|0"], to: .response, kind: .scatter,
+                                                             input: input, sheet: sheet))
+    }
+
+    func testGraphBuilderDropRejectsUnavailableMovesAndSelectsSecondOccurrence() {
+        let ids = ["C1", "C2", "C3"]
+        let repeated = ["C1", "C2", "C1"]
+        let token = "C1|\(GraphBuilder.Field.x.rawValue)|2"
+        for target in [-1, ids.count] {
+            XCTAssertNil(GraphBuilderDialog.reorderedColumns(ids, dragging: "C2", to: target, repeatedField: nil))
+            XCTAssertNil(GraphBuilderDialog.reorderedColumns(repeated, dragging: token, to: target, repeatedField: .x))
+        }
+        XCTAssertNil(GraphBuilderDialog.reorderedColumns([], dragging: "C1", to: 0, repeatedField: nil))
+        XCTAssertNil(GraphBuilderDialog.reorderedColumns(ids, dragging: "C9", to: 1, repeatedField: nil))
+        XCTAssertEqual(GraphBuilderDialog.reorderedColumns(repeated, dragging: token, to: 0, repeatedField: .x),
+                       ["C1", "C1", "C2"])
+    }
+
+    func testGraphBuilderRequiresNumberForAmbiguousNames() throws {
+        let sheet = Worksheet(id: 0, name: "Лист", rowCount: 1, columns: [
+            Column(id: "C1", name: "Рост", kind: .numeric, values: [.number(170)]),
+            Column(id: "C2", name: "РОСТ", kind: .numeric, values: [.number(180)]),
+            Column(id: "C3", name: "C2", kind: .numeric, values: [.number(200)]),
+            Column(id: "C4", name: "Вес", kind: .numeric, values: [.number(80)])
+        ])
+        XCTAssertThrowsError(try GraphBuilderDialog.columnID("Рост", in: sheet)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("Укажите номер"))
+        }
+        XCTAssertEqual(try GraphBuilderDialog.columnID(" c2 ", in: sheet), "C2")
+        XCTAssertEqual(try GraphBuilderDialog.columnID("вес", in: sheet), "C4")
+        XCTAssertEqual(try GraphBuilderDialog.columnID("C02", in: sheet), "C2")
+        let sparse = Worksheet(id: 1, name: "Лист", rowCount: 1, columns: [sheet.columns[2]])
+        XCTAssertThrowsError(try GraphBuilderDialog.columnID("C2", in: sparse))
+        XCTAssertEqual(try GraphBuilderDialog.columnID("C3", in: sparse), "C3")
+        XCTAssertThrowsError(try GraphBuilderDialog.columnID(" ", in: sheet))
+        XCTAssertThrowsError(try GraphBuilderDialog.columnID("Нет", in: sheet))
     }
 
     func testBinnedGraphBuilderRestoresSelectedPreview() async throws {
@@ -3784,23 +4150,40 @@ final class WorkspaceNavigationTests: XCTestCase {
     }
 
     func testGraphBuilderClearsRemovedColumnsWhileOpen() async throws {
+        for kind in [GraphBuilder.Kind.histogram, .box, .interval, .individual, .line] {
+            try await checkRemovedMeasurement(in: kind)
+        }
+    }
+
+    private func checkRemovedMeasurement(in kind: GraphBuilder.Kind) async throws {
         _ = NSApplication.shared
         let workspace = Workspace()
         workspace.openDemo()
+        if kind == .line {
+            workspace.editSheet(try XCTUnwrap(workspace.activeSheet).id, action: "Добавить категории") {
+                try $0.addColumn(name: "Категория", kind: .text)
+                try $0.editCell(row: 0, columnID: "C3", text: "X")
+                try $0.editCell(row: 1, columnID: "C3", text: "Y")
+            }
+            XCTAssertNil(workspace.error)
+        }
         let sheet = try XCTUnwrap(workspace.activeSheet)
-        let key = "graph-builder-Гистограмма/\(sheet.id)"
+        let key = "graph-builder-\(kind.rawValue)/\(sheet.id)"
         var input = GraphBuilder.Input()
         input.columns[.measurements] = ["C1"]
         input.confidence = 90
+        input.statistic = .median
+        input.columns[.group] = ["C2"]
+        if kind == .line { input.columns[.category] = ["C3"] }
         let inputObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(input))
-        let saved: [String: Any] = ["chosenColumns": ["C1"], "kind": GraphBuilder.Kind.histogram.rawValue,
+        let saved: [String: Any] = ["chosenColumns": ["C1"], "kind": kind.rawValue,
                                    "filter": GraphBuilder.Filter.all.rawValue, "input": inputObject, "savedIndex": 0]
         workspace.project?.dialogSettings = [key: try JSONSerialization.data(withJSONObject: saved)]
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1030, height: 710),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let view = NSHostingView(rootView: LiveGraphBuilderProbe(workspace: workspace))
+        let view = NSHostingView(rootView: LiveGraphBuilderProbe(workspace: workspace, kind: kind))
         window.contentView = view
         view.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(300))
@@ -3823,7 +4206,10 @@ final class WorkspaceNavigationTests: XCTestCase {
         }
         XCTAssertNotNil(cleaned)
         XCTAssertEqual(chosen, [])
-        XCTAssertEqual(cleaned?.confidence, 90)
+        XCTAssertEqual(cleaned?.confidence, 90, kind.rawValue)
+        XCTAssertEqual(cleaned?.statistic, .median, kind.rawValue)
+        XCTAssertEqual(cleaned?.columns[.group], ["C2"], kind.rawValue)
+        if kind == .line { XCTAssertEqual(cleaned?.columns[.category], ["C3"]) }
         let cleanData = try XCTUnwrap(workspace.project?.dialogSettings?[key])
         workspace.editSheet(sheet.id, action: "Добавить столбец") { try $0.addColumn(name: "Новый", kind: .numeric) }
         XCTAssertNil(workspace.error)
@@ -4050,12 +4436,15 @@ final class WorkspaceNavigationTests: XCTestCase {
             XCTAssertEqual(fields.count, 2)
             let editor = try XCTUnwrap(controls.compactMap { $0 as? NSTextView }.first { !$0.isFieldEditor && $0.isEditable })
             for (field, value) in zip(fields, [author, date]) {
-                field.stringValue = value
-                NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+                XCTAssertTrue(window.makeFirstResponder(field))
+                let input = try XCTUnwrap(field.currentEditor() as? NSTextView)
+                input.selectAll(nil)
+                input.insertText(value, replacementRange: input.selectedRange())
                 settle()
             }
-            editor.string = comment
-            editor.didChangeText()
+            XCTAssertTrue(window.makeFirstResponder(editor))
+            editor.selectAll(nil)
+            editor.insertText(comment, replacementRange: editor.selectedRange())
             settle()
             let key = cancel ? "\u{1b}" : "\r"
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -4066,7 +4455,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         }
 
         try edit(.project(book, projectURL: nil) { book.projectDescription = $0 },
-                 author: "pq", date: "2026-12-17", comment: "note")
+                 author: "pq", date: "20.12.2026", comment: "Первая\nВторая")
         try edit(.worksheet(sheet, projectURL: nil) { book.sheets[0].sheetDescription = $0 },
                  author: "aq", date: "2026-12-18", comment: "test")
         try edit(.project(book, projectURL: nil) { _ in XCTFail("Отмена вызвала сохранение") },
@@ -4074,7 +4463,7 @@ final class WorkspaceNavigationTests: XCTestCase {
         let saved = try SigmaProject.decode(SigmaProject(workbook: book).encode()).workbook
         let project = try XCTUnwrap(saved.projectDescription)
         let worksheet = try XCTUnwrap(saved.sheets.first?.sheetDescription)
-        XCTAssertEqual([project.creator, project.date, project.comments], ["pq", "2026-12-17", "note"])
+        XCTAssertEqual([project.creator, project.date, project.comments], ["pq", "20.12.2026", "Первая\nВторая"])
         XCTAssertEqual([worksheet.creator, worksheet.date, worksheet.comments], ["aq", "2026-12-18", "test"])
     }
 
@@ -4133,6 +4522,76 @@ final class WorkspaceNavigationTests: XCTestCase {
         workspace.newWorksheet()
         XCTAssertEqual(workspace.project?.workbook.sheets.map(\.name), ["Лист 1", "Лист 2", "Лист 3"])
         XCTAssertEqual(workspace.activeSheet?.name, "Лист 3")
+    }
+
+    func testWorksheetCommandChangesFocusWithoutRewritingTheBook() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.newProject()
+        let first = try XCTUnwrap(workspace.activeSheetID)
+        workspace.newWorksheet()
+        XCTAssertNotEqual(workspace.activeSheetID, first)
+        let original = try XCTUnwrap(workspace.project?.workbook)
+        workspace.runSession(#"WORKSHEET "Лист 1"."#)
+        for _ in 0..<200 {
+            if workspace.sessionTask == nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertNil(workspace.sessionTask)
+        XCTAssertNil(workspace.sessionIssue)
+        XCTAssertEqual(workspace.activeSheetID, first)
+        XCTAssertEqual(workspace.selection, .sheet(first))
+        XCTAssertEqual(workspace.project?.workbook, original)
+    }
+
+    func testSessionHelpOnlyRequestsWindowForNewHelpCommands() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.newProject()
+        func run(_ text: String) async throws {
+            workspace.runSession(text)
+            for _ in 0..<200 {
+                if workspace.sessionTask == nil { break }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTAssertNil(workspace.sessionTask)
+            XCTAssertNil(workspace.sessionIssue)
+        }
+        try await run("help.")
+        let first = try XCTUnwrap(workspace.sessionHelpRequest)
+        XCTAssertEqual(first, workspace.project?.sessionHistory.last?.id)
+        try await run("NOTE HELP.")
+        XCTAssertEqual(workspace.sessionHelpRequest, first)
+        try await run("HELP.")
+        XCTAssertNotEqual(workspace.sessionHelpRequest, first)
+        XCTAssertEqual(workspace.sessionHelpRequest, workspace.project?.sessionHistory.last?.id)
+    }
+
+    func testTaguchiPlanAndReportUndoAndRedoTogether() throws {
+        _ = NSApplication.shared
+        let profile = try XCTUnwrap(TaguchiDesign.catalogue.first)
+        let factors = profile.levels.enumerated().map { index, count in
+            TaguchiDesign.Factor(TaguchiDesign.factorLabel(index), levels: (1...count).map { .number(Double($0)) })
+        }
+        let plan = try TaguchiDesign.make(.init(profile: profile, factors: factors))
+        for blank in [true, false] {
+            let workspace = Workspace()
+            if blank { workspace.newProject() } else { workspace.openDemo() }
+            let original = try XCTUnwrap(workspace.activeSheet)
+            try TaguchiDesignDialog(workspace: workspace).store(plan)
+            let sheet = try XCTUnwrap(workspace.activeSheet)
+            let run = try XCTUnwrap(workspace.project?.runs.last)
+            XCTAssertEqual(sheet.id == original.id, blank)
+            XCTAssertEqual(run.worksheetID, sheet.id)
+            XCTAssertEqual(workspace.selection, .result(run.id))
+            workspace.undo()
+            XCTAssertEqual(workspace.project?.workbook.sheets, [original])
+            XCTAssertEqual(workspace.project?.runs.count, 0)
+            workspace.redo()
+            XCTAssertEqual(workspace.activeSheet, sheet)
+            XCTAssertEqual(workspace.project?.runs.map(\.id), [run.id])
+            XCTAssertEqual(workspace.project?.isOutdated(run), false)
+        }
     }
 
     func testDesignReplacementClearsBrushAndPreservesUndoRedo() async throws {
@@ -4327,6 +4786,35 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(previous.brushedRow(in: rows, selection: [0]), 8)
     }
 
+    func testSessionToolbarRoutePreservesSelectedResultHistoryAndSheet() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        let router = WorkspaceToolbarRouter(workspace: workspace, openWindow: EnvironmentValues().openWindow)
+        XCTAssertFalse(router.canRun(.command(.session)))
+        workspace.openDemo()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let workbook = try XCTUnwrap(workspace.project?.workbook)
+        let session = try SessionCommands.execute("DESCRIBE C1.\nPRINT C1.", workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(session.issue)
+        XCTAssertEqual(session.reports.count, 2)
+        XCTAssertFalse(session.history.isEmpty)
+        for run in session.reports { workspace.addResult(run) }
+        let first = try XCTUnwrap(session.reports.first)
+        workspace.selection = .result(first.id)
+        workspace.project?.sessionHistory = session.history
+        let original = try XCTUnwrap(workspace.project)
+        XCTAssertFalse(workspace.sessionVisible)
+        for visible in [true, false] {
+            router.run(.command(.session))
+            XCTAssertEqual(workspace.sessionVisible, visible)
+            XCTAssertEqual(workspace.selection, .result(first.id))
+            XCTAssertEqual(workspace.activeOutput?.id, first.id)
+            XCTAssertEqual(workspace.activeSheet, sheet)
+            XCTAssertEqual(workspace.project?.sessionHistory, session.history)
+            XCTAssertEqual(workspace.project, original)
+        }
+    }
+
     func testStandardToolbarCommandsAndWorksheetClear() {
         let commands = ["open", "save", "printProject", "cut", "copy", "paste", "undo", "redo",
                         "reopen", "find", "findNext", "stopSession", "help", "analysis", "session"]
@@ -4362,7 +4850,7 @@ final class WorkspaceNavigationTests: XCTestCase {
 
         let saved = ["dialog:graph-builder", "analysis:one", "dialog:quick-designs"]
         layout.overrides[WorkspaceToolbar.assistant.rawValue] = WorkspaceToolbarItems(commandIDs: saved)
-        XCTAssertTrue(layout.assignShortcut("q", to: saved[2]))
+        layout.shortcuts[saved[2]] = "q" // Legacy layout from before system shortcuts were excluded.
         let restored = WorkspaceToolbarLayout.load(try JSONEncoder().encode(layout))
         XCTAssertEqual(restored.items(for: .assistant).actions.map(\.id), saved)
         XCTAssertEqual(restored.shortcuts[saved[2]], "q")
@@ -4410,6 +4898,41 @@ final class WorkspaceNavigationTests: XCTestCase {
         items.move(b, by: 1)
         XCTAssertEqual(items, saved)
         XCTAssertEqual(try JSONDecoder().decode(WorkspaceToolbarItems.self, from: JSONEncoder().encode(items)), saved)
+    }
+
+    func testToolbarKeepsLegacyCommandsWithoutOverridingMacShortcuts() throws {
+        let id = WorkspaceToolbar.Action.command(.open).id
+        for key in ["h", "m", "q", "w"] {
+            var layout = WorkspaceToolbarLayout()
+            XCTAssertFalse(layout.assignShortcut(key.uppercased(), to: id))
+            layout.shortcuts[id] = key
+            var restored = WorkspaceToolbarLayout.load(try JSONEncoder().encode(layout))
+            XCTAssertEqual(restored.shortcuts[id], key)
+            XCTAssertNil(restored.activeShortcut(for: id))
+            XCTAssertTrue(restored.assignShortcut("J", to: id))
+            XCTAssertEqual(restored.activeShortcut(for: id), "j")
+        }
+    }
+
+    func testToolbarReleasesOnlyTheUnavailableShortcutAndRejectsAmbiguousKeys() throws {
+        let open = WorkspaceToolbar.Action.command(.open).id
+        let save = WorkspaceToolbar.Action.command(.save).id
+        var layout = WorkspaceToolbarLayout()
+        layout.shortcuts = ["obsolete": "j", save: "s"]
+        XCTAssertNil(layout.activeShortcut(for: "obsolete"))
+        XCTAssertFalse(layout.assignShortcut("J", to: open))
+        XCTAssertFalse(layout.assignShortcut("k", to: "obsolete"))
+        XCTAssertTrue(layout.assignShortcut("", to: "obsolete"))
+        XCTAssertTrue(layout.assignShortcut("J", to: open))
+        XCTAssertEqual(layout.shortcuts, [save: "s", open: "j"])
+
+        layout.shortcuts[save] = "j"
+        var restored = WorkspaceToolbarLayout.load(try JSONEncoder().encode(layout))
+        XCTAssertNil(restored.activeShortcut(for: open))
+        XCTAssertNil(restored.activeShortcut(for: save))
+        XCTAssertTrue(restored.assignShortcut("s", to: save))
+        XCTAssertEqual(restored.activeShortcut(for: open), "j")
+        XCTAssertEqual(restored.activeShortcut(for: save), "s")
     }
 
     func testCustomToolbarOrderAndShortcutsSurviveReloading() throws {
@@ -4480,6 +5003,18 @@ final class WorkspaceNavigationTests: XCTestCase {
         _ = host.performKeyEquivalent(with: enter)
         settle()
         XCTAssertEqual(accepted, [136])
+
+        // Return may reach the editor while the default button is still disabled.
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText("401", replacementRange: editor.selectedRange())
+        settle()
+        editor.selectAll(nil)
+        editor.insertText("125 %", replacementRange: editor.selectedRange())
+        if !host.performKeyEquivalent(with: enter) { editor.keyDown(with: enter) }
+        settle()
+        XCTAssertEqual(accepted, [136, 125])
     }
 
     func testZoomKeepsSeparateScalesAndRejectsValuesOutsideRange() async throws {
@@ -4537,6 +5072,27 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertFalse(workspace.dirty)
         try await open()
         XCTAssertEqual(destinations.map { workspace.zoom(for: $0) }, [100, 100, 100])
+    }
+
+    func testWorksheetPrintDefaultsAndOneOffOverride() throws {
+        let sheet = Worksheet(id: 1, name: "Data", rowCount: 1, columns: [
+            Column(id: "C1", name: "Reading", kind: .text, values: [.text("Sample")])
+        ])
+        let defaults = WorkspacePrintOptions()
+        XCTAssertTrue(defaults.rowLabels && defaults.columnLabels && defaults.columnNames && defaults.grid)
+        var preferences = ApplicationPreferences()
+        preferences.printRowLabels = false
+        preferences.printColumnLabels = false
+        preferences.printColumnNames = false
+        preferences.printGrid = false
+        var job = WorkspacePrintOptions(preferences: preferences, title: "Report")
+        XCTAssertFalse(job.rowLabels || job.columnLabels || job.columnNames || job.grid)
+        let text = try XCTUnwrap(WorkspacePrinting.worksheet(sheet, options: job).string)
+        XCTAssertTrue(text.contains("Sample") && text.contains("Report"))
+        XCTAssertFalse(text.contains("Reading") || text.contains("C1") || text.contains("1"))
+        job.columnNames = true
+        XCTAssertTrue(try WorkspacePrinting.worksheet(sheet, options: job).string?.contains("Reading") == true)
+        XCTAssertFalse(WorkspacePrintOptions(preferences: preferences).columnNames)
     }
 
     func testPrintWorksheetIncludesLastRowAndSeparatesHiddenColumns() async throws {
@@ -4731,6 +5287,25 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(workspace.project?.runs.last, prediction)
     }
 
+    func testEmptyProjectPaneModesPreserveSheetAndDisableMoves() throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        XCTAssertNil(workspace.activeDisplay)
+        workspace.newProject()
+        let sheet = try XCTUnwrap(workspace.activeSheet)
+        let original = workspace.project
+        for mode in [WorkspacePaneMode.outputOnly, .dataOnly, .dataAndOutput] {
+            workspace.changePaneMode(mode)
+            XCTAssertEqual(workspace.paneMode, mode)
+            XCTAssertEqual(workspace.activeDisplay, mode == .outputOnly ? nil : .sheet(sheet.id))
+            XCTAssertNil(workspace.outputForExport)
+            XCTAssertFalse(workspace.canMoveActiveOutput(toRight: true))
+            XCTAssertFalse(workspace.canMoveActiveOutput(toRight: false))
+            XCTAssertEqual(workspace.selection, .sheet(sheet.id))
+            XCTAssertEqual(workspace.project, original)
+        }
+    }
+
     func testSplitMovesActiveOutputAndKeepsItWhenReturningToOnePane() async throws {
         _ = NSApplication.shared
         let workspace = Workspace()
@@ -4747,6 +5322,23 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(workspace.selection, .result(reportB.id))
         XCTAssertEqual(workspace.comparedOutput?.id, reportA.id)
         XCTAssertTrue(workspace.activeOutputOnRight)
+        for mode in [WorkspacePaneMode.outputOnly, .dataOnly, .dataAndOutput] {
+            workspace.changePaneMode(mode)
+            XCTAssertEqual(workspace.paneMode, mode)
+            XCTAssertEqual(workspace.canMoveActiveOutput(toRight: false), mode != .dataOnly)
+            XCTAssertFalse(workspace.canMoveActiveOutput(toRight: true))
+            if mode == .dataOnly {
+                workspace.moveActiveOutput(toRight: false)
+                XCTAssertEqual(workspace.activeDisplay, .sheet(sheet.id))
+                XCTAssertNil(workspace.outputForExport)
+            } else {
+                XCTAssertEqual(workspace.outputForExport?.id, reportB.id)
+            }
+            XCTAssertTrue(workspace.activeOutputOnRight)
+            XCTAssertEqual(workspace.selection, .result(reportB.id))
+            XCTAssertEqual(workspace.comparedOutput?.id, reportA.id)
+            XCTAssertEqual(workspace.project, original)
+        }
         workspace.moveActiveOutput(toRight: false)
         XCTAssertFalse(workspace.activeOutputOnRight)
         XCTAssertEqual(workspace.selection, .result(reportB.id))

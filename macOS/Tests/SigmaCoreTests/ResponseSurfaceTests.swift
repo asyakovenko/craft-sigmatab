@@ -569,6 +569,128 @@ final class ResponseSurfaceTests: XCTestCase {
         XCTAssertTrue(restored.unhandled.isEmpty)
     }
 
+    func testSessionBriefKeepsResponseSurfaceStorageAndControlsMatrix() throws {
+        let input = Workbook(name: "DOE", sheets: [.init(id: 0, name: "Empty", rowCount: 0, columns: [])])
+        let alpha = sqrt(8.0 / 3)
+        let tables = [expectedBoxBehnkenTable(), expectedCentralCompositeTable(alpha: alpha)]
+        let titles = ["План Бокса — Бенкена", "Центральный композиционный план"]
+        let names = ["StdOrder", "RunOrder", "PtType", "Blocks", "A", "B", "C"]
+        for level in 0...3 {
+            let result = try SessionCommands.execute("""
+            BRIEF \(level).
+            NOTE test
+            BBDESIGN 3;
+              DESIGN.
+            WRITE 10 20 30.
+            CCDESIGN 3;
+              BLOCKS 2;
+              DESIGN.
+            """, workbook: input, sheetID: 0)
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.reports.compactMap(\.minitabOutputText), [["test"], ["10\t20\t30"]])
+            XCTAssertEqual(result.workbook.sheets.map(\.rowCount), [15, 20])
+            XCTAssertEqual(result.workbook.sheets.map { $0.responseSurfacePlan?.kind }, [.boxBehnken, .centralComposite])
+            for (sheet, table) in zip(result.workbook.sheets, tables) {
+                XCTAssertEqual(sheet.columns.map(\.name), names)
+                assertTableValues(sheet.columns, equal: table)
+            }
+            let reports = result.reports.filter { $0.minitabOutputText == nil }
+            XCTAssertEqual(reports.map(\.title), level == 0 ? [] : titles)
+            for (index, report) in zip(0..<2, reports) {
+                let design = try XCTUnwrap(report.generalFactorialDesign)
+                XCTAssertEqual(design.showMatrix, level == 3)
+                XCTAssertNil(design.matrix)
+                XCTAssertEqual(report.inputs, ["A", "B", "C"])
+                let expected: [Double] = index == 0 ? [3, 15, 15, 1, 1, 3] : [3, 20, 20, 1, 2, 6, alpha, 6]
+                XCTAssertEqual(report.metrics.count, expected.count)
+                for (metric, value) in zip(report.metrics, expected) {
+                    XCTAssertEqual(metric.value, value, accuracy: 1e-12, metric.name)
+                }
+            }
+            let preview = try SessionCommands.execute("BBDESIGN 3.\nCCDESIGN 3;\nBLOCKS 2.",
+                                                      workbook: input, sheetID: 0, precedingHistory: result.history)
+            XCTAssertNil(preview.issue)
+            XCTAssertEqual(preview.workbook, input)
+            XCTAssertEqual(preview.reports.map(\.title), level == 0 ? [] : titles)
+            for (report, table) in zip(preview.reports, tables) {
+                let design = try XCTUnwrap(report.generalFactorialDesign)
+                if level == 3 { assertTableValues(try XCTUnwrap(design.matrix), equal: table) }
+                else { XCTAssertNil(design.matrix) }
+            }
+        }
+    }
+
+    func testLocalBriefOnlyOverridesOneDesign() throws {
+        let input = Workbook(name: "DOE", sheets: [.init(id: 0, name: "Empty", rowCount: 0, columns: [])])
+        for (global, local) in [(0, 2), (2, 0)] {
+            let result = try SessionCommands.execute("""
+            BRIEF \(global).
+            BBDESIGN 3;
+              BRIEF \(local);
+              DESIGN.
+            CCDESIGN 3;
+              BLOCKS 2;
+              DESIGN.
+            """, workbook: input, sheetID: 0)
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.workbook.sheets.map(\.rowCount), [15, 20])
+            XCTAssertEqual(result.reports.map(\.title), [global == 0 ? "План Бокса — Бенкена" : "Центральный композиционный план"])
+        }
+    }
+
+    private func expectedBoxBehnkenTable() -> [[Double]] {
+        let a: [Double] = [-1, 1, -1, 1, -1, 1, -1, 1, 0, 0, 0, 0, 0, 0, 0]
+        let b: [Double] = [-1, -1, 1, 1, 0, 0, 0, 0, -1, 1, -1, 1, 0, 0, 0]
+        let c: [Double] = [0, 0, 0, 0, -1, -1, 1, 1, -1, -1, 1, 1, 0, 0, 0]
+        return [
+            (1...15).map { Double($0) },
+            (1...15).map { Double($0) },
+            Array(repeating: 2.0, count: 12) + Array(repeating: 0.0, count: 3),
+            Array(repeating: 1.0, count: 15),
+            a, b, c
+        ]
+    }
+
+    private func expectedCentralCompositeTable(alpha: Double) -> [[Double]] {
+        let a: [Double] = [
+            -1, 1, -1, 1, -1, 1, -1, 1,
+            0, 0, 0, 0,
+            -alpha, alpha, 0, 0, 0, 0,
+            0, 0
+        ]
+        let b: [Double] = [
+            -1, -1, 1, 1, -1, -1, 1, 1,
+            0, 0, 0, 0,
+            0, 0, -alpha, alpha, 0, 0,
+            0, 0
+        ]
+        let c: [Double] = [
+            -1, -1, -1, -1, 1, 1, 1, 1,
+            0, 0, 0, 0,
+            0, 0, 0, 0, -alpha, alpha,
+            0, 0
+        ]
+        return [
+            (1...20).map { Double($0) },
+            (1...20).map { Double($0) },
+            Array(repeating: 1.0, count: 8) + Array(repeating: 0.0, count: 4)
+                + Array(repeating: -1.0, count: 6) + Array(repeating: 0.0, count: 2),
+            Array(repeating: 1.0, count: 12) + Array(repeating: 2.0, count: 8),
+            a, b, c
+        ]
+    }
+
+    private func assertTableValues(_ columns: [Column], equal expected: [[Double]]) {
+        XCTAssertEqual(columns.count, expected.count)
+        for (column, values) in zip(columns, expected) {
+            let actual = column.values.map { $0.number ?? .nan }
+            XCTAssertEqual(actual.count, values.count, column.name)
+            for (value, reference) in zip(actual, values) {
+                XCTAssertEqual(value, reference, accuracy: 1e-12, column.name)
+            }
+        }
+    }
+
     func testDesignCommandsAndBlockedCatalogue() throws {
         let result = try SessionCommands.execute("""
         BBDESIGN 3 1;

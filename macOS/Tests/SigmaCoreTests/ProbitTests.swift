@@ -11,6 +11,26 @@ final class ProbitTests: XCTestCase {
         return try WorkbookReading.read(input)
     }
 
+    func testBriefZeroRetainsProbitCoefficients() throws {
+        let book = try published("WindshieldStress.MWX")
+        let id = try XCTUnwrap(book.sheets.first?.id)
+        let command = "PROBIT C3 C2 = C1;\nST;\nNORMAL;\nCOEFFICIENT C9."
+        let normal = try SessionCommands.execute(command, workbook: book, sheetID: id)
+        let quiet = try SessionCommands.execute("BRIEF 0.\n" + command, workbook: book, sheetID: id)
+        XCTAssertNil(normal.issue)
+        XCTAssertNil(quiet.issue)
+        XCTAssertFalse(normal.reports.isEmpty)
+        let model = try XCTUnwrap(quiet.reports.first?.probit)
+        XCTAssertEqual(model.options.brief, 0)
+        XCTAssertEqual(model.options.graphs, [.probability])
+        XCTAssertFalse(try XCTUnwrap(model.groups.first).graph.isEmpty)
+        let coefficients = try XCTUnwrap(quiet.worksheet.columns.first { $0.id == "C9" }).sampleNumbers
+        XCTAssertEqual(try XCTUnwrap(coefficients[0]), -6.20375705, accuracy: 1e-7)
+        XCTAssertEqual(try XCTUnwrap(coefficients[1]), 0.00895958533, accuracy: 1e-9)
+        XCTAssertNotEqual(normal.workbook, book)
+        XCTAssertEqual(quiet.workbook, normal.workbook)
+    }
+
     func testPublishedNormalModelAndFiducialPercentilesThroughSession() throws {
         let workbook = try published("WindshieldStress.MWX")
         let sheet = try XCTUnwrap(workbook.sheets.first)

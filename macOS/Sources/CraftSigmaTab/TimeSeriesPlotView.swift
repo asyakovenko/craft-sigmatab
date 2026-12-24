@@ -4,6 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct TimeSeriesPlotView: View {
+    @Environment(\.workspacePrintLayout) private var isPrinting
     let result: TimeSeriesPlot.Result
     var store: (([Column]) -> Void)? = nil
     var allowExport = true
@@ -51,8 +52,26 @@ struct TimeSeriesPlotView: View {
     }
 
     var body: some View {
+        if isPrinting {
+            if comparesFacets {
+                TimeSeriesFacetGrid(result: result, facets: result.facets[...])
+            } else {
+                let indices = Array(result.series.indices)
+                let panels = result.options.layout == .overlay ? [indices] : indices.map { [$0] }
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(result.facets) { facet in
+                        TimeSeriesFigure(result: result, facet: facet, charts: panels)
+                    }
+                }
+            }
+        } else {
+            interactivePlot
+        }
+    }
+
+    private var interactivePlot: some View {
         let brushing = result.supportsBrushing ? self.brushing : nil
-        VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if comparesFacets, result.facets.count > facetsPerPage {
                     Button("Назад") { facetIndex -= facetsPerPage }.disabled(facetIndex == 0)
@@ -207,6 +226,7 @@ struct TimeSeriesFacetGrid: View {
 }
 
 struct TimeSeriesFigure: View {
+    @Environment(\.workspacePrintLayout) private var isPrinting
     let result: TimeSeriesPlot.Result
     let facet: TimeSeriesPlot.Facet
     let charts: [[Int]]
@@ -231,7 +251,7 @@ struct TimeSeriesFigure: View {
             if !facet.title.isEmpty { Text(facet.title).font(.headline) }
             ForEach(charts.indices, id: \.self) { index in
                 let columns = charts[index]
-                let height: CGFloat = result.options.area != nil ? 235 : charts.count > 1 ? 238 : brushing == nil ? 320 : 264
+                let height: CGFloat = result.options.area != nil ? 235 : charts.count > 1 ? 238 : isPrinting ? 270 : brushing == nil ? 320 : 264
                 if columns.count == 1 { Text(result.series[columns[0]].name).font(.headline) }
                 TimeSeriesPanel(result: result, facet: facet, indices: columns,
                                 showTime: result.options.layout != .panels || (isFinalSeriesPage && index == charts.count - 1),

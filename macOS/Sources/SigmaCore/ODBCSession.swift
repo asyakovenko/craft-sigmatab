@@ -32,23 +32,26 @@ enum ODBCSession {
                   let locator = attributes.first(where: { locators.contains($0.0) }), !locator.1.isEmpty else {
                 throw SigmaError.invalid("В CONNECT укажите один источник DSN, FILEDSN или DRIVER.")
             }
-            replaySource = ODBCSession.connectionAttribute(locator.0, locator.1)
+            var replayValue = locator.1
             if locator.0 == "DSN", Set(keys).isSubset(of: ["DSN", "UID", "PWD"]) {
                 target = .named(locator.1, user: attributes.first { $0.0 == "UID" }?.1 ?? "",
                                 password: attributes.first { $0.0 == "PWD" }?.1 ?? "")
             } else if locator.0 == "FILEDSN" {
                 let path = locator.1
-                let url = URL(fileURLWithPath: path, relativeTo: directory).standardizedFileURL
+                let base = directory.map { URL(fileURLWithPath: $0.path, isDirectory: true) }
+                let url = URL(fileURLWithPath: path, relativeTo: base).standardizedFileURL
                 guard url.pathExtension.lowercased() == "dsn",
                       try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw SigmaError.invalid("В FILEDSN укажите обычный файл .dsn.")
                 }
+                replayValue = url.path
                 attributes.removeAll { $0.0 == "FILEDSN" }
                 attributes.insert(("FILEDSN", url.path), at: 0)
                 target = .attributes(attributes, file: url, driver: nil)
             } else {
                 target = .attributes(attributes, file: nil, driver: locator.0 == "DRIVER" ? locator.1 : nil)
             }
+            replaySource = ODBCSession.connectionAttribute(locator.0, replayValue)
         }
     }
 

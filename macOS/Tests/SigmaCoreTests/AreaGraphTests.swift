@@ -2,6 +2,40 @@ import XCTest
 @testable import SigmaCore
 
 final class AreaGraphTests: XCTestCase {
+    func testNativeStackedAreaChecksSavedBoundaries() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: root)
+            .appendingPathComponent("releases/20261218_D69_D75_ACCEPTANCE/D69-D75-Graph-1218.MPX")
+        let project = try WorkbookReading.openProject(file)
+        let run = try XCTUnwrap(project.runs.first { $0.minitabGraphs?.first?.title.hasPrefix("Stacked Area") == true })
+        let plot = try XCTUnwrap(run.minitabGraphs?.first?.tables?.first?.stackedAreaPlot)
+        XCTAssertEqual(plot.series.map(\.name), ["C1", "C3"])
+        XCTAssertEqual(plot.rowCount, 24)
+        var sheet = try XCTUnwrap(project.workbook.sheets.first)
+        for row in 0..<plot.rowCount {
+            let bands = plot.areaBands(at: row)
+            let lower = try XCTUnwrap(sheet.columns[2].values[row].number)
+            let upper = try XCTUnwrap(sheet.columns[0].values[row].number)
+            XCTAssertEqual(bands.map { $0?.base }, [lower, 0])
+            XCTAssertEqual(bands.map { $0?.total }, [lower + upper, lower])
+        }
+        let data = try XCTUnwrap(run.minitabGraphCommand?.members.first { $0.key.hasSuffix("/figure.json") }?.value)
+        let area = try JSONDecoder().decode(MinitabAreaDocument.self, from: data)
+        XCTAssertNotNil(area.table(source: sheet))
+        var replaced = sheet
+        let original = sheet.columns[0]
+        try replaced.deleteColumn(id: original.id)
+        try replaced.addColumn(name: original.name, kind: original.kind)
+        XCTAssertEqual(replaced.columns.last?.id, original.id)
+        replaced.columns[replaced.columns.count - 1].values = original.values
+        XCTAssertNil(area.table(source: replaced))
+        sheet.columns[0].values[23] = .number(100)
+        XCTAssertNil(area.table(source: sheet))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
     func testCalendarStackAndProjectRoundTrip() throws {
         let book = try DelimitedWorkbook.read(Data("Trade,Food,Metals\n3,6,1\n4,2,3\n3,7,1".utf8), name: "Employment")
         let sheet = book.sheets[0]

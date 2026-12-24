@@ -138,7 +138,7 @@ struct AssistantCapabilityWindow: View {
                 }
             } else {
                 let label = mode.measuresDefects ? "Число дефектов" : "Измерения"
-                columnPicker(label, selection: phase.response, candidates: numeric)
+                AssistantColumnPicker(title: label, selection: phase.response, candidates: numeric)
                     .accessibilityLabel(accessLabel(label))
             }
             if mode != .snapshot && selected.grouping == .size {
@@ -146,7 +146,7 @@ struct AssistantCapabilityWindow: View {
             }
             if mode != .snapshot && selected.grouping == .identifier {
                 let label = mode.measuresDefects ? "Размеры подгрупп" : "Идентификаторы подгрупп"
-                columnPicker(label, selection: phase.subgroup,
+                AssistantColumnPicker(title: label, selection: phase.subgroup,
                              candidates: (mode.measuresDefects ? numeric : columns).filter { $0.id != selected.response })
                     .accessibilityLabel(accessLabel(label))
             }
@@ -162,13 +162,6 @@ struct AssistantCapabilityWindow: View {
     }
 
     private func columnLabel(_ column: Column) -> String { "\(column.id) · \(column.name)" }
-
-    private func columnPicker(_ label: String, selection: Binding<String?>, candidates: [Column]) -> some View {
-        Picker(label, selection: selection) {
-            Text("Выберите столбец").tag(nil as String?)
-            ForEach(candidates) { Text(columnLabel($0)).tag(Optional($0.id)) }
-        }
-    }
 
     private func numberField(_ label: String, text: Binding<String>, accessibility: String? = nil) -> some View {
         LabeledContent(label) {

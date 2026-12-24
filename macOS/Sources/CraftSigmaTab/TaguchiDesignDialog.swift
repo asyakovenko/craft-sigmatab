@@ -107,7 +107,7 @@ struct TaguchiDesignDialog: View {
 
     private func create() {
         guard let profile = selectedProfile, workspace.commitEditing(),
-              let source = workspace.activeSheet, let workbook = workspace.project?.workbook else { return }
+              let source = workspace.activeSheet else { return }
         do {
             let factors = try inputs.map { TaguchiDesign.Factor($0.name, levels: try TaguchiDesign.Factor.parseLevels($0.levels)) }
             var options = TaguchiDesign.Options(profile: profile, factors: factors)
@@ -137,18 +137,21 @@ struct TaguchiDesignDialog: View {
             }
             let plan = try TaguchiDesign.make(options)
             if save {
-                var updated = workbook
-                let id = try plan.store(in: &updated, worksheetID: source.id)
-                guard let sheet = updated.sheets.first(where: { $0.id == id }) else { return }
-                workspace.changeWorkbook(TaguchiDesign.title) { book in
-                    book = updated
-                    return id
-                }
-                workspace.addResult(plan.report(in: sheet))
+                try store(plan)
             } else {
                 workspace.addResult(plan.report(in: source))
             }
             dismiss()
         } catch { issue = error.localizedDescription }
+    }
+
+    func store(_ plan: TaguchiDesign.Plan) throws {
+        guard !workspace.loading, let source = workspace.activeSheet,
+              var workbook = workspace.project?.workbook else { return }
+        let id = try plan.store(in: &workbook, worksheetID: source.id)
+        guard let sheet = workbook.sheets.first(where: { $0.id == id }) else { return }
+        let run = plan.report(in: sheet)
+        workspace.applyWorkbook(workbook, focus: id, action: TaguchiDesign.title, addedRuns: [run])
+        workspace.selection = .result(run.id)
     }
 }

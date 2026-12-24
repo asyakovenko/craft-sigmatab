@@ -2,6 +2,89 @@ import XCTest
 @testable import SigmaCore
 
 final class MatrixCommandTests: XCTestCase {
+    func testNativeScatterMatrixAndBubblesKeepSeparateRowSelections() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: root).appendingPathComponent("releases/20261218_D54_D58_ACCEPTANCE/D54-D58-Graph-1218.MPX")
+        let project = try WorkbookReading.openProject(file)
+        let tables = project.runs.flatMap { $0.minitabGraphs ?? [] }.compactMap(\.tables)
+        let scatter = try XCTUnwrap(tables.compactMap(MarginalPlot.init(tables:)).first)
+        XCTAssertEqual(scatter.observationRows, Array(1...24))
+        XCTAssertEqual(scatter.points.first?.x, 1)
+        XCTAssertEqual(scatter.points.first?.y, 12.1)
+        XCTAssertEqual(scatter.x.ticks, [1, 1.2, 1.4, 1.6, 1.8, 2])
+        let matrix = try XCTUnwrap(tables.compactMap(CorrelationMatrixPlot.init(tables:)).first)
+        XCTAssertFalse(matrix.boundaryLabels)
+        XCTAssertEqual(matrix.names, ["C1", "C2", "C3"])
+        XCTAssertEqual(matrix.columns.map { $0.compactMap { $0 }.count }, [24, 24, 23])
+        XCTAssertEqual(Array(matrix.columns[2][12...14]), [0, -1, nil])
+        let bubble = try XCTUnwrap(tables.flatMap { BubblePlot.panels(in: $0) }.first?.plot)
+        XCTAssertEqual(bubble.points.map(\.row), Array(1...12) + Array(16...24))
+        XCTAssertEqual(bubble.points.map(\.value), bubble.points.map { Double($0.row) })
+        XCTAssertEqual(bubble.x.domain, 0.94...2.06)
+        XCTAssertEqual(bubble.y.domain, 10.898...12.834)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testNativeScatterDoesNotUseRecreatedColumn() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: root).appendingPathComponent(
+            "releases/20261218_D54_D58_ACCEPTANCE/D54-D58-Graph-1218.MPX")
+        let project = try WorkbookReading.openProject(file)
+        var sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let plots = project.runs.compactMap(\.minitabGraphCommand).flatMap { $0.members }.compactMap { key, data in
+            key.hasSuffix("/figure.json") ? try? JSONDecoder().decode(MinitabScatterDocument.self, from: data) : nil
+        }.filter { $0.tables(source: sheet) != nil }
+        XCTAssertEqual(plots.count, 3)
+        try sheet.moveColumns(["C1"], before: nil)
+        XCTAssertTrue(plots.allSatisfy { $0.tables(source: sheet) != nil })
+        let original = try XCTUnwrap(sheet.columns.last)
+        try sheet.deleteColumn(id: "C1")
+        try sheet.addColumn(name: original.name, kind: original.kind)
+        XCTAssertEqual(sheet.columns.last?.id, "C1")
+        sheet.columns[sheet.columns.count - 1].values = original.values
+        XCTAssertTrue(plots.allSatisfy { $0.tables(source: sheet) == nil })
+    }
+
+    func testHistoricalScatterPanelsSurvivePreviewUpgradeAfterSheetEdit() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: root).appendingPathComponent(
+            "releases/20261218_D54_D58_ACCEPTANCE/D54-D58-Graph-1218.MPX")
+        var project = try WorkbookReading.openProject(file)
+        let indices = project.runs.indices.filter { i in
+            project.runs[i].minitabGraphs?.first?.tables != nil
+        }
+        XCTAssertEqual(indices.count, 3)
+        var current = project
+        for i in indices {
+            current.runs[i].minitabGraphCommand?.previewVersion = 63
+            current.runs[i].minitabGraphs = project.runs[i].minitabGraphs?.map { .init(title: $0.title) }
+        }
+        XCTAssertTrue(try SigmaProject.decode(current.encode()) == project)
+
+        let first = try XCTUnwrap(indices.first)
+        let sheet = try XCTUnwrap(project.workbook.sheets.firstIndex { $0.id == project.runs[first].worksheetID })
+        try project.workbook.sheets[sheet].editCell(row: 0, columnID: "C1", text: "99")
+        for i in indices {
+            project.runs[i].minitabGraphCommand?.previewVersion = 63
+            XCTAssertTrue(project.isOutdated(project.runs[i]))
+        }
+        let restored = try SigmaProject.decode(project.encode())
+        for i in indices {
+            XCTAssertTrue(restored.runs[i].minitabGraphs == project.runs[i].minitabGraphs,
+                          project.runs[i].minitabCommandLines?.first ?? "")
+            XCTAssertTrue(restored.isOutdated(restored.runs[i]))
+            XCTAssertEqual(restored.runs[i].minitabGraphCommand?.previewVersion, MinitabGraphCommand.currentPreviewVersion)
+        }
+        XCTAssertEqual(restored.workbook, project.workbook)
+        XCTAssertTrue(try SigmaProject.decode(restored.encode()) == restored)
+    }
+
     func testMatrixPlotKeepsSeparateAxisRolesAndMissingCoordinates() throws {
         let source = Data("A,B,C\n2,9,7\n*,6,8\n4,3,9\n5,*,10".utf8)
         let book = try DelimitedWorkbook.read(source, name: "Scatter")

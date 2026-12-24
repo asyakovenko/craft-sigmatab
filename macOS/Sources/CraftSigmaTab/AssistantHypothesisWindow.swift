@@ -107,11 +107,11 @@ struct AssistantHypothesisWindow: View {
         if kind.multipleSamples && !stacked {
             choices("Столбцы выборок")
         } else {
-            picker(stacked ? "Наблюдения" : "Первая выборка", selection: $response, candidates: numeric)
+            AssistantColumnPicker(title: stacked ? "Наблюдения" : "Первая выборка", selection: $response, candidates: numeric)
             if stacked {
-                picker("Метки выборок", selection: $factor, candidates: columns.filter { $0.id != response })
+                AssistantColumnPicker(title: "Метки выборок", selection: $factor, candidates: columns.filter { $0.id != response })
             } else if !kind.needsTarget {
-                picker("Вторая выборка", selection: $second, candidates: numeric.filter { $0.id != response })
+                AssistantColumnPicker(title: "Вторая выборка", selection: $second, candidates: numeric.filter { $0.id != response })
             }
         }
     }
@@ -153,17 +153,9 @@ struct AssistantHypothesisWindow: View {
             Text("Из листа").tag(true)
         }
         Toggle("Исходы в строках", isOn: $orientationRows)
-            .onChange(of: orientationRows) {
-                if !fromSheet {
-                    let entered = matrix
-                    for row in 0..<6 {
-                        for column in 0..<6 { matrix[row][column] = entered[column][row] }
-                    }
-                }
-            }
         if fromSheet {
             choices("Числовые столбцы частот")
-            picker("Подписи строк (необязательно)", selection: $factor, candidates: columns.filter { !selected.contains($0.id) })
+            AssistantColumnPicker(title: "Подписи строк (необязательно)", selection: $factor, candidates: columns.filter { !selected.contains($0.id) })
         } else {
             Stepper("Групп: \(count)", value: $count, in: 2...6)
             Stepper("Исходов: \(categories)", value: $categories, in: 2...6)
@@ -180,7 +172,7 @@ struct AssistantHypothesisWindow: View {
                     GridRow {
                         TextField("Строка \(row + 1)", text: orientationRows ? $outcomeNames[row] : $rowNames[row])
                         ForEach(0..<width, id: \.self) { column in
-                            TextField("", text: $matrix[row][column])
+                            TextField("", text: Self.frequency($matrix, row: row, column: column, orientationRows: orientationRows))
                                 .accessibilityLabel("Строка \(row + 1), столбец \(column + 1)")
                         }
                     }
@@ -189,11 +181,9 @@ struct AssistantHypothesisWindow: View {
         }
     }
 
-    private func picker(_ title: String, selection: Binding<String?>, candidates: [Column]) -> some View {
-        Picker(title, selection: selection) {
-            Text("Выберите столбец").tag(nil as String?)
-            ForEach(candidates) { Text("\($0.id) · \($0.name)").tag(Optional($0.id)) }
-        }
+    static func frequency(_ matrix: Binding<[[String]]>, row: Int, column: Int, orientationRows: Bool) -> Binding<String> {
+        // Store groups by row and outcomes by column regardless of the visible orientation.
+        orientationRows ? matrix[column][row] : matrix[row][column]
     }
 
     private func choices(_ title: String) -> some View {
@@ -241,7 +231,7 @@ struct AssistantHypothesisWindow: View {
             }
             let tokens = try (0..<categories).flatMap { column in
                 try (0..<count).map { row in
-                    try number(orientationRows ? matrix[column][row] : matrix[row][column], named: "Частота")
+                    try number(matrix[row][column], named: "Частота")
                 }
             }
             return [kind.rawValue + " " + tokens.joined(separator: " "), "NXValues \(count)", "NYValues \(categories)",

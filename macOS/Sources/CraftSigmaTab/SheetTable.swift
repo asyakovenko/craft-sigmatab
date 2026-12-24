@@ -47,6 +47,7 @@ struct SheetTable: NSViewRepresentable {
     }
 
     let sheet: Worksheet
+    var clipboardMissing = "*"
     var models: [AnalysisRun] = []
     var brushedRows = IndexSet()
     let revealColumnID: String?
@@ -58,6 +59,7 @@ struct SheetTable: NSViewRepresentable {
     var canEdit = true
     var onTableReady: ((WorksheetTableView) -> Void)? = nil
     let onBlockEdit: (BlockEdit) -> Void
+    var onEnter: ((Destination) -> Void)? = nil
     let onEdit: (Int, String, String) -> Void
     let onRename: (Column) -> Void
     let onResize: (String, Double) -> Void
@@ -142,8 +144,13 @@ struct SheetTable: NSViewRepresentable {
         if zoomChanged || previous.sheet != sheet || previous.models != models {
             if previous.sheet != sheet || previous.models != models { coordinator.refreshColumnDisplay() }
             let oldColumns = previous.sheet.columns
-            let headerChanged = oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
-                .contains { old, next in old.id != next.id || old.name != next.name || old.kind != next.kind || old.isHidden != next.isHidden || old.displayedWidthInCharacters != next.displayedWidthInCharacters }
+            let headerChanged = previous.sheet.defaultColumnWidth != sheet.defaultColumnWidth || oldColumns.count != sheet.columns.count || zip(oldColumns, sheet.columns)
+                .contains { old, next in
+                    old.id != next.id || old.name != next.name || old.kind != next.kind ||
+                        old.dateDisplay != next.dateDisplay || old.isHidden != next.isHidden ||
+                        old.displayedWidthInCharacters != next.displayedWidthInCharacters ||
+                        old.allowsAutomaticWidening != next.allowsAutomaticWidening
+                }
             coordinator.isReloading = true
             if headerChanged && !sheet.columns.starts(with: oldColumns, by: { $0.id == $1.id }) {
                 table.resetColumnSelection()
@@ -153,7 +160,7 @@ struct SheetTable: NSViewRepresentable {
             }
             if zoomChanged || headerChanged { coordinator.installColumns(in: table) }
             else if previous.sheet.formulas != sheet.formulas || zip(oldColumns, sheet.columns)
-                .contains(where: { $0.dateDisplay != $1.dateDisplay || $0.columnDescription != $1.columnDescription }) {
+                .contains(where: { $0.columnDescription != $1.columnDescription }) {
                 for (item, column) in zip(table.tableColumns.dropFirst(), sheet.columns) {
                     coordinator.updateHeader(item, for: column)
                 }
@@ -188,21 +195,29 @@ struct SheetTable: NSViewRepresentable {
             guard !columns.isEmpty, !rows.isEmpty else { return nil }
             let storedEnds = columns.map { $0.kind == .text ? 0 : $0.dataRowCount }
             var result = ""
+            var needsEmptyText = false
+            var customMarker: String?
             for row in rows {
                 guard row < input.sheet.rowCount else { return nil }
                 if row != rows.first { result += "\n" }
                 for (index, column) in columns.enumerated() {
                     if index > 0 { result += "\t" }
                     let cell = column.values[row]
-                    let value = cell == .missing ? (row < storedEnds[index] ? "*" : "") : column.editingText(for: cell)
-                    if value.isEmpty || value.contains(where: { $0 == "\"" || $0 == "\t" || $0.isNewline }) {
-                        result += "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+                    if cell == .text("") { needsEmptyText = true }
+                    let isStoredMissing = cell == .missing && row < storedEnds[index]
+                    if isStoredMissing && input.clipboardMissing != "*" { customMarker = input.clipboardMissing }
+                    let value = isStoredMissing ? input.clipboardMissing : column.editingText(for: cell)
+                    // NSPasteboard strips an initial U+FEFF as a byte order mark.
+                    let leadingMark = result.isEmpty && value.unicodeScalars.first == "\u{FEFF}"
+                    if leadingMark || value.isEmpty || value.unicodeScalars.contains(where: { $0 == "\"" || $0 == "\t" || CharacterSet.newlines.contains($0) }) {
+                        result += "\"" + value.replacingOccurrences(of: "\"", with: "\"\"", options: .literal) + "\""
                     } else {
                         result += value
                     }
                 }
             }
-            let dates = try? input.sheet.dateClipboardData(rows: rows, columns: columns.map(\.id), text: result)
+            let dates = try? input.sheet.dateClipboardData(rows: rows, columns: columns.map(\.id), text: result, missingMarker: customMarker)
+            guard (!needsEmptyText && customMarker == nil) || dates != nil else { return nil }
             return (result, columns.map(\.kind.rawValue), dates)
         }
 
@@ -347,12 +362,21 @@ struct SheetTable: NSViewRepresentable {
                 updateHeader(item, for: column)
                 item.minWidth = (ceil(digitWidth) + 16) * input.scale
                 item.maxWidth = (ceil(80 * digitWidth) + 16) * input.scale
-                if let characters = column.displayedWidthInCharacters {
-                    let width = ceil(characters * digitWidth) + 16
-                    item.width = width * input.scale
+                if let characters = column.displayedWidthInCharacters ?? input.sheet.defaultColumnWidth.map({ Double($0) }),
+                   characters > 0, characters <= 80 {
+                    item.width = (ceil(characters * digitWidth) + 16) * input.scale
                 } else {
-                    let minWidth: Double = column.kind == .dateSerial && (column.dateDisplay ?? .dateTime) == .dateTime ? 190 : 130
-                    item.width = max(minWidth, min(275, Double(item.title.count) * 7.0 + 18)) * input.scale
+                    item.width = max(130, min(275, Double(item.title.count) * 7.0 + 18)) * input.scale
+                }
+                if column.kind == .dateSerial && column.allowsAutomaticWidening {
+                    let contentWidth: CGFloat = switch column.dateDisplay ?? .dateTime {
+                    case .dateTime: 174
+                    case .elapsedHours, .elapsedMinutes: 146
+                    case .date: 130
+                    case .time: 114
+                    }
+                    // Cell insets stay at eight points per side at every zoom.
+                    item.width = max(item.width, contentWidth * input.scale + 16)
                 }
                 item.isHidden = column.isHidden
                 table.addTableColumn(item)
@@ -493,9 +517,20 @@ struct SheetTable: NSViewRepresentable {
             let value = field.stringValue
             let movement = notification.userInfo?[NSText.movementUserInfoKey] as? Int
             field.stringValue = field.displayValue
-            guard !isReloading, movement != NSTextMovement.cancel.rawValue,
-                  value != field.editValue else { return }
-            input.onEdit(field.row, field.columnID, value)
+            guard !isReloading, movement != NSTextMovement.cancel.rawValue else { return }
+            if value != field.editValue { input.onEdit(field.row, field.columnID, value) }
+            guard movement == NSTextMovement.return.rawValue else { return }
+            let sheet = input.sheet
+            var row = field.row
+            var columnID = field.columnID
+            if sheet.enterAcross == true {
+                let visible = sheet.visibleColumns
+                guard let index = visible.firstIndex(where: { $0.id == columnID }) else { return }
+                if index + 1 < visible.count { columnID = visible[index + 1].id }
+            } else if row + 1 < sheet.rowCount {
+                row += 1
+            }
+            input.onEnter?(.init(sheetID: sheet.id, row: row, columnID: columnID))
         }
 
         @MainActor
@@ -583,6 +618,37 @@ final class WorksheetTableView: NSTableView {
         selectedRowIndexes.contains(row) && selectedColumns?.contains(column) != false
     }
 
+    struct PaneSelection {
+        let rows: IndexSet
+        let anchor: Position?
+        let end: Position?
+        let columns: [NSUserInterfaceItemIdentifier]
+        let focused: Bool
+    }
+
+    var paneSelection: PaneSelection? {
+        guard !selectedRowIndexes.isEmpty else { return nil }
+        return PaneSelection(rows: selectedRowIndexes, anchor: anchor, end: end,
+                             columns: tableColumns.map(\.identifier), focused: window?.firstResponder === self)
+    }
+
+    func restorePaneSelection(_ saved: PaneSelection) {
+        guard let last = saved.rows.last, last < numberOfRows,
+              saved.columns == tableColumns.map(\.identifier) else { return }
+        anchor = saved.anchor
+        end = saved.end
+        selectRowIndexes(saved.rows, byExtendingSelection: false)
+        scrollRowToVisible(last)
+        if saved.focused {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window = self.window, !self.isHiddenOrHasHiddenAncestor,
+                      window.firstResponder === window || window.firstResponder == nil else { return }
+                window.makeFirstResponder(self)
+            }
+        }
+        refreshSelection()
+    }
+
     func resetColumnSelection() {
         anchor = nil
         end = nil
@@ -666,7 +732,8 @@ final class WorksheetTableView: NSTableView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if window?.firstResponder === self,
            event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command {
-            switch event.charactersIgnoringModifiers {
+            // Command switches some layouts (including Russian) to Latin shortcuts.
+            switch event.characters?.lowercased() {
             case "a": selectAll(nil); return true
             case "c": copy(nil); return true
             case "x": cut(nil); return true

@@ -18,6 +18,16 @@ struct ParallelCoordinatesView: View {
         return labels.keys.sorted().map { ($0, labels[$0]!) }
     }
 
+    static func pages(_ plot: ParallelCoordinates, highlightedGroup: Binding<Int?>? = nil) -> [Self] {
+        let count = legendEntries(plot).count
+        return ResultGraphExport.parallelAxisRanges(count: plot.axes.count).flatMap { axes in
+            stride(from: 0, to: max(1, count), by: 10).map { start in
+                Self(plot: plot, highlightedGroup: highlightedGroup, axisRange: axes,
+                     legendRange: start..<min(start + 10, count))
+            }
+        }
+    }
+
     private var keys: [(style: Int, label: String)] { Self.legendEntries(plot) }
     private var group: Int? { highlightedGroup == nil ? localGroup : highlightedGroup?.wrappedValue }
     private var axesRange: Range<Int> { axisRange ?? plot.axes.indices }

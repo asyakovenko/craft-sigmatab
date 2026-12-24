@@ -323,6 +323,53 @@ final class TimeSeriesPlotTests: XCTestCase {
         XCTAssertEqual(plot.stamps, referencePlot.stamps)
     }
 
+    func testFullIndexedSeriesNeedsMatchingSourceAndCompleteRows() throws {
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Fixtures/TimeSeriesGapsExclude.mpx")
+        let project = try WorkbookReading.openProject(fixture)
+        var sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let path = "commands/1/figures/2/figure"
+        let archive = try Archive(url: fixture, accessMode: .read)
+        var bytes = Data()
+        _ = try archive.extract(try XCTUnwrap(archive["/" + path + ".json"])) { bytes.append($0) }
+        var payload = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        var figure = try XCTUnwrap(payload["Figure"] as? [String: Any])
+        var state = try XCTUnwrap(figure["FigureState"] as? [String: Any])
+        state["Gaps"] = false
+        figure["FigureState"] = state
+        var models = try XCTUnwrap(figure["GraphModels"] as? [[String: Any]])
+        models[0]["IncludeRows"] = models[0]["Rows"]
+        figure["GraphModels"] = models
+        payload["Figure"] = figure
+        let graph = try JSONDecoder().decode(MinitabCategoryPlotDocument.self, from: JSONSerialization.data(withJSONObject: payload))
+        func read(_ source: Worksheet) -> MinitabProjectGraph.TimeSeries? {
+            graph.timeSeries(path: path, command: "commands/1", read: { _ in nil },
+                             sourceWorksheet: source, subtitle: nil, footnotes: [])
+        }
+        XCTAssertNil(read(sheet))
+        sheet.columns[0].values = (1...9).map { .number(Double($0 * 2)) }
+        sheet.columns[0].storedRowCount = 9
+        let series = try XCTUnwrap(read(sheet))
+        XCTAssertEqual(series.sourceRows, Array(1...9))
+        XCTAssertEqual(series.values, (1...9).map { Double($0 * 2) })
+        XCTAssertEqual(series.positions, (1...9).map(Double.init))
+        XCTAssertEqual(series.segments, Array(repeating: 0, count: 9))
+
+        let originalID = sheet.columns[0].id
+        try sheet.addColumn(name: "Other", kind: .numeric)
+        let otherID = try XCTUnwrap(sheet.columns.last?.id)
+        try sheet.moveColumns([otherID], before: originalID)
+        XCTAssertEqual(read(sheet)?.values, series.values)
+        XCTAssertEqual(read(sheet)?.sourceRows, series.sourceRows)
+
+        try sheet.deleteColumn(id: originalID)
+        try sheet.addColumn(name: "Replacement", kind: .numeric)
+        let replacement = try XCTUnwrap(sheet.columns.lastIndex { $0.id == originalID })
+        sheet.columns[replacement].values = series.values.map(Cell.number)
+        sheet.columns[replacement].storedRowCount = 9
+        XCTAssertNil(read(sheet))
+    }
+
     func testImportsMinitabTimeSeriesWithSelectedRows() throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Fixtures/TimeSeriesRowsRange.mpx")
@@ -338,7 +385,12 @@ final class TimeSeriesPlotTests: XCTestCase {
         _ = try archive.extract(try XCTUnwrap(archive["/commands/1/figures/2/figure.json"])) { figure.append($0) }
         let document = try JSONDecoder().decode(MinitabCategoryPlotDocument.self, from: figure)
         var changed = try XCTUnwrap(project.workbook.sheets.first)
+        let originalID = changed.columns[0].id
+        try changed.addColumn(name: "Copy", kind: .numeric)
+        let copy = changed.columns.count - 1
+        changed.columns[copy].values = changed.columns[0].values
         changed.columns[0].values[2] = .number(99)
+        try changed.moveColumns([changed.columns[copy].id], before: originalID)
         let historical = try XCTUnwrap(document.timeSeries(path: "commands/1/figures/2/figure", command: "commands/1",
             read: { _ in nil }, sourceWorksheet: changed, subtitle: nil, footnotes: []))
         XCTAssertEqual(historical.values, [1, 3, 5, 7, 9])

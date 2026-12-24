@@ -10,21 +10,44 @@ struct FullyNestedANOVAView: View {
     }
 
     let result: FullyNestedANOVA.Result
+    @Environment(\.workspacePrintLayout) private var isPrinting
     @State private var section: Section = .anova
 
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
-            Picker("Раздел вложенной ANOVA", selection: $section) {
-                ForEach(Section.allCases) { section in Text(section.rawValue).tag(section) }
+            if isPrinting {
+                ForEach(Section.allCases) { item in
+                    printedSection(item)
+                }
+            } else {
+                Picker("Раздел вложенной ANOVA", selection: $section) {
+                    ForEach(Section.allCases) { section in Text(section.rawValue).tag(section) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Раздел вложенной ANOVA")
+                table(section)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .accessibilityLabel("Раздел вложенной ANOVA")
-            switch section {
-            case .anova: anovaTable
-            case .variance: varianceTable
-            case .expected: expectedTable
-            }
+        }
+    }
+
+    private func printedSection(_ item: Section) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(item.rawValue).font(.headline)
+            table(item)
+        }
+    }
+
+    var printParts: [WorkspacePrinting.ReportPart] {
+        Section.allCases.map { .view(AnyView(printedSection($0)), keepTogether: false) }
+    }
+
+    @ViewBuilder
+    private func table(_ item: Section) -> some View {
+        switch item {
+        case .anova: anovaTable
+        case .variance: varianceTable
+        case .expected: expectedTable
         }
     }
 

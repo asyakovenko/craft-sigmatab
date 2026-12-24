@@ -26,6 +26,11 @@ struct WorksheetExternalCommandView: View {
                     }
                 }
                 TextField("Команда AppleScript", text: $command, prompt: Text("get version"))
+                    .onChange(of: command) { _, _ in
+                        guard !running, applicationID != nil else { return }
+                        result = nil
+                        issue = nil
+                    }
             }
             .disabled(running)
             if let message = issue ?? result {

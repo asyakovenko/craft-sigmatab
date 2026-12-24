@@ -50,14 +50,14 @@ struct AssistantMonitoringChartsWindow: View {
                         }
                     } else {
                         let field = kind == .proportion ? "Дефектные изделия" : kind == .defects ? "Число дефектов" : "Столбец измерений"
-                        columnPicker(field, selection: $response, candidates: numeric)
+                        AssistantColumnPicker(title: field, selection: $response, candidates: numeric)
                         if kind.needsSize {
                             Picker("Подгруппы", selection: $useColumn) {
                                 Text("Постоянный размер").tag(false)
                                 Text(kind.usesCounts ? "Столбец размеров" : "Столбец идентификаторов").tag(true)
                             }
                             if useColumn {
-                                columnPicker("Столбец подгрупп", selection: $groupingColumn,
+                                AssistantColumnPicker(title: "Столбец подгрупп", selection: $groupingColumn,
                                              candidates: (kind.usesCounts ? numeric : columns).filter { $0.id != response })
                             } else {
                                 TextField("Размер подгруппы", text: $size)
@@ -134,13 +134,6 @@ struct AssistantMonitoringChartsWindow: View {
     }
 
     private func label(_ column: Column) -> String { "\(column.id) · \(column.name)" }
-
-    private func columnPicker(_ title: String, selection: Binding<String?>, candidates: [Column]) -> some View {
-        Picker(title, selection: selection) {
-            Text("Выберите столбец").tag(nil as String?)
-            ForEach(candidates) { Text(label($0)).tag(Optional($0.id)) }
-        }
-    }
 
     private func reset() {
         response = numeric.first?.id

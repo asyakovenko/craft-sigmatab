@@ -653,6 +653,15 @@ final class LinearRegressionTests: XCTestCase {
         XCTAssertEqual(result.reports.count, 11)
         guard result.reports.count == 11 else { return }
         XCTAssertEqual(result.reports.first?.multipleRegressionObjectID, 1)
+        for (verb, model) in [("ARTPREDICT", savedModel), ("MRPREDICT", result.reports[0])] {
+            var duplicate = model
+            duplicate.id = UUID()
+            let rejected = try SessionCommands.execute("\(verb) 1;\nKPREDICTORS 6.", workbook: edited, sheetID: sheetID,
+                                                       availableModels: [model, duplicate])
+            XCTAssertTrue(rejected.issue?.contains("неоднозначен") == true, verb)
+            XCTAssertTrue(rejected.reports.isEmpty)
+            XCTAssertEqual(rejected.workbook, edited)
+        }
         let forecast = try XCTUnwrap(result.reports[1].minitabTables?.first?.rows.first?[1].number)
         XCTAssertEqual(try XCTUnwrap(result.reports.last?.minitabTables?.first?.rows.first?[1].number), forecast, accuracy: 1e-12)
         XCTAssertEqual(result.reports.compactMap(\.cartRegressionObjectID), [1])

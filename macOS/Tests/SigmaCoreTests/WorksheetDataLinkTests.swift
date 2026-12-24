@@ -31,6 +31,24 @@ final class WorksheetDataLinkTests: XCTestCase {
         }
     }
 
+    func testActiveExcelLinkMustFitSourceAndDestination() {
+        var link = WorksheetDataLink(source: fileURL, anchor: 2048)
+        for range in ["", " c16384 ", "R1048576C1", "C1:C1"] {
+            link.range = range
+            XCTAssertTrue(link.hasValidDestination, range)
+        }
+        for range in ["R1048577C1", "C16385", "C1:C2", "R1C1:C2"] {
+            link.range = range
+            XCTAssertFalse(link.hasValidDestination, range)
+        }
+        link.enabled = false
+        XCTAssertTrue(link.hasValidDestination)
+        link.enabled = true
+        link.anchor = 2047
+        link.range = "C1:C2"
+        XCTAssertTrue(link.hasValidDestination)
+    }
+
     func testNonFileURLWithValidNumbersIsRejected() throws {
         let remoteURL = try XCTUnwrap(URL(string: "https://example.com/worksheet.xlsx"))
         let link = WorksheetDataLink(source: remoteURL, anchor: 1, priority: 32)

@@ -104,7 +104,7 @@ CUTPOINT	subcommand	1087	14	unverified
 CUTPOINT	subcommand	1087	19	unverified
 CUTPOINT	subcommand	1087	20	unverified
 DATA	subcommand	1088	14	unverified
-DATE	command	114	14	unverified
+DATE	command	114	14	session_command_subset
 DATLAB	command	1089	14	unverified
 DCAPA	command	633	14	session_command_subset
 DECOMP	command	942	14	session_command_subset
@@ -126,9 +126,9 @@ DROUND	command	123	14	session_command_subset
 DSDESIGN	command	258	14	session_command_subset
 DSET	command	83	14	session_command_subset
 DTESTPLAN	command	757	14	session_command_subset
-DTYPE	command	1197	14	unverified
+DTYPE	command	1197	14	session_command_subset
 ECDF	command	1041	14	session_command_subset
-ECHO	command	1206	20	unverified
+ECHO	command	1206	20	session_command_subset
 EIGEN	command	64	14	session_command_subset
 ELLIPSE	subcommand	1095	14	session_command_subset
 ELSE	command	1198	15	unverified
@@ -156,7 +156,7 @@ EXECUTE	command	1213	15	session_command_subset
 EXIT	command	1203	15	unverified
 FACPLOT	command	277	15	session_command_subset
 FACTOR	command	912	15	session_command_subset
-FDATE/TIME	command	137	15	unverified
+FDATE/TIME	command	137	15	session_command_subset
 FDESIGN	command	279	15	session_command_subset
 FDESIGN	subcommand	989	15	session_command_subset
 FFACTORIAL	command	289	15	session_command_subset
@@ -174,7 +174,7 @@ FOOTNOTE	subcommand	1098	15	unverified
 FORMULA	command	138	15	session_command_subset
 FREQUENCY	subcommand	1100	16	unverified
 FRIEDMAN	command	980	16	session_command_subset
-FTEXT	command	138	16	unverified
+FTEXT	command	138	16	session_command_subset
 GAGERR	command	736	16	session_command_subset
 GAPS	subcommand	1100	16	unverified
 GAPWIDTH	subcommand	1101	13	unverified
@@ -198,7 +198,7 @@ GSAVE	subcommand	39	16	session_command_subset
 GSCALE	command	1210	16	unverified
 GSUMMARY	command	147	16	session_command_subset
 GZLM	command	200	16	session_command_subset
-HELP	command	57	16	unverified
+HELP	command	57	16	session_command_subset
 HISTOGRAM	command	1031	16	session_command_subset
 HLABEL	subcommand	1103	16	unverified
 HLINE	subcommand	1105	16	unverified
@@ -332,7 +332,7 @@ NODFOOTNOTE	subcommand	1130	20	unverified
 NODOTFOOTNOTE	subcommand	1130	20	unverified
 NODSUBTITLE	subcommand	1130	20	unverified
 NODTITLE	subcommand	1130	20	unverified
-NOECHO	command	1206	20	unverified
+NOECHO	command	1206	20	session_command_subset
 NOEMPTY	subcommand	1130	20	unverified
 NOFRAME	subcommand	1130	20	unverified
 NOGRID	subcommand	1102	16	unverified
@@ -355,7 +355,7 @@ NORMTEST	command	164	20	session_command_subset
 NOSEPSUBTITLE	subcommand	1131	20	unverified
 NOTABLE	subcommand	1158	21	unverified
 NOTABLE	subcommand	1158	25	unverified
-NOTE	command	1211	21	unverified
+NOTE	command	1211	21	session_command_subset
 NOTRANSPOSE	subcommand	1164	21	unverified
 NOTRANSPOSE	subcommand	1164	26	unverified
 NPCAPA	command	668	21	session_command_subset
@@ -575,7 +575,7 @@ WHILE	command	1199	27	unverified
 WHISKER	subcommand	1166	27	unverified
 WINTERVAL	command	980	27	session_command_subset
 WOPEN	command	46	27	ui_subset_no_session_command
-WORKSHEET	command	49	27	ui_subset_no_session_command
+WORKSHEET	command	49	27	session_command_subset
 WPREDICTIONS	command	825	27	session_command_subset
 WRITE	command	50	27	unverified
 WSAVE	command	52	27	session_command_subset
@@ -595,12 +595,12 @@ XBXRCHART	command			session_command_subset
 XBXSCHART	command			session_command_subset
 XCAPA	command			session_command_subset
 XCHART	command			session_command_subset
-XDACTIVATE	command	58	28	unverified
-XDADD	command	58	28	unverified
-XDDEACTIVATE	command	60	28	unverified
-XDEXEC	command	61	28	unverified
-XDGET	command	61	28	unverified
-XDREMOVE	command	62	28	unverified
+XDACTIVATE	command	58	28	ui_subset_no_session_command
+XDADD	command	58	28	ui_subset_no_session_command
+XDDEACTIVATE	command	60	28	ui_subset_no_session_command
+XDEXEC	command	61	28	ui_subset_no_session_command
+XDGET	command	61	28	ui_subset_no_session_command
+XDREMOVE	command	62	28	ui_subset_no_session_command
 XFFACT	command			session_command_subset
 XFFDES	command			session_command_subset
 XGAGERR	command			session_command_subset

@@ -369,7 +369,7 @@ struct MarginalPlotView: View {
                     }
                 }.font(printLayout ? .custom("Helvetica", size: 11) : .caption)
             }
-            Text("\(plot.points.reduce(0) { $0 + $1.count }) наблюдений")
+            Text("Число наблюдений — \(plot.points.reduce(0) { $0 + $1.count })")
                 .font(printLayout ? .custom("Helvetica", size: 11) : .caption)
                 .foregroundStyle(.secondary)
             if let footnote = bubbles?.footnote { Text(footnote).font(printLayout ? .custom("Helvetica", size: 11) : .caption).foregroundStyle(.secondary) }
@@ -622,10 +622,11 @@ struct MarginalPlotView: View {
             if let bubbles {
                 var context = context
                 context.clip(to: Path(frame))
+                let scale = bubbles.diameterScale(width: frame.width, height: frame.height)
                 for index in plot.points.indices {
                     let point = plot.points[index]
                     let center = position(point.x, point.y)
-                    let diameter = bubbles.diameterFraction(bubbles.points[index]) * frame.width
+                    let diameter = bubbles.diameterFraction(bubbles.points[index]) * scale
                     guard center.x.isFinite, center.y.isFinite, diameter > 0 else { continue }
                     let circle = CGRect(x: center.x - diameter / 2, y: center.y - diameter / 2,
                                         width: diameter, height: diameter)

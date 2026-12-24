@@ -43,18 +43,18 @@ public struct ExcelWorkbook: Identifiable, Sendable {
     }
 
     private enum Format: Equatable, Sendable {
-        case number, percent, date(Column.DateDisplay)
+        case number, percent, date(Column.DateDisplay), text
     }
 
     private enum Value: Sendable {
-        case number(Double, Format), text(String), missing
+        case number(Double, Format), text(String), missing, storedBlank(Format)
 
         var text: String? {
             switch self {
             case .number(let value, .date(let display)): WorksheetDates.format(value, as: display) ?? String(value)
             case .number(let value, _): String(value)
             case .text(let value): value
-            case .missing: nil
+            case .missing, .storedBlank: nil
             }
         }
     }
@@ -165,12 +165,22 @@ public struct ExcelWorkbook: Identifiable, Sendable {
                 }
                 let dates = formats.compactMap { if case .date(let display) = $0 { display } else { nil } }
                 let hasText = active.values.contains { if case .text = $0 { true } else { false } }
-                let mixedDates = !dates.isEmpty && dates.count != formats.count
-                let inferred: Column.Kind = hasText || mixedDates ? .text : dates.isEmpty ? .numeric : .dateSerial
+                let displays = Set(dates)
+                let hasDuration = displays.contains(.elapsedHours) || displays.contains(.elapsedMinutes)
+                let durationsOnly = hasDuration && displays.allSatisfy { $0 == .elapsedHours || $0 == .elapsedMinutes }
+                let mixedDates = (!dates.isEmpty && dates.count != formats.count) || (hasDuration && !durationsOnly)
+                // Only consult the last stored blank if there is no value to infer a type from.
+                var hint: Format?
+                if !hasText, formats.isEmpty, let last = active.keys.max(), case .storedBlank(let type) = active[last] {
+                    hint = type
+                }
+                let blankDate: Column.DateDisplay? = if case .date(let display) = hint { display } else { nil }
+                let inferred: Column.Kind = hasText || mixedDates || hint == .text ? .text
+                    : dates.isEmpty && blankDate == nil ? .numeric : .dateSerial
                 let kind = option.columnTypes[index] ?? inferred
                 if option.columnTypes[index] == nil, (!formats.isEmpty && hasText) || mixedDates { mixed += 1 }
-                let date: Column.DateDisplay? = kind == .dateSerial
-                    ? ((dates.allSatisfy { $0 == dates.first } ? dates.first : nil) ?? .dateTime) : nil
+                let commonDisplay = displays.count == 1 ? displays.first : (durationsOnly ? .elapsedHours : nil)
+                let date: Column.DateDisplay? = kind == .dateSerial ? (commonDisplay ?? blankDate ?? .dateTime) : nil
                 let cells = (0..<rows).map { offset -> Cell in
                     guard let value = active[dataStart + offset] else { return .missing }
                     if kind == .text { return value.text.map(Cell.text) ?? .missing }
@@ -182,14 +192,14 @@ public struct ExcelWorkbook: Identifiable, Sendable {
                     case .text(let value):
                         let converted = date.map { WorksheetDates.editedSerial(value, display: $0) } ?? DelimitedWorkbook.number(value)
                         if let converted { return .number(converted) }
-                    case .missing: return .missing
+                    case .missing, .storedBlank: return .missing
                     }
                     incompatible += 1
                     return .missing
                 }
                 let stored = active.keys.max().map { $0 - dataStart + 1 }
                 var column = Column(id: id, name: name, kind: kind, values: cells, storedRowCount: stored, dateDisplay: date)
-                if kind == .numeric, !formats.isEmpty, formats.allSatisfy({ $0 == .percent }) {
+                if kind == .numeric, formats.isEmpty ? hint == .percent : formats.allSatisfy({ $0 == .percent }) {
                     column.numericNotation = .percentage
                 }
                 columns.append(column)
@@ -248,6 +258,42 @@ public struct ExcelWorkbook: Identifiable, Sendable {
         return resolved.joined(separator: "/")
     }
 
+    // SpreadsheetML escapes UTF-16 units. Decode once so _x005F_x000D_ stays literal.
+    private static func cellText(_ text: String) -> String {
+        guard text.contains("_x") else { return text }
+        let units = Array(text.utf16)
+        var result: [UInt16] = []
+        func escapedUnit(at i: Int) -> UInt16? {
+            guard i + 6 < units.count, units[i] == 95, units[i + 1] == 120, units[i + 6] == 95 else { return nil }
+            var value: UInt16 = 0
+            for digit in units[(i + 2)...(i + 5)] {
+                value <<= 4
+                switch digit {
+                case 48...57: value += digit - 48
+                case 65...70: value += digit - 55
+                case 97...102: value += digit - 87
+                default: return nil
+                }
+            }
+            return value
+        }
+        var i = 0
+        while i < units.count {
+            if let value = escapedUnit(at: i) {
+                result.append(value)
+                i += 7
+                if value == 95, escapedUnit(at: i - 1) != nil {
+                    result.append(contentsOf: units[i..<(i + 6)])
+                    i += 6
+                }
+            } else {
+                result.append(units[i])
+                i += 1
+            }
+        }
+        return String(decoding: result, as: UTF16.self)
+    }
+
     private static func strings(_ data: Data) throws -> [String] {
         var strings: [String] = [], value = ""
         try ExcelXML.read(data, root: "sst", start: { path, _ in
@@ -257,7 +303,7 @@ public struct ExcelWorkbook: Identifiable, Sendable {
         }, end: { path in
             if path == ["sst", "si"] {
                 guard strings.count < WorkbookReading.maxCells else { throw malformed }
-                strings.append(value)
+                strings.append(cellText(value))
             }
         })
         return strings
@@ -277,7 +323,10 @@ public struct ExcelWorkbook: Identifiable, Sendable {
             if let code = custom[id]?.lowercased() {
                 let format = code.replacingOccurrences(of: #""[^"]*"|\\.|[_*].|\[(?![hms]+\])[^\]]*\]"#, with: "", options: .regularExpression)
                 if format.contains("[h]") || format.contains("[hh]") { return .date(.elapsedHours) }
-                if format.contains("[m]") || format.contains("[mm]") { return .date(.elapsedMinutes) }
+                // Show total seconds as minutes:seconds without wrapping at midnight.
+                if format.contains("[m]") || format.contains("[mm]") || format.contains("[s]") || format.contains("[ss]") {
+                    return .date(.elapsedMinutes)
+                }
                 let clock = format.contains("h") || format.contains("s")
                 let calendar = format.contains("y") || format.contains("d") || (!clock && format.contains("m"))
                 if calendar { return .date(clock ? .dateTime : .date) }
@@ -301,11 +350,17 @@ public struct ExcelWorkbook: Identifiable, Sendable {
         let cellPath = rowPath + ["c"]
         let valuePath = cellPath + ["v"]
         let inlinePath = cellPath + ["is"]
+        let textPath = inlinePath + ["t"]
+        let runTextPath = inlinePath + ["r", "t"]
         var columns: [Int: [Int: Value]] = [:]
         var formulas: [Address] = [], uncached: [Address] = [], errors: [Address] = []
         var row = 0, position = 0, lastRow = 0
+        var headerHint: Bool?
+        var storedBlank = false, blankKind: String?
         var available = remaining
-        var kind = "n", style = 0, value = "", inline = "", isFormula = false
+        var kind = "n", style = 0, value = "", isFormula = false
+        var escapedInline = false, hasStringValue = false
+        var inline: String?
         try ExcelXML.read(data, root: "worksheet", start: { path, attributes in
             if path == rowPath {
                 let next = try attributes["r"].map { raw -> Int in
@@ -314,6 +369,9 @@ public struct ExcelWorkbook: Identifiable, Sendable {
                 } ?? (row + 1)
                 guard next <= 1_048_576 else { throw malformed }
                 row = next
+                if row == 1, let flag = attributes["sigma:header"], flag == "0" || flag == "1" {
+                    headerHint = flag == "1"
+                }
                 position = 0
             } else if path == cellPath {
                 let next: Int
@@ -324,34 +382,45 @@ public struct ExcelWorkbook: Identifiable, Sendable {
                 } else { next = position + 1 }
                 guard next > position, next <= 16_384 else { throw malformed }
                 position = next
+                storedBlank = attributes["sigma:stored"] == "1"
+                blankKind = storedBlank ? attributes["sigma:kind"] : nil
                 kind = attributes["t"] ?? "n"
                 style = attributes["s"].flatMap(Int.init) ?? 0
                 value = ""
-                inline = ""
+                inline = nil
+                // Earlier Craft workbooks stored literal _xHHHH_ sequences in inline cells.
+                escapedInline = headerHint == nil || attributes["sigma:escaped"] == "1"
                 isFormula = false
+                hasStringValue = false
+            } else if path == valuePath && kind == "str" {
+                // An explicit empty string cache has a <v/> element but no character callback.
+                hasStringValue = true
+            } else if path == textPath || path == runTextPath {
+                // XMLParser emits no character callback for an explicit empty string.
+                if kind == "inlineStr", inline == nil { inline = "" }
             } else if path == cellPath + ["f"] {
                 isFormula = true
             }
         }, text: { path, text in
             if path == valuePath { value += text }
-            else if path == inlinePath + ["t"] || path == inlinePath + ["r", "t"] { inline += text }
+            else if path == textPath || path == runTextPath { inline?.append(text) }
         }, end: { path in
-            guard path == cellPath, !value.isEmpty || !inline.isEmpty || isFormula else { return }
+            guard path == cellPath, !value.isEmpty || inline != nil || isFormula || storedBlank else { return }
             guard available > 0 else { throw SigmaError.invalid("Книга Excel содержит слишком много заполненных ячеек.") }
             available -= 1
             lastRow = row
             let address = Address(row: row, column: position)
             if isFormula {
                 formulas.append(address)
-                if value.isEmpty && inline.isEmpty { uncached.append(address) }
+                if value.isEmpty && inline == nil && !hasStringValue { uncached.append(address) }
             }
             let content: Value
             switch kind {
-            case "inlineStr": content = .text(inline)
+            case "inlineStr": content = .text(escapedInline ? cellText(inline ?? "") : inline ?? "")
             case "s" where !value.isEmpty:
                 guard let index = Int(value), strings.indices.contains(index) else { throw malformed }
                 content = .text(strings[index])
-            case "str": content = value.isEmpty ? .missing : .text(value)
+            case "str": content = hasStringValue ? .text(cellText(value)) : .missing
             case "e":
                 errors.append(address)
                 content = .missing
@@ -361,6 +430,13 @@ public struct ExcelWorkbook: Identifiable, Sendable {
                 if let serial = WorksheetDates.parse(iso) {
                     content = .number(serial, .date(iso.contains(":") ? .dateTime : .date))
                 } else { content = .text(value) }
+            case _ where value.isEmpty && storedBlank:
+                if blankKind == "text" { content = .storedBlank(.text) }
+                else if let display = blankKind.flatMap(Column.DateDisplay.init(rawValue:)) {
+                    content = .storedBlank(.date(display))
+                } else {
+                    content = .storedBlank(formats.indices.contains(style) ? formats[style] : .number)
+                }
             case _ where value.isEmpty: content = .missing
             case "n":
                 guard let number = Double(value), number.isFinite else { throw malformed }
@@ -381,7 +457,11 @@ public struct ExcelWorkbook: Identifiable, Sendable {
         })
         remaining = available
         let first = columns.values.compactMap { $0[1] }
-        let suggests = lastRow > 1 && (first.count >= 2 || (first.count == 1 && columns.count == 1)) && first.allSatisfy { if case .text = $0 { true } else { false } }
+        let inferred = lastRow > 1 && (first.count >= 2 || (first.count == 1 && columns.count == 1))
+        let suggests = (headerHint ?? inferred) && !first.isEmpty && first.allSatisfy {
+            if case .text = $0 { return true }
+            return false
+        }
         let sheet = Sheet(id: id, name: name, lastRow: lastRow, columnCount: columns.keys.max() ?? 0, suggestsHeaders: suggests)
         return Source(sheet: sheet, columns: columns, formulas: formulas, uncached: uncached, errors: errors)
     }
@@ -413,10 +493,23 @@ private final class ExcelXML: NSObject, XMLParserDelegate {
         let handler = ExcelXML(root: root, start: start, text: text, end: end)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
+        parser.shouldReportNamespacePrefixes = root == "worksheet"
         parser.shouldResolveExternalEntities = false
         parser.externalEntityResolvingPolicy = .never
         parser.delegate = handler
         guard parser.parse(), handler.foundRoot else { throw handler.error ?? invalid }
+    }
+
+    private var sigmaBindings: [String: [Bool]] = [:]
+
+    func parser(_ parser: XMLParser, didStartMappingPrefix prefix: String, toURI namespaceURI: String) {
+        guard !prefix.isEmpty else { return }
+        sigmaBindings[prefix, default: []].append(namespaceURI == "urn:craft-sigmatab:worksheet:1")
+    }
+
+    func parser(_ parser: XMLParser, didEndMappingPrefix prefix: String) {
+        _ = sigmaBindings[prefix]?.popLast()
+        if sigmaBindings[prefix]?.isEmpty == true { sigmaBindings[prefix] = nil }
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
@@ -428,7 +521,19 @@ private final class ExcelXML: NSObject, XMLParserDelegate {
                 guard elementName == root else { throw SigmaError.invalid("Ожидался раздел Excel «\(root)».") }
                 foundRoot = true
             }
-            try start(path, attributes)
+            if root == "worksheet", (elementName == "row" || elementName == "c"),
+               attributes.keys.contains(where: { $0.contains(":") }) {
+                var normalized = attributes
+                for field in elementName == "row" ? ["header"] : ["stored", "kind", "escaped"] {
+                    let suffix = ":" + field
+                    normalized["sigma:" + field] = attributes.first { key, _ in
+                        key.hasSuffix(suffix) && sigmaBindings[String(key.dropLast(suffix.count))]?.last == true
+                    }?.value
+                }
+                try start(path, normalized)
+            } else {
+                try start(path, attributes)
+            }
         } catch { self.error = error; parser.abortParsing() }
     }
 

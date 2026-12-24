@@ -2,6 +2,47 @@ import XCTest
 @testable import SigmaCore
 
 final class FullyNestedANOVATests: XCTestCase {
+    func testNestedCommandMultipleResponsesAndInvalidModels() throws {
+        let book = try DelimitedWorkbook.read(Data("""
+            First,Second,Site,Batch
+            5,8,A,1
+            3,2,A,1
+            6,3,A,2
+            4,5,A,2
+            5,8,A,2
+            5,9,B,1
+            4,5,B,2
+            6,4,B,2
+            5,4,B,3
+            3,6,B,3
+            4,5,B,3
+            6,7,B,3
+            ,9,B,3
+            """.utf8), name: "Nested")
+        let sheet = book.sheets[0]
+        let output = try SessionCommands.execute("NESTED C1-C2='Site' C4.", workbook: book, sheetID: sheet.id)
+        XCTAssertNil(output.issue)
+        XCTAssertEqual(output.reports.count, 2)
+        XCTAssertEqual(output.workbook, book)
+        for (index, report) in output.reports.enumerated() {
+            let result = try XCTUnwrap(report.fullyNestedANOVA)
+            XCTAssertEqual(result.missing, index == 0 ? 1 : 0)
+            XCTAssertFalse(result.balanced)
+            XCTAssertTrue(result.rows.allSatisfy { $0.f == nil && $0.p == nil })
+            XCTAssertEqual(result, try FullyNestedANOVA.fit(response: sheet.columns[index], factors: Array(sheet.columns[2...3])))
+            XCTAssertEqual(report.minitabSourceColumns, ["C\(index + 1)", "C3", "C4"])
+        }
+        let project = SigmaProject(workbook: book, runs: output.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        for args in ["C1", "C1 = ", "C1 C1 = C3", "C1 = C3 C3", "C1 = C1", "C1 = C3 = C4",
+                     "C1 C3 = C4", "C1 = C3; OMIT 2", "C1-C51 = C3", "C1 = C3-C12"] {
+            let invalid = try SessionCommands.execute("NESTED \(args).", workbook: book, sheetID: sheet.id)
+            XCTAssertNotNil(invalid.issue, args)
+            XCTAssertTrue(invalid.reports.isEmpty, args)
+            XCTAssertEqual(invalid.workbook, book)
+        }
+    }
+
     func testPublishedRandomFactorsAndReplicatedError() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_NESTED_SAMPLES"] else {
             throw XCTSkip("MINITAB_NESTED_SAMPLES is not set")
@@ -12,6 +53,9 @@ final class FullyNestedANOVATests: XCTestCase {
         let factors = Array(columns[1...4])
         let result = try FullyNestedANOVA.fit(response: columns[0], factors: factors)
 
+        let session = try SessionCommands.execute("NEST C1 = C2-C5.", workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(session.issue)
+        XCTAssertEqual(session.reports.first?.fullyNestedANOVA, result)
         XCTAssertTrue(result.balanced)
         XCTAssertEqual(result.observations, 192)
         XCTAssertEqual(result.missing, 0)

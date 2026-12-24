@@ -22,6 +22,7 @@ enum ResultDocumentExport {
         for part in parts {
             switch part {
             case .text(let value): blocks.append(.text(value))
+            case .preformatted(let value): blocks.append(.preformatted(value))
             case .graph(let graph):
                 let png = try ResultGraphExport.png(graph, showsTitle: graph.title != run.title, highlightedRows: brushedRows)
                 blocks.append(contentsOf: try ResultGraphExport.pages(png).map(ResultRTF.Block.image))
@@ -141,6 +142,7 @@ enum ResultDocumentExport {
                         blocks.append(.image(try ResultGraphExport.correlation(plot, xPage: x, yPage: y)))
                     }
                 }
+            case .controlChart(let series): blocks.append(.image(try ResultGraphExport.controlChart(series, lines: run.minitabCommandLines ?? [])))
             case .normalityPlot(let result): blocks.append(.image(try ResultGraphExport.normality(result)))
             case .tTestPlots(let plots): blocks.append(.image(try ResultGraphExport.tTest(plots)))
             case .metrics(let metrics):

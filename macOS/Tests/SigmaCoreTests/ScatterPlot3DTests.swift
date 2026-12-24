@@ -2,6 +2,20 @@ import XCTest
 @testable import SigmaCore
 
 final class ScatterPlot3DTests: XCTestCase {
+    func testGeneratedAxisTicksPreserveFiniteEndpointsAndAvoidDuplicates() {
+        var axis = ScatterPlot3D.Axis()
+        axis.minimum = 0
+        axis.maximum = 1e308
+        XCTAssertEqual(axis.displayedTicks, [0, 2.5e307, 5e307, 7.5e307, 1e308])
+        let low = 1e16
+        axis.minimum = low
+        axis.maximum = low.nextUp
+        XCTAssertEqual(axis.displayedTicks, [low, low.nextUp])
+        axis.minimum = -1e16
+        axis.maximum = 1
+        XCTAssertEqual(axis.displayedTicks.last, 1)
+    }
+
     func testGroupedSymbolListsAndColumnsSurviveReopening() throws {
         let book = try DelimitedWorkbook.read(Data("X,Y,Z,Group,Types,Colors\n1,3,5,A,2,25\n2,4,6,B,3,74\n".utf8), name: "Symbols")
         for attributes in ["TYPE 2 3;\nCOLOR 25 74", "TYPE C5;\nCOLOR C6"] {
@@ -87,5 +101,45 @@ final class ScatterPlot3DTests: XCTestCase {
         XCTAssertEqual(reopened.runs.first?.minitabTables, tables)
         XCTAssertEqual(reopened.runs.first?.minitabSourceColumns, report.minitabSourceColumns)
         XCTAssertEqual(reopened.workbook.sheets.first?.columns.map(\.values), sheet.columns.map(\.values))
+    }
+
+    func testMissingRowsFollowOmitMissingAndRestoreAxisScales() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Z,Group\n1,2,3,A\n2,3,4,\n3,,5,B\n4,5,6,B\n".utf8), name: "Missing")
+        let sheet = book.sheets[0]
+        func reopenedPlot(_ command: String) throws -> (original: ScatterPlot3D, restored: ScatterPlot3D) {
+            let output = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+            XCTAssertNil(output.issue)
+            let report = try XCTUnwrap(output.reports.first)
+            let original = try XCTUnwrap(ScatterPlot3D.plots(in: try XCTUnwrap(report.minitabTables)).first?.plot)
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [report])).write(to: url)
+            let reopened = try WorkbookReading.openProject(url)
+            let restored = try XCTUnwrap(reopened.runs.first?.minitabTables.flatMap { ScatterPlot3D.plots(in: $0).first?.plot })
+            return (original, restored)
+        }
+
+        let kept = try reopenedPlot("PLTX C3*C2*C1;\nSYMBOL C4;\nSIZE 2;\nNOLEGEND.")
+        XCTAssertFalse(kept.original.settings.omitMissing)
+        XCTAssertEqual(kept.original.points.map(\.row), [1, 2, 4])
+        XCTAssertEqual(kept.original.points.map(\.group), [[.text("A")], [.missing], [.text("B")]])
+        XCTAssertEqual(kept.original.settings.symbolSize, 2)
+        XCTAssertFalse(kept.original.settings.legend)
+        XCTAssertEqual(kept.restored.points.map(\.row), [1, 2, 4])
+        XCTAssertEqual(kept.restored.points.map(\.group), [[.text("A")], [.missing], [.text("B")]])
+        XCTAssertEqual(kept.restored.settings.axes.map(\.minimum), kept.original.settings.axes.map(\.minimum))
+        XCTAssertEqual(kept.restored.settings.axes.map(\.maximum), kept.original.settings.axes.map(\.maximum))
+        XCTAssertEqual(kept.restored.settings.axes.map(\.ticks), kept.original.settings.axes.map(\.ticks))
+        XCTAssertFalse(kept.restored.settings.omitMissing)
+        XCTAssertEqual(kept.restored.settings.symbolSize, 2)
+        XCTAssertFalse(kept.restored.settings.legend)
+
+        let omitted = try reopenedPlot("PLTX C3*C2*C1;\nSYMBOL C4;\nNOMISS.")
+        XCTAssertTrue(omitted.original.settings.omitMissing)
+        XCTAssertEqual(omitted.original.points.map(\.row), [1, 4])
+        XCTAssertTrue(omitted.restored.settings.omitMissing)
+        XCTAssertEqual(omitted.restored.points.map(\.row), [1, 4])
+        XCTAssertEqual(omitted.restored.settings.axes.map(\.minimum), omitted.original.settings.axes.map(\.minimum))
+        XCTAssertEqual(omitted.restored.settings.axes.map(\.maximum), omitted.original.settings.axes.map(\.maximum))
     }
 }

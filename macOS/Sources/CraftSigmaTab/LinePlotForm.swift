@@ -36,6 +36,17 @@ struct LinePlotForm {
         return sheet.columns.filter { (layout == .summary && kinds.contains(statistic) || $0.kind != .text) && $0.id != x }
     }
 
+    mutating func sanitize(for sheet: Worksheet) {
+        let ids = Set(sheet.columns.map(\.id))
+        if let x, !ids.contains(x) { self.x = nil }
+        if let group, !ids.contains(group) { self.group = nil }
+        if let panel, !ids.contains(panel) { self.panel = nil }
+        if let frequency, !sheet.columns.contains(where: { $0.id == frequency && $0.kind == .numeric }) {
+            self.frequency = nil
+        }
+        responses.formIntersection(candidates(in: sheet).map(\.id))
+    }
+
     func command(in sheet: Worksheet) throws -> [String] {
         let columns = candidates(in: sheet).filter { responses.contains($0.id) }
         guard !columns.isEmpty, connect || symbols else {

@@ -17,6 +17,7 @@ final class RandomForestRegressionTests: XCTestCase {
             ("Illness-RF3.MPX", 3, 89.7260432596911, 3.3606187342383107, [16.498926487922105, 44.31773380952381]),
             ("Illness-RF3.sigmatab", 3, 89.7260432596911, 3.3606187342383107, [16.498926487922105, 44.31773380952381])
         ]
+        var rf3Predictions: [Cell]?
         for (name, id, rSquared, mad, fits) in cases {
             let project = try WorkbookReading.openProject(URL(fileURLWithPath: directory).appendingPathComponent(name))
             let sheet = try XCTUnwrap(project.workbook.sheets.first, name)
@@ -29,6 +30,49 @@ final class RandomForestRegressionTests: XCTestCase {
             for (label, expected) in [("R² (%)", rSquared), ("Среднее абсолютное отклонение (MAD)", mad)] {
                 let value = summary.rows.first { $0.first?.text == label }?.dropFirst().first?.number
                 XCTAssertEqual(try XCTUnwrap(value, label), expected, accuracy: 1e-9, name)
+            }
+            let batch = try SessionCommands.execute("""
+                RRPREDICT \(id);
+                  CPREDICTORS C1-C8;
+                  SFIT C10.
+                """, workbook: project.workbook, sheetID: sheet.id, availableModels: project.runs)
+            XCTAssertNil(batch.issue, name)
+            XCTAssertEqual(batch.worksheet.columns.count, 10, name)
+            XCTAssertTrue(batch.worksheet.columns.prefix(9).elementsEqual(sheet.columns), name)
+            let predictions = try XCTUnwrap(batch.worksheet.columns.first { $0.id == "C10" }, name).values
+            var saved = project
+            saved.workbook = batch.workbook
+            saved.runs += batch.reports
+            let data = try saved.encode()
+            XCTAssertLessThanOrEqual(data.count, WorkbookReading.maxFile)
+            let reopened = try SigmaProject.decode(data)
+            XCTAssertTrue(reopened == saved, name)
+            XCTAssertEqual(reopened.workbook.sheets.first?.columns.last?.values, predictions, name)
+            XCTAssertEqual(predictions.count, original.rowCount, name)
+            XCTAssertTrue(predictions.allSatisfy { $0.number?.isFinite == true }, name)
+            if name == "Illness-RF3.sigmatab" {
+                // The report dialog submits the selected forest without an explicit SFIT destination.
+                var workbook = project.workbook
+                for label in ["Fit", "Fit_1"] {
+                    let previous = try XCTUnwrap(workbook.sheets.first).columns
+                    let result = try SessionCommands.execute("RRPREDICT \(id);\n  CPREDICTORS C1 C2 C3 C4 C5 C6 C7 C8.",
+                                                             workbook: workbook, sheetID: sheet.id, availableModels: [forest])
+                    XCTAssertNil(result.issue)
+                    let columns = result.worksheet.columns
+                    XCTAssertEqual(columns.count, previous.count + 1)
+                    XCTAssertTrue(columns.dropLast().elementsEqual(previous))
+                    XCTAssertEqual(columns.last?.name, label)
+                    XCTAssertTrue(columns.last?.values == predictions)
+                    workbook = result.workbook
+                }
+            }
+            // Row 288 lacks C1. Independent traversal of the archived trees uses the training median 8.
+            XCTAssertEqual(original.columns[0].values[287], .missing)
+            let expected = id == 2 ? 21.63987287184431 : 21.708271203756112
+            XCTAssertEqual(try XCTUnwrap(predictions.dropFirst(287).first?.number), expected, accuracy: 1e-9, name)
+            if id == 3 {
+                if let rf3Predictions { XCTAssertTrue(predictions == rf3Predictions, name) }
+                rf3Predictions = predictions
             }
             let winner = [16.79503242850484, 45.196344714511156]
             for (command, expected) in [("RRPREDICT \(id)", fits), ("ARTPREDICT 1", winner)] {
@@ -48,6 +92,40 @@ final class RandomForestRegressionTests: XCTestCase {
                 }
             }
         }
+    }
+
+    func testAmbiguousForestNumberNeverWritesPredictionsFromTheFirstReport() throws {
+        let rows = (0..<36).map { "\($0),\($0 + 100),\($0 % 7)" }
+        let book = try DelimitedWorkbook.read(Data((["Y,Z,X"] + rows).joined(separator: "\n").utf8), name: "Models")
+        let id = try XCTUnwrap(book.sheets.first?.id)
+        let forests = try ["C1", "C2"].map { response in
+            let result = try SessionCommands.execute("""
+                RRFOREST;
+                  RESPONSE \(response);
+                  CONTINUOUS C3;
+                  NTREE 5;
+                  BRANDOMIZE 12345;
+                  SRRTREE 5.
+                """, workbook: book, sheetID: id)
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.reports.first { $0.randomForestRegressionObjectID == 1 })
+        }
+        let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: forests).encode())
+        let command = "RRPREDICT 1;\nCPREDICTORS C3;\nSFIT C4."
+        for models in [project.runs, Array(project.runs.reversed())] {
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: id, availableModels: models)
+            XCTAssertTrue(result.issue?.contains("неоднозначен") == true)
+            XCTAssertTrue(result.workbook == book)
+            XCTAssertNil(result.lastColumnID)
+            XCTAssertThrowsError(try PredictiveModelDiagram.bind(["regression_random_forest|1"], in: book,
+                                                                from: models, cancellation: {}))
+        }
+        let predictions = try project.runs.map { model in
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: id, availableModels: [model])
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.worksheet.columns.last?.values.first?.number)
+        }
+        XCTAssertEqual(predictions[1] - predictions[0], 100, accuracy: 1e-9)
     }
 
     func testForestAlternativesLeaveWorkbookUnchangedWithoutRequestedColumns() throws {
@@ -71,8 +149,17 @@ final class RandomForestRegressionTests: XCTestCase {
             """, workbook: book, sheetID: sheetID)
         XCTAssertNil(saved.issue)
         let project = try SigmaProject.decode(SigmaProject(workbook: saved.workbook, runs: saved.reports).encode())
+        var duplicate = try XCTUnwrap(project.runs.first { $0.automaticRegressionObjectID == 1 })
+        duplicate.id = UUID()
+        let rejected = try SessionCommands.execute("ARTMODEL 1;\nRF 2.", workbook: project.workbook,
+                                                   sheetID: sheetID, availableModels: project.runs + [duplicate])
+        XCTAssertTrue(rejected.issue?.contains("неоднозначен") == true)
+        XCTAssertTrue(rejected.reports.isEmpty)
+        XCTAssertEqual(rejected.workbook, project.workbook)
+
         var models = project.runs
-        for candidate in [3, 1, 2] {
+        let candidates = [3, 1, 2]
+        for candidate in candidates {
             let result = try SessionCommands.execute("ARTMODEL 1;\nRF \(candidate).", workbook: project.workbook,
                                                      sheetID: sheetID, availableModels: models)
             XCTAssertNil(result.issue)
@@ -81,6 +168,25 @@ final class RandomForestRegressionTests: XCTestCase {
             models += result.reports
         }
         XCTAssertEqual(models.compactMap(\.randomForestRegressionObjectID), [1, 2, 3])
+        let reopened = try SigmaProject.decode(SigmaProject(workbook: project.workbook, runs: models).encode())
+        func predict(_ id: Int, using runs: [AnalysisRun]) throws -> [Cell] {
+            let result = try SessionCommands.execute("RRPREDICT \(id);\nCPREDICTORS C2;\nSFIT C3.",
+                                                     workbook: reopened.workbook, sheetID: sheetID, availableModels: runs)
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.worksheet.columns.first { $0.id == "C3" }).values
+        }
+        var references = [[Cell]]()
+        for (index, candidate) in candidates.enumerated() {
+            // In isolation every candidate gets object 1. Together they keep selection order.
+            let single = try SessionCommands.execute("ARTMODEL 1;\nRF \(candidate).", workbook: project.workbook,
+                                                     sheetID: sheetID, availableModels: project.runs)
+            XCTAssertNil(single.issue)
+            let expected = try predict(1, using: single.reports)
+            XCTAssertFalse(references.contains(expected))
+            references.append(expected)
+            XCTAssertEqual(try predict(index + 1, using: reopened.runs), expected, "RF \(candidate)")
+        }
+        XCTAssertEqual(reopened.workbook, project.workbook)
     }
 
     func testForestCommandsUseTheSessionBaseOnlyWhenBootstrapSeedIsOmitted() throws {

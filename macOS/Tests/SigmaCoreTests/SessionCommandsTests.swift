@@ -3,6 +3,17 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionCommandsTests: XCTestCase {
+    func testMacroTextCommandsRejectStandaloneUseWithoutChangingConstants() throws {
+        let initial = try DelimitedWorkbook.read(Data("Sample Label\n1\n".utf8), name: "Constants")
+        let setup = try SessionCommands.execute("LET K1 = \"Mr.\"\nLET K2 = \"Jones\"", workbook: initial, sheetID: 0)
+        XCTAssertNil(setup.issue)
+        for source in ["kkset K1 \"Other\" K2 \"Name\".", "KKCAT K1 K2 K3.", "KKNAME K4 C1."] {
+            let result = try SessionCommands.execute(source, workbook: setup.workbook, sheetID: 0)
+            XCTAssertTrue(result.issue?.contains("только внутри макроса") == true, source)
+            XCTAssertEqual(result.workbook, setup.workbook)
+        }
+    }
+
     func testChangingGraphReferenceConstantMarksHistoricalResult() throws {
         let initial = try DelimitedWorkbook.read(Data("X,Y\n1,4\n2,6\n3,8\n".utf8), name: "Constants")
         let setup = try SessionCommands.execute("LET K1=2\nLET K2=3\nMARGPLOT C2*C1;\nREFERENCE 1 K1.", workbook: initial, sheetID: 0)
@@ -173,6 +184,203 @@ final class SessionCommandsTests: XCTestCase {
         XCTAssertEqual(Array(table.rows[1].dropFirst(2)), [.number(2), .missing, .missing, .missing, .missing])
     }
 
+    func testHelpOpensOncePerRequestWithoutAddingOutput() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "hElP.\nNOTE HELP.".write(to: root.appendingPathComponent("guide.MTB"), atomically: false, encoding: .utf8)
+        let book = try DelimitedWorkbook.read(Data("X\n42\n".utf8), name: "Example")
+        func run(_ text: String) throws -> SessionCommands.Result {
+            try SessionCommands.execute(text, workbook: book, sheetID: book.sheets[0].id, execDirectory: root)
+        }
+        let result = try run("EXECUTE 'guide'.")
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.history.map(\.text), ["HELP.", "NOTE HELP."])
+        XCTAssertEqual(result.reports.compactMap(\.minitabOutputText), [["HELP."]])
+        let replay = try run(XCTUnwrap(result.history.first?.text))
+        XCTAssertNil(replay.issue)
+        XCTAssertEqual(replay.workbook, book)
+        XCTAssertTrue(replay.reports.isEmpty)
+        XCTAssertNotEqual(replay.history.first?.id, result.history.first?.id)
+        for text in ["HELP C1.", "HELP;\nTITLE 'Title'.", "HELPER."] {
+            let invalid = try run(text)
+            XCTAssertNotNil(invalid.issue, text)
+            XCTAssertTrue(invalid.history.isEmpty, text)
+        }
+    }
+
+    func testNotePreservesLiteralTextInExecAndHistory() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let text = " Этап #1; LET C1 = 99. \""
+        let command = "nOtE " + text
+        try ("MTB > " + command + "\r\nNOTE Итог.").write(to: root.appending(path: "notes.MTB"), atomically: false, encoding: .utf8)
+        let book = try DelimitedWorkbook.read(Data("Rating\n1\n2\n".utf8), name: "Ratings")
+        func run(_ source: String) throws -> SessionCommands.Result {
+            try SessionCommands.execute(source, workbook: book, sheetID: book.sheets[0].id, execDirectory: root)
+        }
+        let result = try run("EXECUTE 'notes'.")
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.compactMap(\.minitabOutputText), [[text], ["Итог."]])
+        XCTAssertEqual(result.worksheet.dataRevision, book.sheets[0].dataRevision)
+        XCTAssertEqual(result.worksheet.columns.first?.numbers, [1, 2])
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        project.sessionHistory = result.history
+        let reopened = try SigmaProject.decode(project.encode())
+        XCTAssertEqual(reopened.runs.compactMap(\.minitabOutputText), [[text], ["Итог."]])
+        XCTAssertEqual(reopened.sessionHistory, result.history)
+        let record = try XCTUnwrap(reopened.sessionHistory.first { $0.text == command })
+        XCTAssertEqual(try run(record.text).reports.first?.minitabOutputText, [text])
+        XCTAssertNotNil(try run("NOTE конец; ").issue)
+        XCTAssertNotNil(try run("NOTEBOOK C1").issue)
+    }
+
+    func testWorksheetRenameKeepsGraphSourceAfterReopen() throws {
+        let book = try DelimitedWorkbook.read(Data("Value\n2\n4\n6\n".utf8), name: "Original")
+        let result = try SessionCommands.execute("ECDF C1.\nWORKSHEET 'Original';\nRENAME 'Renamed'.",
+                                                 workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        var renamed = result.workbook
+        let replacement = try renamed.addSheet(name: "Original")
+        let project = SigmaProject(workbook: renamed, runs: result.reports)
+        let restored = try SigmaProject.decode(project.encode())
+        let graph = try XCTUnwrap(restored.runs.first)
+        XCTAssertEqual(graph.worksheet, "Original")
+        XCTAssertNotEqual(graph.worksheetID, replacement)
+        XCTAssertEqual(restored.workbook.sheets.first { $0.id == graph.worksheetID }?.name, "Renamed")
+        XCTAssertFalse(restored.isOutdated(graph))
+    }
+
+    func testWorksheetRenameUsesLastActionAndKeepsTheOriginalData() throws {
+        var book = try DelimitedWorkbook.read(Data("Value\n2\n4\n".utf8), name: "Worksheet 1")
+        let other = try book.addSheet(name: "Worksheet 4")
+        let renamed = try SessionCommands.execute("WORKSHEET 'Worksheet 4';\nRENAME 'TestSheet'.", workbook: book, sheetID: 0)
+        XCTAssertNil(renamed.issue)
+        XCTAssertEqual(renamed.worksheet.id, other)
+        var expected = book
+        try expected.renameSheet(id: other, name: "TestSheet")
+        XCTAssertEqual(renamed.workbook, expected)
+        XCTAssertEqual(renamed.worksheet, expected.sheets.last)
+        let selected = try SessionCommands.execute("WORKSHEET 'TestSheet';\nRENAME 'Ignored';\nCURRENT.",
+                                                   workbook: expected, sheetID: 0)
+        XCTAssertNil(selected.issue)
+        XCTAssertEqual(selected.worksheet.id, other)
+        XCTAssertEqual(selected.workbook, expected)
+        for option in ["RENAME 'Worksheet 1'", "RENAME ' worksheet 1 '", "RENAME ' '", "RENAME K7",
+                       "RENAME 'Temp';\nCLOSE", "CURRENT;\nRENAME"] {
+            let rejected = try SessionCommands.execute("WORKSHEET 'TestSheet';\n\(option).", workbook: expected, sheetID: 0)
+            XCTAssertNotNil(rejected.issue, option)
+            XCTAssertTrue(rejected.history.isEmpty, option)
+            XCTAssertEqual(rejected.worksheet.id, 0, option)
+            XCTAssertEqual(rejected.workbook, expected, option)
+        }
+        let result = try SessionCommands.execute("""
+            LET K1 = "New Name"
+            WORKSHEET "TestSheet";
+              CURRENT;
+              RENAME K1.
+            LET K2 = 7
+            WORKSHEET "New Name".
+            """, workbook: expected, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.id, other)
+        XCTAssertEqual(result.worksheet.name, "New Name")
+        XCTAssertEqual(result.worksheet.resolvedConstant(2)?.value, 7)
+        XCTAssertEqual(result.workbook.sheets.first?.columns, book.sheets.first?.columns)
+    }
+
+    func testWorksheetSwitchInExecUsesCurrentBookAndRejectsAmbiguousNames() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var book = try DelimitedWorkbook.read(Data("Value\n1\n2\n".utf8), name: "Source")
+        let other = try book.addSheet(name: "Other sheet")
+        try """
+            LET C1 = C1 + 1
+            LET K1 = "other sheet"
+            WORKSHEET K1;
+              CURRENT.
+            LET K2 = 42
+            WORKSHEET "Source".
+            """.write(to: root.appending(path: "switch.MTB"), atomically: false, encoding: .utf8)
+        let result = try SessionCommands.execute("EXECUTE 'switch'.", workbook: book, sheetID: 0, execDirectory: root)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.id, 0)
+        XCTAssertEqual(result.worksheet.columns.first?.numbers, [2, 3])
+        XCTAssertTrue(result.updatesFormulaModeOrAllSheets)
+        XCTAssertEqual(result.history.first { $0.text.hasPrefix("LET K2") }?.worksheet, "Other sheet")
+        let selected = try SessionCommands.execute("WORKSHEET 'Other sheet'.", workbook: result.workbook, sheetID: 0)
+        XCTAssertNil(selected.issue)
+        XCTAssertEqual(selected.worksheet.id, other)
+        XCTAssertEqual(selected.worksheet.resolvedConstant(2)?.value, 42)
+        XCTAssertEqual(selected.workbook, result.workbook)
+        XCTAssertNil(selected.lastColumnID)
+        _ = try book.addSheet(name: "OTHER SHEET")
+        for command in ["WORKSHEET 'Other sheet'.", "WORKSHEET 'Absent'.", "WORKSHEET 'Source';\nCLOSE.", "WORKSHEET K1."] {
+            let rejected = try SessionCommands.execute(command + "\nLET K2 = 42", workbook: book, sheetID: 0)
+            XCTAssertNotNil(rejected.issue, command)
+            XCTAssertEqual(rejected.worksheet.id, 0)
+            XCTAssertEqual(rejected.workbook, book)
+        }
+    }
+
+    func testEchoExecSwitchMatchesMinitabTrace() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "ECHO.\nNOTE SigmaTrace\nPRINT C1. # hidden\nNOECHO.\nNOTE SigmaEnd".write(
+            to: root.appendingPathComponent("reference.MTB"), atomically: false, encoding: .utf8)
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Test")
+        let result = try SessionCommands.execute("EXECUTE 'reference'.", workbook: book, sheetID: 0, execDirectory: root)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.filter { $0.title == "Выполнение Exec — reference.MTB" }.compactMap(\.minitabOutputText),
+                       [["NOTE SigmaTrace", "PRINT C1. # hidden", "NOECHO."]])
+        XCTAssertEqual(result.reports.filter { $0.title == "Примечание" }.compactMap(\.minitabOutputText), [["SigmaEnd"]])
+    }
+
+    func testEchoExecFollowsHistoryAndNestedSwitches() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "SET C2\n4 5\nEND\nEXECUTE 'inner'.\nNOTE finished".write(
+            to: root.appendingPathComponent("outer.MTB"), atomically: false, encoding: .utf8)
+        try "LET K1 = 2 # hidden\nNOECHO.\nNOTE inner".write(
+            to: root.appendingPathComponent("inner.MTB"), atomically: false, encoding: .utf8)
+        let book = try DelimitedWorkbook.read(Data("X\n1\n2".utf8), name: "Test")
+        let enabled = try SessionCommands.execute("echo.", workbook: book, sheetID: 0)
+        XCTAssertNil(enabled.issue)
+        XCTAssertTrue(enabled.reports.isEmpty)
+        let result = try SessionCommands.execute("EXECUTE 'outer'.", workbook: book, sheetID: 0,
+                                                 precedingHistory: enabled.history, execDirectory: root)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.dropFirst().first?.numbers, [4, 5])
+        XCTAssertEqual(result.reports.compactMap(\.minitabOutputText),
+                       [["inner"], ["LET K1 = 2 # hidden", "NOECHO."], ["finished"],
+                        ["SET C2", "EXECUTE 'inner'."]])
+        XCTAssertTrue(result.history.contains { $0.text == "NOECHO." })
+        let replay = try SessionCommands.execute("EXECUTE 'inner'.", workbook: book, sheetID: 0,
+                                                 precedingHistory: enabled.history + result.history, execDirectory: root)
+        XCTAssertEqual(replay.reports.compactMap(\.minitabOutputText), [["inner"]])
+    }
+
+    func testEchoExecKeepsConnectionDetailsOutOfResults() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "ECHO.\nNOTE stage #1\nODBC;\nCONNECT \"fixture-only\".".write(
+            to: root.appendingPathComponent("trace.MTB"), atomically: false, encoding: .utf8)
+        let book = try DelimitedWorkbook.read(Data("X\n1".utf8), name: "Test")
+        let result = try SessionCommands.execute("EXECUTE 'trace'.", workbook: book, sheetID: 0, execDirectory: root)
+        XCTAssertNotNil(result.issue)
+        XCTAssertEqual(result.reports.compactMap(\.minitabOutputText), [["NOTE stage #1"]])
+        for text in ["ECHO 1.", "NOECHO;\nTITLE 'bad'.", "ECHOES."] {
+            let invalid = try SessionCommands.execute(text, workbook: book, sheetID: 0)
+            XCTAssertNotNil(invalid.issue)
+            XCTAssertTrue(invalid.history.isEmpty)
+        }
+    }
+
     func testExecReplaysNestedFilesWithSharedWorksheetAndHistory() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         let subfolder = root.appending(path: "nested", directoryHint: .isDirectory)
@@ -248,6 +456,9 @@ final class SessionCommandsTests: XCTestCase {
         try #"WSAVE "sheet"."#.write(to: output.appending(path: "save.mtb"), atomically: false, encoding: .utf8)
         let book = try DelimitedWorkbook.read(Data("X\n1\n2\n".utf8), name: "Values")
         let id = book.sheets[0].id
+        let base = URL(fileURLWithPath: root.path, isDirectory: false)
+        XCTAssertEqual(SessionExec.localURL("saved.MWX", relativeTo: base).path,
+                       root.appendingPathComponent("saved.MWX").standardizedFileURL.path)
         let processDirectory = files.currentDirectoryPath
         let result = try SessionCommands.execute(#"""
             CD "output set".
@@ -255,7 +466,7 @@ final class SessionCommandsTests: XCTestCase {
             CD
             CD ..
             CD
-            """#, workbook: book, sheetID: id, execDirectory: root)
+            """#, workbook: book, sheetID: id, execDirectory: base)
         XCTAssertNil(result.issue)
         XCTAssertEqual(result.worksheetExports.map(\.destination), [output.appending(path: "sheet.MWX").standardizedFileURL])
         XCTAssertEqual(result.reports.compactMap { $0.minitabTables?.first?.rows.first?.first },
@@ -1265,6 +1476,22 @@ final class SessionCommandsTests: XCTestCase {
         XCTAssertThrowsError(try SessionCommands.execute("RUNS C1", workbook: workbook, sheetID: 0) {
             throw CancellationError()
         })
+    }
+
+    func testUnavailableExternalCommandsAreRejectedWithoutSideEffects() throws {
+        let workbook = try DelimitedWorkbook.read(Data("Column,Other\n1,2\n3,5\n".utf8), name: "Data")
+        for (verb, target) in [("PYSC", "Python"), ("RSCR", "R"), ("XPPOINT", "PowerPoint"), ("XWORD", "Word")] {
+            let result = try execute(verb.lowercased() + ".\nLET C1 = C1 + 1.", workbook: workbook)
+            let issue = try XCTUnwrap(result.issue)
+            XCTAssertTrue(issue.hasPrefix("Строка 1. Команда \(verb) недоступна."), issue)
+            XCTAssertTrue(issue.contains("Бета-версия"), issue)
+            XCTAssertTrue(issue.hasSuffix(" \(target)."), issue)
+            XCTAssertTrue(result.reports.isEmpty, verb)
+            XCTAssertTrue(result.history.isEmpty, verb)
+            XCTAssertTrue(result.graphExports.isEmpty, verb)
+            XCTAssertTrue(result.worksheetExports.isEmpty, verb)
+            XCTAssertEqual(result.workbook, workbook, verb)
+        }
     }
 
     private func execute(_ text: String, workbook: Workbook) throws -> SessionCommands.Result {

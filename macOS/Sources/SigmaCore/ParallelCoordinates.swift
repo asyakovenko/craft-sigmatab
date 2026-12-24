@@ -3,7 +3,7 @@ import Foundation
 public struct ParallelCoordinates {
     public static let title = "Параллельные координаты"
 
-    public enum Scale: String, CaseIterable {
+    public enum Scale: String, CaseIterable, Codable {
         case minmax = "MINMAX", standard = "STANDARD", shared = "SHARED"
 
         public var label: String {
@@ -234,5 +234,57 @@ public struct ParallelCoordinates {
             }
         }
         return tables
+    }
+}
+
+extension ParallelCoordinates {
+    struct NativePlot: Decodable {
+        private struct SeriesData: Decodable {
+            let ClassId: Int
+            let data: [[Double?]]
+            let Labels: [String]
+            let GroupIndices, RowIndices: [Int]
+        }
+        private struct Categories: Decodable {
+            let ClassId: Int
+            let CategoricalLevels: [[String]]
+            let Opposite: Bool
+        }
+        private struct ScaleData: Decodable {
+            struct Bounds: Decodable { let Min, Max: Double }
+            let ClassId: Int
+            let Ranges: [Bounds]
+        }
+        private let Series: SeriesData
+        private let XAxis: Categories
+        private let YAxis: ScaleData
+        private let DisplayLegend: Bool
+
+        var table: MinitabProjectTable? {
+            let count = Series.Labels.count, width = Series.data.count
+            guard Series.ClassId == 1385, XAxis.ClassId == 1389, YAxis.ClassId == 1388,
+                  !DisplayLegend, !XAxis.Opposite, Series.GroupIndices.isEmpty, Series.RowIndices.isEmpty,
+                  XAxis.CategoricalLevels.count == 1, let names = XAxis.CategoricalLevels.first,
+                  (2...(2048 - fixedHeaders.count)).contains(width), names.count == width,
+                  YAxis.Ranges.count == width, count > 0,
+                  count <= WorkbookReading.maxCells / (width + fixedHeaders.count) - 2 else { return nil }
+            for (values, range) in zip(Series.data, YAxis.Ranges) {
+                guard values.count == count, range.Min.isFinite, range.Max.isFinite, range.Min <= range.Max,
+                      values.allSatisfy({ value in
+                          guard let value else { return true }
+                          return value != WorkbookReading.minitabMissingNumber && (range.Min...range.Max).contains(value)
+                      }) else { return nil }
+            }
+            // Preserve the axis padding stored in the graph, including after worksheet edits.
+            let empty = [Cell](repeating: .missing, count: fixedHeaders.count)
+            var rows = [empty + YAxis.Ranges.map { Cell.number($0.Min) },
+                        empty + YAxis.Ranges.map { Cell.number($0.Max) }]
+            for (i, label) in Series.Labels.enumerated() {
+                let values = Series.data.map { $0[i].map(Cell.number) ?? .missing }
+                rows.append([.text(label), .missing, .missing, .number(Double(i + 1))] + values)
+            }
+            return MinitabProjectTable(section: "PARPLOT MINMAX", title: nil,
+                                       headers: fixedHeaders + names, rows: rows)
+        }
     }
 }

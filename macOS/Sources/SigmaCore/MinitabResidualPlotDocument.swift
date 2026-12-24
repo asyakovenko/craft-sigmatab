@@ -62,11 +62,8 @@ enum MinitabResidualPlotDocument {
         func numbers(count: Int, source: Worksheet?, readBlob: (String, Int) -> [Double]?) -> [Double]? {
             if let values { return values.count == count ? values : nil }
             if let blob { return readBlob(blob, count) }
-            guard let reference, let source, let identity = source.minitabIdentity, let uri = identity.uri,
-                  reference.hasPrefix(uri),
-                  let match = reference.dropFirst(uri.count).wholeMatch(of: #/\/Data\/Columns\/([0-9]+)\/WorksheetVarBody/#),
-                  let index = Int(match.1), identity.columnOrder.indices.contains(index),
-                  let column = source.columns.first(where: { $0.id == identity.columnOrder[index] }),
+            guard let reference, let source,
+                  let column = MinitabPlotColumnLink.column(body: reference, in: source),
                   column.kind == .numeric, column.dataRowCount == count else { return nil }
             return column.sampleNumbers.map { $0 ?? WorkbookReading.minitabMissingNumber }
         }
@@ -80,7 +77,19 @@ enum MinitabResidualPlotDocument {
 
     struct Scatter: Decodable {
         private struct Model: Decodable {
-            struct RowsState: Decodable { let UseAllRows: Bool; let RowCt: Int }
+            struct RowsState: Decodable {
+                let UseAllRows: Bool
+                let RowCt: Int
+                let selection: MinitabCategoryPlotDocument.RowSelection?
+                private enum CodingKeys: CodingKey { case UseAllRows, RowCt }
+
+                init(from decoder: any Decoder) throws {
+                    let fields = try decoder.container(keyedBy: CodingKeys.self)
+                    UseAllRows = try fields.decode(Bool.self, forKey: .UseAllRows)
+                    RowCt = try fields.decode(Int.self, forKey: .RowCt)
+                    selection = UseAllRows ? nil : try? MinitabCategoryPlotDocument.RowSelection(from: decoder)
+                }
+            }
             let ClassId: Int
             let XCol: ModelColumn
             let YCol: ModelColumn
@@ -145,12 +154,27 @@ enum MinitabResidualPlotDocument {
                         }
                         let SymbolAttrib: Symbol?
                     }
+                    enum FitEntry: Decodable {
+                        case count(Int)
+                        case curve(MinitabHistogramDocument.FigureData.Representation.Element.Plot.FitPanel.XY)
+
+                        init(from decoder: any Decoder) throws {
+                            if decoder.codingPath.last?.stringValue == "Model_Size_DEP" {
+                                self = .count(try Int(from: decoder))
+                            } else {
+                                self = .curve(try .init(from: decoder))
+                            }
+                        }
+                    }
+                    let fits: [[String: FitEntry]]?
                     let Show: Bool
                     let DataRepState: Attributes?
-                    private enum CodingKeys: CodingKey { case Show, DataRepState }
+                    private enum CodingKeys: CodingKey { case Show, DataRepState, ShowCurve, XYOut }
                     init(from decoder: any Decoder) throws {
                         let fields = try decoder.container(keyedBy: CodingKeys.self)
                         Show = try fields.decode(Bool.self, forKey: .Show)
+                        fits = Show && (try? fields.decode(Bool.self, forKey: .ShowCurve)) == true
+                            ? try? fields.decode([[String: FitEntry]].self, forKey: .XYOut) : nil
                         DataRepState = try? fields.decode(Attributes.self, forKey: .DataRepState)
                     }
                 }
@@ -162,7 +186,7 @@ enum MinitabResidualPlotDocument {
         }
 
         private struct Panel: Decodable {
-            struct Label: Decodable { let PanelLabel: String? }
+            struct Label: Decodable { let PanelLabel, LowerPanelLabel: String? }
             struct FrameState: Decodable {
                 struct Grid: Decodable {
                     struct State: Decodable {
@@ -384,6 +408,7 @@ enum MinitabResidualPlotDocument {
                 }
             }
             let Index: Int
+            let GraphModels: [Int]?
             let PanelLabel: Label?
             let Frame: FrameState?
         }
@@ -550,17 +575,91 @@ enum MinitabResidualPlotDocument {
             return restored.isValid ? restored : nil
         }
 
-        func predictiveXY(source: Worksheet?, readBlob: (String, Int) -> [Double]?) -> MinitabProjectGraph.XY? {
+        var signalTables: [MinitabProjectTable]? {
+            guard ClassId == 279, let Panels, (1...64).contains(Panels.count),
+                  Panels.count == GraphModels.count, DataRepList.count == 1, let layer = DataRepList.first,
+                  layer.GraphType == 1, layer.DataReps.filter(\.Value.Show).map(\.Key) == [44, 32],
+                  let fits = layer.DataReps.first(where: { $0.Key == 44 })?.Value.fits,
+                  fits.count == Panels.count else { return nil }
+            var tables = [MinitabProjectTable]()
+            var remaining = WorkbookReading.maxCells / 3
+            for (i, panel) in Panels.enumerated() {
+                let model = GraphModels[i]
+                guard panel.Index == i, panel.GraphModels == [i], model.ClassId == 280, model.ShowData,
+                      !model.XIsSecondary, !model.YIsSecondary, model.Rows.UseAllRows,
+                      let title = panel.PanelLabel?.PanelLabel, !title.isEmpty,
+                      let label = panel.PanelLabel?.LowerPanelLabel,
+                      let x = model.XCol.values, let y = model.YCol.values, x.count == y.count,
+                      x.count == model.Rows.RowCt, x.count >= 2, x.count < remaining,
+                      let signal = model.XCol.name, let response = model.YCol.name,
+                      case .count(Panels.count) = fits[i]["Model_Size_DEP"],
+                      case .curve(let curve) = fits[i][String(i)],
+                      curve.X.count == 1, curve.Y.count == 1, let xs = curve.X.first, let ys = curve.Y.first,
+                      xs.count == 2, ys.count == 2, xs[0] < xs[1], x.min() == xs[0], x.max() == xs[1]
+                else { return nil }
+                // Preserve the displayed statistics and the saved fit, not a new regression on rounded data.
+                let fields = label.split(whereSeparator: \.isWhitespace)
+                let statistics = fields.compactMap { Double($0.replacingOccurrences(of: ",", with: ".")) }
+                let slope = (ys[1] - ys[0]) / (xs[1] - xs[0])
+                guard fields.count == 3, statistics.count == 3, statistics.allSatisfy(\.isFinite),
+                      slope.isFinite, statistics[2] >= 0 else { return nil }
+                var rows = [statistics.map(Cell.number)]
+                for (a, b) in zip(x, y) {
+                    let fit = a == xs[1] ? ys[1] : ys[0].addingProduct(slope, a - xs[0])
+                    guard [a, b, fit].allSatisfy({ $0.isFinite && abs($0) != WorkbookReading.minitabMissingNumber })
+                    else { return nil }
+                    rows.append([.number(a), .number(b), .number(fit)])
+                }
+                remaining -= rows.count
+                tables.append(.init(section: TaguchiAnalysis.signalPlotSection, title: title,
+                                    headers: [signal, response, "Подгонка"], rows: rows))
+            }
+            return tables
+        }
+
+        func panelDependence(graphPath: String, graphsheetColumn: (String) -> [Double]?) -> MinitabProjectGraph.XY? {
+            guard ClassId == 1331, (2...4).contains(GraphModels.count), let Panels,
+                  Panels.count == GraphModels.count, AxisLabelStates.count >= 2,
+                  DataRepList.count == 1, let layer = DataRepList.first, layer.GraphType == 1,
+                  Set(layer.DataReps.filter(\.Value.Show).map(\.Key)) == [12, 32],
+                  let first = GraphModels.first, let ref = first.XCol.reference,
+                  let xs = graphsheetColumn(ref), let ys = first.YCol.values, xs.count == ys.count,
+                  (1...WorkbookReading.maxCells / 4).contains(xs.count) else { return nil }
+            // Each panel selects rows from the same X column and the first model's Y column.
+            let yRef = "/\(graphPath)/Graph/FigureList/0/Figures/0/GraphModels/0/YCol/WorksheetVar/WorksheetVarBody"
+            var used = IndexSet()
+            var series: [MinitabProjectGraph.XY.Series] = []
+            for (index, model) in GraphModels.enumerated() {
+                let panel = Panels[index]
+                guard panel.Index == index, panel.GraphModels == [index], let label = panel.PanelLabel?.PanelLabel,
+                      model.ClassId == 280, model.ShowData, !model.XIsSecondary, !model.YIsSecondary,
+                      model.XCol.reference == ref, index == 0 || model.YCol.reference == yRef,
+                      model.FilterRows?.UseAllRows == true,
+                      let rows = model.Rows.selection?.indices(in: xs.count), !rows.isEmpty else { return nil }
+                var points: [MinitabProjectGraph.ResidualScatter.Point] = []
+                for row in rows {
+                    guard used.insert(row).inserted, xs[row].isFinite, ys[row].isFinite else { return nil }
+                    points.append(.init(x: xs[row], y: ys[row]))
+                }
+                series.append(.init(label: label, points: points.sorted { $0.x < $1.x }))
+            }
+            let plot = MinitabProjectGraph.XY(xAxis: AxisLabelStates[0].text, yAxis: AxisLabelStates[1].text,
+                                             series: series, connected: true, separatePanels: true)
+            return used.count == xs.count && plot.isValid ? plot : nil
+        }
+
+        func predictiveXY(source: Worksheet?, readBlob: (String, Int) -> [Double]?,
+                          graphsheetColumn: (String) -> [Double]?) -> MinitabProjectGraph.XY? {
             guard (1...2).contains(GraphModels.count), DataRepList.count == 1,
                   let layer = DataRepList.first, layer.GraphType == 1, AxisLabelStates.count >= 2 else { return nil }
             let representations = Set(layer.DataReps.filter(\.Value.Show).map(\.Key))
-            let connected = representations == [12, 32]
-            guard connected || representations == [32, 80] else { return nil }
+            let connected = representations == [12, 32] || (ClassId == 279 && representations == [12, 32, 80])
+            guard connected || (ClassId == 279 && representations == [32, 80]) else { return nil }
             let xAxis = AxisLabelStates[0].text, yAxis = AxisLabelStates[1].text
             let series: [MinitabProjectGraph.XY.Series]
             if connected {
                 guard GraphModels.count == 1, let model = GraphModels.first,
-                      let points = self.points(model, source: source, readBlob: readBlob) else { return nil }
+                      let points = self.points(model, source: source, readBlob: readBlob, graphsheetColumn: graphsheetColumn) else { return nil }
                 let columns = Legends?.flatMap { $0.LegendSection ?? [] }.flatMap(\.ColumnVars) ?? []
                 if let column = columns.first {
                     guard columns.count == 1, let labels = column.values.TextData,
@@ -572,7 +671,10 @@ enum MinitabResidualPlotDocument {
                         .init(label: label, points: groups[label, default: []].compactMap { $0.1 })
                     }
                 } else {
-                    series = [.init(label: yAxis, points: points.compactMap { $0 })]
+                    var values = points.compactMap { $0 }
+                    // CART stores pruning costs from the largest tree to the smallest.
+                    if zip(values, values.dropFirst()).allSatisfy({ $0.x > $1.x }) { values.reverse() }
+                    series = [.init(label: yAxis, points: values)]
                 }
             } else {
                 guard let Panels, Panels.map(\.Index) == Array(GraphModels.indices) else { return nil }
@@ -583,9 +685,14 @@ enum MinitabResidualPlotDocument {
                 }
                 guard series.count == GraphModels.count else { return nil }
             }
-            let reference = connected ? Panels?.first?.Frame?.XReference?.first(where: \.Show)?.ReferenceState?.ReferencePos?.Value : nil
+            let frame = connected ? Panels?.first?.Frame : nil
+            let reference = frame?.XReference?.first(where: \.Show)?.ReferenceState?.ReferencePos?.Value
+            let baseline = frame?.YReference?.first {
+                $0.Show && $0.Active == true && $0.LineVisible == true
+            }?.ReferenceState?.ReferencePos?.Value
             let result = MinitabProjectGraph.XY(xAxis: xAxis, yAxis: yAxis, series: series, connected: connected,
-                                               referenceX: reference, equalityLine: connected ? nil : true,
+                                               referenceX: reference, referenceY: baseline,
+                                               equalityLine: representations.contains(80) ? true : nil,
                                                separatePanels: series.count > 1 && !connected)
             let allPoints = series.lazy.flatMap(\.points)
             let x = allPoints.lazy.map(\.x), y = allPoints.lazy.map(\.y)
@@ -598,7 +705,7 @@ enum MinitabResidualPlotDocument {
                             graphsheetColumn: (String) -> [Double]? = { _ in nil })
             -> [MinitabProjectGraph.ResidualScatter.Point?]? {
             let count = model.Rows.RowCt
-            guard model.ClassId == 280, model.ShowData, !model.YIsSecondary, !model.XIsSecondary, model.Rows.UseAllRows,
+            guard model.ClassId == (ClassId == 1382 ? 1383 : 280), model.ShowData, !model.YIsSecondary, !model.XIsSecondary, model.Rows.UseAllRows,
                   (1...WorkbookReading.maxCells / 4).contains(count),
                   let x = model.XCol.numbers(count: count, source: source, readBlob: readBlob)
                     ?? model.XCol.reference.flatMap(graphsheetColumn), x.count == count,
@@ -609,7 +716,7 @@ enum MinitabResidualPlotDocument {
         }
 
         func standaloneResidual(graphsheetColumn: (String) -> [Double]?) -> MinitabProjectGraph.ResidualScatter? {
-            guard GraphModels.count == 1, let model = GraphModels.first,
+            guard ClassId == 279, GraphModels.count == 1, let model = GraphModels.first,
                   model.FilterRows?.UseAllRows == true, model.YCol.name?.hasSuffix("Residual") == true,
                   DataRepList.count == 1, let layer = DataRepList.first, layer.GraphType == 1,
                   AxisLabelStates.count >= 2 else { return nil }

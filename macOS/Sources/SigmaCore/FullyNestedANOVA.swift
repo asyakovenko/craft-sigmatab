@@ -27,6 +27,17 @@ public enum FullyNestedANOVA {
     public static let maximumFactors = 9
     public static let maximumResponses = 50
 
+    public static func analysis(response: Column, factors: [Column], sheet: Worksheet,
+                                cancellation: () throws -> Void) throws -> AnalysisRun {
+        let result = try fit(response: response, factors: factors, cancellation: cancellation)
+        let metrics = [AnalysisMetric("Использовано наблюдений", Double(result.observations)),
+                       AnalysisMetric("Пропущено наблюдений", Double(result.missing))]
+        let hierarchy = factors.map(\.name).joined(separator: " → ")
+        return AnalysisRun(title: "Полностью вложенная ANOVA", worksheet: sheet.name, worksheetID: sheet.id,
+                           worksheetRevision: sheet.dataRevision, inputs: ["\(response.name) ~ \(hierarchy)"],
+                           metrics: metrics, fullyNestedANOVA: result)
+    }
+
     public static func fit(response: Column, factors: [Column], cancellation: () throws -> Void = {}) throws -> Result {
         guard response.kind == .numeric, (1...maximumFactors).contains(factors.count),
               Set(factors.map(\.id)).count == factors.count,

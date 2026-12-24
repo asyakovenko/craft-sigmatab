@@ -23,9 +23,7 @@ struct CraftSigmaTabApp: App {
         guard !checkingForUpdates else { return }
         checkingForUpdates = true
         defer { checkingForUpdates = false }
-        let info = Bundle.main.infoDictionary
-        let installed = info?["CraftSigmaTabReleaseVersion"] as? String
-            ?? info?["CFBundleShortVersionString"] as? String ?? ""
+        let installed = ReleaseUpdate.installedVersion(in: Bundle.main.infoDictionary) ?? ""
         let alert = NSAlert()
         do {
             let update = try await ReleaseUpdate.check(installed: installed)
@@ -62,12 +60,9 @@ struct CraftSigmaTabApp: App {
     }
 
     private func showAboutPanel() {
-        let release = Bundle.main.object(forInfoDictionaryKey: "CraftSigmaTabReleaseVersion") as? String
-        var options: [NSApplication.AboutPanelOptionKey: Any] = [:]
-        if let release, !release.isEmpty {
-            options[.applicationVersion] = release
-        }
-        NSApp.orderFrontStandardAboutPanel(options: options)
+        let release = ReleaseUpdate.installedVersion(in: Bundle.main.infoDictionary)
+        let fallback = Bundle.main.bundleURL.pathExtension == "app" ? "Версия не указана" : "Техническая сборка"
+        NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: release ?? fallback])
     }
 
     private func saveToolbarLayout(_ layout: WorkspaceToolbarLayout) {
@@ -77,8 +72,7 @@ struct CraftSigmaTabApp: App {
 
     private struct WorksheetDestination: Identifiable {
         let id: UUID
-        let sheetID: Int
-        let title: String
+        let sheet: Worksheet
     }
 
     private enum PreferencesDialog: String, Identifiable {
@@ -89,6 +83,9 @@ struct CraftSigmaTabApp: App {
     var body: some Scene {
         Window("Craft SigmaTab", id: "workspace") {
             WorkspaceView(workspace: workspace)
+                .onChange(of: workspace.sessionHelpRequest) { _, request in
+                    if request != nil { presentWindow(id: "craft-help") }
+                }
                 .frame(minWidth: 930, minHeight: 580)
                 .sheet(isPresented: $workspace.showsProjectDescription) {
                     if let book = workspace.project?.workbook {
@@ -103,7 +100,7 @@ struct CraftSigmaTabApp: App {
                 }
                 .sheet(item: $describedWorksheet) { destination in
                     if workspace.projectID == destination.id,
-                       let sheet = workspace.project?.workbook.sheets.first(where: { $0.id == destination.sheetID }) {
+                       let sheet = workspace.project?.workbook.sheets.first(where: { $0.id == destination.sheet.id }) {
                         DescriptionForm.worksheet(sheet, projectURL: workspace.projectURL) { description in
                             guard workspace.projectID == destination.id else { return }
                             workspace.editSheet(sheet.id, action: "Описание листа") { $0.sheetDescription = description }
@@ -140,11 +137,11 @@ struct CraftSigmaTabApp: App {
                     WorkspaceToolbarCustomizationView(layout: toolbarLayout, save: saveToolbarLayout)
                 }
                 .sheet(item: $databaseImport) { destination in
-                    DatabaseImportView(worksheet: destination.title) { columns in
+                    DatabaseImportView(worksheet: destination.sheet.name) { columns in
                         guard workspace.projectID == destination.id else { return }
                         var firstImportedID: String?
                         workspace.changeWorkbook("Импорт из ODBC", keepSourceResult: true) { workbook in
-                            guard var sheet = workbook.sheets.first(where: { $0.id == destination.sheetID }) else {
+                            guard var sheet = workbook.sheets.first(where: { $0.id == destination.sheet.id }) else {
                                 return nil
                             }
                             try ODBCImport.append(columns, to: &sheet)
@@ -154,18 +151,18 @@ struct CraftSigmaTabApp: App {
                             return sheet.id
                         }
                         if let firstImportedID {
-                            workspace.columnToReveal = (destination.sheetID, firstImportedID)
+                            workspace.columnToReveal = (destination.sheet.id, firstImportedID)
                         }
                     }
                 }
                 .sheet(item: $worksheetLinks) { destination in
-                    WorksheetLinksView(workspace: workspace, projectID: destination.id, sheetID: destination.sheetID,
-                                       title: destination.title)
+                    WorksheetLinksView(workspace: workspace, projectID: destination.id, sheetID: destination.sheet.id,
+                                       title: destination.sheet.name)
                 }
                 .sheet(item: $externalDataImport) { destination in
-                    ExternalDataImportView(worksheet: destination.title, options: workspace.preferences.textImport) { columns, anchor, mode in
+                    ExternalDataImportView(worksheet: destination.sheet.name, options: workspace.preferences.textImport) { columns, anchor, mode in
                         try workspace.transferExternalData(columns, anchor: anchor, mode: mode,
-                                                           sheetID: destination.sheetID, projectID: destination.id)
+                                                           destination: destination.sheet, projectID: destination.id)
                     }
                 }
                 .sheet(isPresented: $workspace.showsRelatedDocuments) {
@@ -221,7 +218,7 @@ struct CraftSigmaTabApp: App {
                     .disabled(workspace.loading)
                 Button("Запрос к базе данных (ODBC)…") {
                     if let sheet = workspace.activeSheet, workspace.commitEditing() {
-                        databaseImport = WorksheetDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
+                        databaseImport = WorksheetDestination(id: workspace.projectID, sheet: sheet)
                     }
                 }
                 .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
@@ -244,7 +241,7 @@ struct CraftSigmaTabApp: App {
                     }.disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
                     Button("Лист…") {
                         if workspace.commitEditing(), let sheet = workspace.activeSheet {
-                            describedWorksheet = .init(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
+                            describedWorksheet = .init(id: workspace.projectID, sheet: sheet)
                         }
                     }.disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 }
@@ -293,12 +290,12 @@ struct CraftSigmaTabApp: App {
                 Menu("Связи листа") {
                     Button("Управление связями…") {
                         if let sheet = workspace.activeSheet, workspace.commitEditing() {
-                            worksheetLinks = WorksheetDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
+                            worksheetLinks = WorksheetDestination(id: workspace.projectID, sheet: sheet)
                         }
                     }
                     Button("Получить внешние данные…") {
-                        if let sheet = workspace.activeSheet, workspace.commitEditing() {
-                            externalDataImport = WorksheetDestination(id: workspace.projectID, sheetID: sheet.id, title: sheet.name)
+                        if workspace.commitEditing(), let sheet = workspace.activeSheet {
+                            externalDataImport = WorksheetDestination(id: workspace.projectID, sheet: sheet)
                         }
                     }
                     Button(WorksheetExternalCommandView.title + "…") {
@@ -1223,7 +1220,7 @@ struct CraftSigmaTabApp: App {
             RegressionOptimizerWindow(workspace: workspace, family: .linear, windowID: "MMOPT-linear")
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(OverlaidContour.title,id:"MOVERCONT") {
+        Window(OverlaidContour.title + " · Линейная регрессия", id: "MOVERCONT") {
             OverlaidContourDialog(workspace:workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
@@ -1374,15 +1371,15 @@ struct CraftSigmaTabApp: App {
             FactorialCubePlotDialog(workspace: workspace)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(ContourPlot.title, id: "factorial-contour") {
+        Window(ContourPlot.title + " · Факторный план", id: "factorial-contour") {
             OverlaidContourDialog(workspace: workspace, family: .factorial, mode: .contour)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(ScatterPlot3D.surfaceTitle, id: "factorial-surface") {
+        Window(ScatterPlot3D.surfaceTitle + " · Факторный план", id: "factorial-surface") {
             OverlaidContourDialog(workspace: workspace, family: .factorial, mode: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(OverlaidContour.title, id: "factorial-overlaid-contour") {
+        Window(OverlaidContour.title + " · Факторный план", id: "factorial-overlaid-contour") {
             OverlaidContourDialog(workspace: workspace, family: .factorial)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
@@ -1394,15 +1391,15 @@ struct CraftSigmaTabApp: App {
             RegressionOptimizerWindow(workspace: workspace, family: .responseSurface, windowID: "MMOPT-surface")
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(ContourPlot.title, id: "response-surface-contour") {
+        Window(ContourPlot.title + " · Поверхность отклика", id: "response-surface-contour") {
             OverlaidContourDialog(workspace: workspace, family: .responseSurface, mode: .contour)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(ScatterPlot3D.surfaceTitle, id: "response-surface-3d") {
+        Window(ScatterPlot3D.surfaceTitle + " · Поверхность отклика", id: "response-surface-3d") {
             OverlaidContourDialog(workspace: workspace, family: .responseSurface, mode: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(OverlaidContour.title, id: "response-surface-overlaid-contour") {
+        Window(OverlaidContour.title + " · Поверхность отклика", id: "response-surface-overlaid-contour") {
             OverlaidContourDialog(workspace: workspace, family: .responseSurface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
@@ -1477,15 +1474,15 @@ struct CraftSigmaTabApp: App {
             RegressionFactorialPlotsDialog(workspace: workspace, family: .definitiveScreening)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(ContourPlot.title, id: "screening-contour") {
+        Window(ContourPlot.title + " · Отсеивающий план", id: "screening-contour") {
             OverlaidContourDialog(workspace: workspace, family: .definitiveScreening, mode: .contour)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(ScatterPlot3D.surfaceTitle, id: "screening-surface") {
+        Window(ScatterPlot3D.surfaceTitle + " · Отсеивающий план", id: "screening-surface") {
             OverlaidContourDialog(workspace: workspace, family: .definitiveScreening, mode: .surface)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
-        Window(OverlaidContour.title, id: "screening-overlaid-contour") {
+        Window(OverlaidContour.title + " · Отсеивающий план", id: "screening-overlaid-contour") {
             OverlaidContourDialog(workspace: workspace, family: .definitiveScreening)
                 .id("\(workspace.projectID)-\(workspace.activeSheet?.id ?? 0)")
         }.windowResizability(.contentSize)
@@ -1832,6 +1829,7 @@ final class Workspace {
     var projectID = UUID() {
         didSet {
             if projectID != oldValue {
+                pendingPaneSelection = nil
                 timeSeriesCursors.removeAll()
                 showsProjectDescription = false
             }
@@ -1855,6 +1853,7 @@ final class Workspace {
     var mcpGrant: MCPWorkspaceGrant?
     var worksheetLinkStates: [WorksheetLinkAddress: WorksheetLinkState] = [:]
     var worksheetLinkTask: Task<Void, Never>?
+    @ObservationIgnored var pendingPaneSelection: (sheetID: Int, revision: UUID?, selection: WorksheetTableView.PaneSelection)?
     @ObservationIgnored weak var worksheetLinkTable: WorksheetTableView?
     @ObservationIgnored var worksheetLinkTableOwner: (projectID: UUID, sheetID: Int)?
     @ObservationIgnored var isPastingWorksheetLink = false
@@ -1892,9 +1891,11 @@ final class Workspace {
     var sessionVisible = false
     var sessionInput = ""
     private(set) var sessionTask: Task<Void, Never>?
+    private(set) var sessionHelpRequest: UUID?
     private(set) var sessionSummary: String?
     private(set) var sessionIssue: String?
     private var sessionWorkingDirectory: URL?
+    private var sessionOutputFile: URL?
     var loading = false
     var excelImport: ExcelWorkbook?
     private var excelImportSource: (url: URL, fromRepository: Bool, destinationID: UUID)?
@@ -1907,6 +1908,7 @@ final class Workspace {
         let url: URL
         let data: Data
         let saveToSource: Bool
+        let baseline: SigmaProject?
     }
 
     private enum ProjectRead: Sendable {
@@ -1991,6 +1993,15 @@ final class Workspace {
 
     func changePaneMode(_ mode: WorkspacePaneMode) {
         guard commitEditing() else { return }
+        guard paneMode != mode else { return }
+        if paneMode != .outputOnly {
+            pendingPaneSelection = nil
+            if let sheet = activeSheet, let owner = worksheetLinkTableOwner,
+               owner.projectID == projectID, owner.sheetID == sheet.id,
+               let selection = worksheetLinkTable?.paneSelection {
+                pendingPaneSelection = (sheet.id, sheet.dataRevision, selection)
+            }
+        }
         paneMode = mode
     }
 
@@ -2103,7 +2114,7 @@ final class Workspace {
         guard !loading, mayReplaceProject() else { return }
         do {
             var workbook = Workbook(name: "Новый проект", sheets: [])
-            _ = try workbook.addSheet(name: "Лист 1")
+            _ = try workbook.addSheet(name: "Лист 1", enterAcross: preferences.enterAcross ?? false, columnWidth: preferences.newColumnWidth ?? 8)
             if preferences.automaticFormulas == false {
                 try workbook.setFormulaCalculation(manual: true, cancellation: {})
             }
@@ -2119,7 +2130,7 @@ final class Workspace {
             let names = Set(workbook.sheets.map { $0.name.lowercased() })
             var number = 1
             while names.contains("лист \(number)") { number += 1 }
-            return try workbook.addSheet(name: "Лист \(number)")
+            return try workbook.addSheet(name: "Лист \(number)", enterAcross: preferences.enterAcross ?? false, columnWidth: preferences.newColumnWidth ?? 8)
         }
     }
 
@@ -2164,7 +2175,7 @@ final class Workspace {
                 }
                 switch read {
                 case .locked(let data):
-                    lockedProject = LockedProject(url: url, data: data, saveToSource: repository == nil)
+                    lockedProject = LockedProject(url: url, data: data, saveToSource: repository == nil, baseline: project)
                 case .excel(let workbook):
                     excelImport = workbook
                     excelImportSource = (url, repository != nil, destination)
@@ -2204,24 +2215,24 @@ final class Workspace {
     }
 
     func unlock(_ opening: LockedProject, password: String) async throws {
-        guard lockedProject?.id == opening.id, !loading else { throw CancellationError() }
+        guard lockedProject?.id == opening.id, !loading, project == opening.baseline else { throw CancellationError() }
         loading = true
         defer { loading = false }
         let data = opening.data
         let opened = try await Self.readProjectInBackground {
             try ProjectFileProtection.open(data, password: password)
         }
-        guard lockedProject?.id == opening.id else { throw CancellationError() }
+        guard lockedProject?.id == opening.id, project == opening.baseline else { throw CancellationError() }
         load(opened.project, url: opening.saveToSource ? opening.url : nil, protection: opened.protection)
         if opening.saveToSource { rememberRecentFile(opening.url) }
-        lockedProject = nil
     }
 
     func transferExternalData(_ columns: [Column], anchor: Int, mode: ExternalDataTransfer.Mode,
-                              sheetID: Int, projectID: UUID) throws {
+                              destination: Worksheet, projectID: UUID) throws {
+        let sheetID = destination.id
         guard self.projectID == projectID, !loading, sessionTask == nil,
               commitEditing(), var book = project?.workbook,
-              var sheet = book.sheets.first(where: { $0.id == sheetID }) else {
+              var sheet = book.sheets.first(where: { $0.id == sheetID }), sheet == destination else {
             throw SigmaError.invalid("Лист назначения изменился. Откройте перенос заново.")
         }
         try ExternalDataTransfer.apply(columns, anchor: anchor, mode: mode, to: &sheet)
@@ -2270,6 +2281,44 @@ final class Workspace {
         load(SigmaProject(workbook: Workbook(name: "Замеры производства", sheets: [sheet])), url: nil)
     }
 
+    private func preparedForSaving(sheetID: Int? = nil) -> SigmaProject? {
+        guard let source = project else { return nil }
+        var snapshot = source
+        if let sheetID {
+            guard let sheet = source.workbook.sheets.first(where: { $0.id == sheetID }) else { return nil }
+            snapshot.workbook.sheets = [sheet]
+        }
+        guard snapshot.workbook.sheets.contains(where: { $0.formulas?.isEmpty == false }) else { return snapshot }
+        switch preferences.formulaSavePolicy ?? .ask {
+        case .never: return snapshot
+        case .always: break
+        case .ask:
+            let id = projectID
+            let alert = NSAlert()
+            alert.messageText = "Пересчитать формулы перед записью?"
+            alert.informativeText = sheetID == nil
+                ? "Можно обновить значения на всех листах или записать их в текущем виде."
+                : "Можно обновить значения на выбранном листе или записать их в текущем виде."
+            alert.addButton(withTitle: "Пересчитать")
+            alert.addButton(withTitle: "Без пересчёта")
+            alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+            let answer = alert.runModal()
+            guard id == projectID, source == project else { return nil }
+            switch answer {
+            case .alertFirstButtonReturn: break
+            case .alertSecondButtonReturn: return snapshot
+            default: return nil
+            }
+        }
+        do {
+            try snapshot.workbook.recalculateFormulas(cancellation: {})
+            return snapshot
+        } catch {
+            self.error = "Не удалось пересчитать формулы. Файл не записан. \(error.localizedDescription)"
+            return nil
+        }
+    }
+
     @discardableResult
     func save(asCopy: Bool = false) -> Bool {
         guard commitEditing() else { return false }
@@ -2292,11 +2341,8 @@ final class Workspace {
             error = "Сохранять можно только в файл .sigmatab."
             return false
         }
-        guard savingID == projectID, var snapshot = project else { return false }
+        guard savingID == projectID, let snapshot = preparedForSaving() else { return false }
         do {
-            if preferences.calculateBeforeSaving == true {
-                try snapshot.workbook.recalculateFormulas(cancellation: {})
-            }
             let data = try fileProtection?.encode(snapshot) ?? snapshot.encode()
             try Self.writeDocument(data, to: target, selected: selected)
             if let current = project, snapshot.workbook != current.workbook {
@@ -2331,7 +2377,8 @@ final class Workspace {
     }
 
     func exportDelimited(tabSeparated: Bool) {
-        guard !loading, commitEditing(), let sheet = activeSheet else { return }
+        guard !loading, commitEditing(), let id = activeSheet?.id,
+              let sheet = preparedForSaving(sheetID: id)?.workbook.sheets.first else { return }
         let suffix = tabSeparated ? "tsv" : "csv"
         exportFile(name: sheet.name, suffix: suffix, title: "Экспорт листа в " + suffix.uppercased(),
                    details: ["В файл войдут заголовки и значения, включая результаты формул. Даты записываются как серийные числа."]) {
@@ -2340,7 +2387,7 @@ final class Workspace {
     }
 
     func exportExcelWorkbook() {
-        guard !loading, sessionTask == nil, commitEditing(), let workbook = project?.workbook, !workbook.sheets.isEmpty else { return }
+        guard !loading, sessionTask == nil, commitEditing(), let workbook = preparedForSaving()?.workbook, !workbook.sheets.isEmpty else { return }
         exportFile(name: workbook.name, suffix: "xlsx", title: "Экспорт книги Excel",
                    details: ["В книгу войдут все листы в порядке проекта, с заголовками и значениями формул."]) {
             try ExcelWorksheetWriting.encode(workbook.sheets)
@@ -2348,7 +2395,8 @@ final class Workspace {
     }
 
     func exportMinitabWorksheet() {
-        guard !loading, commitEditing(), let sheet = activeSheet, let project else { return }
+        guard !loading, commitEditing(), let id = activeSheet?.id,
+              let project = preparedForSaving(sheetID: id), let sheet = project.workbook.sheets.first else { return }
         do { try MinitabWorksheetWriting.validateExport(sheet) }
         catch { self.error = error.localizedDescription; return }
         var details = ["В файл MWX войдут столбцы и константы активного листа."]
@@ -2372,7 +2420,7 @@ final class Workspace {
     }
 
     func exportMinitabProject() {
-        guard !loading, commitEditing(), let project else { return }
+        guard !loading, commitEditing(), let project = preparedForSaving() else { return }
         do { try MinitabProjectWriting.validateExport(project) }
         catch { self.error = error.localizedDescription; return }
         var details = ["Часть ранее проверенных файлов MPX открывалась в Minitab 22.6, но полная совместимость ещё не подтверждена. Сохраните также проект в формате .sigmatab.",
@@ -2752,14 +2800,16 @@ final class Workspace {
         runSession(sessionInput, execDirectory: directory)
     }
 
-    // Alternatives resolve the first matching object number but allocate new IDs across all reports.
+    // Keep existing alternative IDs available when allocating the next model number.
     nonisolated static func alternativeModels(_ runs: [AnalysisRun], sourceID: UUID) throws -> [AnalysisRun] {
         guard let index = runs.firstIndex(where: { $0.id == sourceID }) else {
             throw SigmaError.invalid("Исходный отчёт больше недоступен. Выберите модель заново.")
         }
-        if index == 0 { return runs }
         var ordered = runs
         let source = ordered.remove(at: index)
+        if let number = source.automaticRegressionObjectID {
+            ordered.removeAll { $0.automaticRegressionObjectID == number }
+        }
         ordered.insert(source, at: 0)
         return ordered
     }
@@ -2801,6 +2851,7 @@ final class Workspace {
                                                                            initialRandomState: randomState,
                                                                            execDirectory: execDirectory,
                                                                            workingDirectory: sessionWorkingDirectory,
+                                                                           outputFile: sessionOutputFile,
                                                                            brushedSelections: brushed)
                 try Task.checkCancellation()
                 guard projectID == version, !loading, let current = project?.workbook else { return }
@@ -2818,9 +2869,16 @@ final class Workspace {
                 if next != current {
                     applyWorkbook(next, focus: result.worksheet.id, action: action)
                     if let column = result.lastColumnID { columnToReveal = (result.worksheet.id, column) }
+                } else if result.worksheet.id != inputID {
+                    columnToReveal = nil
+                    activeSheetID = result.worksheet.id
+                    selection = .sheet(result.worksheet.id)
                 }
                 randomState = result.randomState
-                if execDirectory != nil { sessionWorkingDirectory = result.workingDirectory }
+                if execDirectory != nil {
+                    sessionWorkingDirectory = result.workingDirectory
+                    sessionOutputFile = result.outputFile
+                }
                 if !result.history.isEmpty {
                     var usedARIMAIDs = Set(project?.runs.compactMap { $0.automaticARIMA?.objectID } ?? [])
                     var highestARIMAID = max(usedARIMAIDs.max() ?? 0,
@@ -2836,6 +2894,9 @@ final class Workspace {
                         }
                         return run
                     }
+                    if let help = result.history.last(where: { $0.text == "HELP." }) {
+                        sessionHelpRequest = help.id
+                    }
                     project?.sessionHistory += result.history
                     project?.runs += reports
                     var updatedReportID: UUID?
@@ -2850,6 +2911,9 @@ final class Workspace {
                     sessionSummary = "Выполнено команд: \(result.history.count)"
                 } else if result.issue == nil {
                     sessionSummary = "В редакторе нет команд."
+                }
+                if let url = sessionOutputFile, execDirectory != nil {
+                    sessionSummary = [sessionSummary, "OUTFILE → \(url.lastPathComponent)"].compactMap { $0 }.joined(separator: " · ")
                 }
                 sessionIssue = result.issue
                 var exportIssues: [String] = []
@@ -2898,18 +2962,18 @@ final class Workspace {
                 if exported > 0 {
                     sessionSummary = [sessionSummary, "Графиков сохранено: \(exported)"].compactMap { $0 }.joined(separator: " · ")
                 }
-                var savedWorksheets = 0
+                var savedDataFiles = 0
                 for export in result.worksheetExports {
                     try Task.checkCancellation()
                     do {
                         try export.write()
-                        savedWorksheets += 1
+                        savedDataFiles += 1
                     } catch {
                         exportIssues.append("Не удалось сохранить «\(export.destination.lastPathComponent)». \(error.localizedDescription)")
                     }
                 }
-                if savedWorksheets > 0 {
-                    sessionSummary = [sessionSummary, "Листов сохранено: \(savedWorksheets)"].compactMap { $0 }.joined(separator: " · ")
+                if savedDataFiles > 0 {
+                    sessionSummary = [sessionSummary, "Файлов данных сохранено: \(savedDataFiles)"].compactMap { $0 }.joined(separator: " · ")
                 }
                 if !exportIssues.isEmpty {
                     sessionIssue = ([sessionIssue].compactMap { $0 } + exportIssues).joined(separator: "\n")
@@ -2961,6 +3025,16 @@ final class Workspace {
             }
         }
         workbookUndo.setActionName(action)
+        if (workbookUndo.isUndoing || workbookUndo.isRedoing), !worksheetLinkStates.isEmpty {
+            // A restored range or transfer must not inherit a later activation or file stamp.
+            worksheetLinkStates = worksheetLinkStates.filter { address, _ in
+                func link(in book: Workbook) -> WorksheetDataLink? {
+                    book.sheets.first { $0.id == address.sheetID }?.externalLinks.first { $0.id == address.linkID }
+                }
+                guard let restored = link(in: snapshot), restored.enabled else { return false }
+                return restored == link(in: previous)
+            }
+        }
         var next = snapshot
         next.preserveSheetIdentifiers(from: previous)
         brushedSelections = brushedSelections.filter { entry in
@@ -2993,6 +3067,8 @@ final class Workspace {
         sessionSummary = nil
         sessionIssue = nil
         sessionWorkingDirectory = nil
+        sessionOutputFile = nil
+        lockedProject = nil
         projectID = UUID()
         brushedSelections.removeAll()
         analysisRequest = nil

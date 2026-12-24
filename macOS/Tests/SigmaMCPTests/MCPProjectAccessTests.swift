@@ -78,6 +78,34 @@ final class MCPProjectAccessTests: XCTestCase {
         XCTAssertEqual(project.runs.count, 1)
     }
 
+    func testDescribeDistinguishesDatesClocksAndDurationsWithoutChangingSerials() async throws {
+        let id = UUID()
+        let formats: [Column.DateDisplay?] = [.date, .dateTime, .time, .elapsedMinutes, .elapsedHours, nil]
+        var columns = formats.enumerated().map { index, display in
+            Column(id: "C\(index + 1)", name: "Date \(index)", kind: .dateSerial, values: [.number(0.5)], dateDisplay: display)
+        }
+        columns[1].isHidden = true
+        columns.append(Column(id: "C7", name: "Number", kind: .numeric, values: [.number(1)]))
+        let sheet = Worksheet(id: 1, name: "Sheet", rowCount: 1, columns: columns)
+        let project = SigmaProject(workbook: Workbook(name: "Book", sheets: [sheet]))
+        let access = MCPProjectAccess(projectID: id, sheetID: 1, canRun: false) {
+            (id, project)
+        } publish: { _, _ in XCTFail("Reading must not publish results") }
+        let description = await access.call(try call("describe_project", ["projectId": id.uuidString]))
+        let info = try object(description.body)
+        let summary = try XCTUnwrap((info["sheets"] as? [[String: Any]])?.first)
+        let visible = try XCTUnwrap(summary["columns"] as? [[String: String]])
+        let ids = visible.compactMap { $0["id"] }
+        XCTAssertEqual(ids, ["C1", "C3", "C4", "C5", "C6", "C7"])
+        XCTAssertEqual(visible.map { $0["dateDisplay"] }, ["date", "time", "elapsedMinutes", "elapsedHours", "dateTime", nil])
+        let page = await access.call(try call("read_range", [
+            "projectId": id.uuidString, "sheetId": 1, "columns": ids, "startRow": 1, "rowCount": 1
+        ]))
+        let result = try object(page.body)
+        XCTAssertEqual(result["rows"] as? [[Double]], [[0.5, 0.5, 0.5, 0.5, 0.5, 1]])
+        XCTAssertEqual(result["revision"] as? String, try XCTUnwrap(info["revision"] as? String))
+    }
+
     func testReadRangeLimitsAndHiddenColumns() async throws {
         let id = UUID()
         let names = (1...21).map { "C\($0)" }

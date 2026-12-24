@@ -2,7 +2,8 @@ import SigmaCore
 import SwiftUI
 
 struct TimeSeriesPlotFields: View {
-    struct Form {
+    struct Form: Codable, Equatable {
+        var primaryID: String?
         var additionalSeries = Set<String>()
         var grouping = [String?](repeating: nil, count: 3)
         var panels = [String?](repeating: nil, count: 3)
@@ -19,13 +20,36 @@ struct TimeSeriesPlotFields: View {
             return settings
         }()
 
+        mutating func sanitize(for sheet: Worksheet) {
+            let all = Set(sheet.columns.map(\.id))
+            let values = Set(sheet.columns.filter { $0.kind != .text }.map(\.id))
+            if let primaryID, !values.contains(primaryID) { self.primaryID = nil }
+            additionalSeries.formIntersection(values)
+            secondary.formIntersection(values)
+            grouping = Self.sanitizeSlots(grouping, allowed: all)
+            panels = Self.sanitizeSlots(panels, allowed: all)
+            axis.sanitize(for: sheet)
+        }
+
+        private static func sanitizeSlots(_ slots: [String?], allowed: Set<String>) -> [String?] {
+            var seen = Set<String>()
+            return slots.map { value -> String? in
+                guard let id = value, allowed.contains(id), seen.insert(id).inserted else { return nil }
+                return id
+            }
+        }
+
         func run(primary: Column, in sheet: Worksheet, subset: TimeSeriesPlot.Subset?,
                  cancellation: () throws -> Void) throws -> AnalysisRun {
+            guard primaryID == nil || primaryID == primary.id else {
+                throw SigmaError.invalid("Выберите основной ряд повторно.")
+            }
             let additional = sheet.columns.filter { $0.id != primary.id && $0.kind != .text && additionalSeries.contains($0.id) }
             func selected(_ ids: [String?]) -> [Column] {
                 ids.compactMap { id in sheet.columns.first { $0.id == id } }
             }
             var settings = options
+            settings.secondaryY = nil
             settings.timeAxis = try axis.axis(in: sheet)
             if settings.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 settings.title = "График временного ряда"
@@ -34,7 +58,7 @@ struct TimeSeriesPlotFields: View {
             let length = plotted.map(\.dataRowCount).max() ?? 0
             let inRange = subset.map { TimeSeriesPlot.Subset(include: $0.include, rows: $0.rows.filter { $0 <= length }) }
             settings.preserveGaps = settings.preserveGaps && inRange != nil
-            if settings.layout == .overlay {
+            if settings.layout == .overlay, plotted.count > 1 {
                 let ids = plotted.map(\.id).filter { secondary.contains($0) }
                 if !ids.isEmpty {
                     let title = secondaryTitle.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -136,7 +160,11 @@ struct TimeSeriesPlotFields: View {
         ForEach(selection.wrappedValue.indices, id: \.self) { index in
             Picker("\(name) \(index + 1)", selection: selection[index]) {
                 Text("Выберите столбец").tag(String?.none)
-                ForEach(sheet.columns) { column in
+                ForEach(sheet.columns.filter { column in
+                    !selection.wrappedValue.indices.contains { other in
+                        other != index && selection.wrappedValue[other] == column.id
+                    }
+                }) { column in
                     Text("\(column.id)  \(column.name)").tag(Optional(column.id))
                 }
             }

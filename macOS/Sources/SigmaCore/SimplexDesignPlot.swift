@@ -11,6 +11,7 @@ enum SimplexDesignPlot {
         var allTriplets = false
         var panels: Bool?
         var allLevels = false
+        var processPlot = false
         var allAmounts = false
         var processIDs: [String]?
         var amountID: String?
@@ -65,6 +66,12 @@ enum SimplexDesignPlot {
               observedAmount == nil || amountColumn?.kind == .numeric,
               options.labelID == nil || labelColumn != nil else { throw invalid }
 
+        if options.processPlot {
+            guard processes.count == 3, processColumns.allSatisfy({ $0.kind == .numeric || $0.kind == .text }),
+                  Set((componentColumns + processColumns).map(\.dataRowCount)).count == 1 else {
+                throw SigmaError.invalid("Для %SIMPROC нужны три двухуровневых фактора той же длины, что и компоненты смеси.")
+            }
+        }
         let levels = try processColumns.map { column -> [Cell] in
             let unique = Set(column.values.filter { $0 != .missing })
             guard unique.count == 2 else { throw invalid }
@@ -87,6 +94,12 @@ enum SimplexDesignPlot {
               totals.allSatisfy({ $0.isFinite && $0 > 0 }), referenceTotal.isFinite, referenceTotal > 0,
               amount != nil || totals.count == 1,
               requested == nil || amount == nil || totals == [1] || Set(totals) == Set(amountValues) else { throw invalid }
+        if options.processPlot {
+            guard totals.count == 1 else { throw invalid }
+            if let upper = options.upper {
+                guard upper.allSatisfy({ $0 > 0 }), upper.reduce(0, +) > referenceTotal else { throw invalid }
+            }
+        }
         let layout = known
         let region = try MixturePlotRegion(components: components, fallbackLower: Array(repeating: 0.0, count: count),
                                            layout: layout, total: referenceTotal, lower: options.lower, upper: options.upper,

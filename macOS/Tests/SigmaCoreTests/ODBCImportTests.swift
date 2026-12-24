@@ -2,6 +2,53 @@ import XCTest
 @testable import SigmaCore
 
 final class ODBCImportTests: XCTestCase {
+    func testRelativeFileDSNUsesExecFolderEvenWithoutTrailingSlash() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = root.appendingPathComponent("Exec folder", isDirectory: false)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+        let file = folder.appendingPathComponent("input.dsn")
+        try Data().write(to: root.appendingPathComponent("input.dsn"))
+        try Data().write(to: file)
+        let request = try ODBCSession.Connection("FILEDSN=input.dsn;", relativeTo: folder)
+        guard case let .attributes(attributes, url, _) = request.target else { return XCTFail("Expected FILEDSN") }
+        XCTAssertEqual(url?.path, file.standardizedFileURL.path)
+        XCTAssertEqual(attributes.first?.1, file.standardizedFileURL.path)
+        XCTAssertEqual(request.replaySource, "FILEDSN={\(file.standardizedFileURL.path)};")
+        try files.removeItem(at: file)
+        XCTAssertThrowsError(try ODBCSession.Connection("FILEDSN=input.dsn;", relativeTo: folder))
+    }
+
+    func testFileDSNHistoryReopensOriginalSourceAfterDirectoryChange() throws {
+        guard let path = ProcessInfo.processInfo.environment["CRAFT_ODBC_FILE_DSN"] else {
+            throw XCTSkip("CRAFT_ODBC_FILE_DSN is not set")
+        }
+        let file = URL(fileURLWithPath: path)
+        let book = try DelimitedWorkbook.read(Data("X\n42\n".utf8), name: "Replay")
+        let command = #"""
+            ODBC;
+            CONNECT "FILEDSN={\#(file.lastPathComponent)};";
+            SQLSTRING "SELECT run FROM ""Process data"" WHERE run = 2";
+            COLUMNS 2.
+            """#
+        let id = book.sheets[0].id
+        let first = try SessionCommands.execute(command, workbook: book, sheetID: id,
+                                                execDirectory: file.deletingLastPathComponent())
+        XCTAssertNil(first.issue)
+        var project = SigmaProject(workbook: first.workbook)
+        project.sessionHistory = first.history
+        let saved = try SigmaProject.decode(project.encode())
+        let replay = try XCTUnwrap(saved.sessionHistory.first?.text)
+        let other = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: other) }
+        let result = try SessionCommands.execute(replay, workbook: saved.workbook, sheetID: id, execDirectory: other)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.history.count, 1)
+        XCTAssertEqual(result.worksheet.columns.map(\.values), [[.number(42)], [.number(2)]])
+    }
+
     func testFileDSNEncodingsAndIncompleteUTF16() throws {
         let source = "[ODBC]\r\nDriver = Example\r\n"
         XCTAssertEqual(try ODBCImport.fileDriver(Data(source.utf8)), "Example")
@@ -44,6 +91,24 @@ final class ODBCImportTests: XCTestCase {
         XCTAssertThrowsError(try ODBCImport.append(Array(repeating: incoming, count: 2_049), to: &sheet))
         XCTAssertEqual(sheet, unchanged)
     }
+    func testODBCColumnNamesPreserveUTF8AcrossBufferBoundary() throws {
+        guard ProcessInfo.processInfo.environment["CRAFT_ODBC_FIXTURE"] == "1" else {
+            throw XCTSkip("CRAFT_ODBC_FIXTURE is not set")
+        }
+        let request = try ODBCSession.Connection("DSN=CraftFixture;", relativeTo: nil)
+        let names = [1023, 1024, 1300].map { String(repeating: "a", count: $0 - 2) + "Я" }
+        let fields = names.enumerated().map { "\($0.offset) AS \"\($0.element)\"" }
+        let columns = try ODBCImport.readSession("SELECT " + fields.joined(separator: ", "),
+                                                 connection: request, cancellation: {})
+        XCTAssertEqual(columns.map(\.name), names)
+        XCTAssertEqual(columns.map(\.values), [[.number(0)], [.number(1)], [.number(2)]])
+        for length in [32_767, 65_537, 66_836] {
+            let alias = String(repeating: "a", count: length)
+            XCTAssertThrowsError(try ODBCImport.readSession("SELECT 1 AS \"\(alias)\"",
+                                                           connection: request, cancellation: {}))
+        }
+    }
+
     func testODBCSessionCommandAndExecRefreshColumns() throws {
         guard ProcessInfo.processInfo.environment["CRAFT_ODBC_FIXTURE"] == "1" else {
             throw XCTSkip("CRAFT_ODBC_FIXTURE is not set")

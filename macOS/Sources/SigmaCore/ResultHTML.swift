@@ -48,6 +48,10 @@ public enum ResultHTML {
         try append("<!doctype html><html lang=\"ru\"><head><meta charset=\"utf-8\"><title>Результат</title></head><body>\n")
         for block in blocks {
             switch block {
+            case .preformatted(let value):
+                try append("<pre style=\"overflow-x:auto\"><span>")
+                try appendEscaped(value)
+                try append("</span></pre>\n")
             case .text(let value):
                 try append("<p style=\"white-space:pre-wrap\">")
                 try appendEscaped(value)
@@ -103,7 +107,9 @@ public enum ResultHTML {
                     throw SigmaError.invalid("Не удалось прочитать PNG графика.")
                 }
                 remainingPixels -= width * height
-                try append("<img alt=\"График\" src=\"data:image/png;base64," + data.base64EncodedString() + "\">\n")
+                // Writer ignores max-width. Match the 6.5-inch RTF print area at 96 dpi.
+                let layout = "width:auto;max-width:100%;height:auto;aspect-ratio:\(width)/\(height)"
+                try append("<img alt=\"График\" width=\"\(min(width, 624))\" style=\"\(layout)\" src=\"data:image/png;base64," + data.base64EncodedString() + "\">\n")
             }
         }
         try append("</body></html>\n")

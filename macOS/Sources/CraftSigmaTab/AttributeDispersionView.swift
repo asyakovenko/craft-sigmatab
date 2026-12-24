@@ -5,6 +5,7 @@ import SwiftUI
 struct AttributeDispersionView: View {
     let result: AttributeDispersion
     let accent: Color
+    @Environment(\.workspacePrintLayout) private var isPrinting
 
     private var chartTitle: String {
         result.model == .binomial ? "Биномиальный вероятностный график" : "Пуассоновский вероятностный график"
@@ -35,7 +36,7 @@ struct AttributeDispersionView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: isPrinting ? 7 : 13) {
             Label(summary.title, systemImage: summary.symbol)
                 .font(.headline)
                 .foregroundStyle(summary.color)
@@ -104,7 +105,7 @@ struct AttributeDispersionView: View {
             }
         }
         .accessibilityLabel(chartTitle)
-        .frame(height: 235)
+        .frame(height: isPrinting ? 190 : 235)
     }
 
     @ChartContentBuilder

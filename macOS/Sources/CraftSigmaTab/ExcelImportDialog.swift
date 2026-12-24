@@ -34,7 +34,7 @@ struct ExcelImportDialog: View {
                                     .accessibilityLabel("Импортировать лист \(option.name)")
                                 Spacer()
                                 if option.lastRow > 0 {
-                                    Text("\(option.lastRow) строк · \(option.columnCount) столбцов")
+                                    Text("Строк: \(option.lastRow) · Столбцов: \(option.columnCount)")
                                 } else {
                                     Text("Пустой лист")
                                 }

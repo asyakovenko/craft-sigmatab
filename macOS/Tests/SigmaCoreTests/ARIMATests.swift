@@ -108,6 +108,10 @@ final class ARIMATests: XCTestCase {
         XCTAssertNil(silent.issue)
         XCTAssertEqual(silent.workbook, original)
         XCTAssertTrue(silent.reports.isEmpty)
+        let global = try SessionCommands.execute("BRIEF 0.\nARIMA 1 0 0 C1 C4.", workbook: original, sheetID: original.sheets[0].id)
+        XCTAssertNil(global.issue)
+        XCTAssertEqual(global.workbook, silent.workbook)
+        XCTAssertTrue(global.reports.isEmpty)
     }
 
     private func sample(_ name: String) throws -> Workbook {

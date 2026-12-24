@@ -53,7 +53,9 @@ public struct Summary: Sendable {
     public let missing: Int
     public let mean: Double
     public let stdev: Double?
+    public let lowerQuartile: Double
     public let median: Double
+    public let upperQuartile: Double
     public let min: Double
     public let max: Double
     public var se: Double? { stdev.map { $0 / sqrt(Double(count)) } }
@@ -61,7 +63,8 @@ public struct Summary: Sendable {
     public var metrics: [AnalysisMetric] {
         var values = [
             AnalysisMetric("Наблюдения (N)", Double(count)), AnalysisMetric("Пропуски", Double(missing)),
-            AnalysisMetric("Среднее", mean), AnalysisMetric("Медиана", median),
+            AnalysisMetric("Среднее", mean), AnalysisMetric("Первый квартиль (Q1)", lowerQuartile),
+            AnalysisMetric("Медиана", median), AnalysisMetric("Третий квартиль (Q3)", upperQuartile),
             AnalysisMetric("Минимум", min), AnalysisMetric("Максимум", max)
         ]
         if let stdev { values.append(AnalysisMetric("Стандартное отклонение", stdev)) }
@@ -130,7 +133,8 @@ public enum Statistics {
         let deviation = n > 1 ? sqrt(try sampleVariance(valid, center: average)) : nil
         let midpoint = sorted[(n - 1) / 2] / 2 + sorted[n / 2] / 2
         return Summary(count: n, missing: data.count - n, mean: average, stdev: deviation,
-                       median: midpoint, min: first, max: last)
+                       lowerQuartile: empiricalPercentile(0.25, in: sorted), median: midpoint,
+                       upperQuartile: empiricalPercentile(0.75, in: sorted), min: first, max: last)
     }
 
     public static func oneSample(_ data: [Double?], null: Double, confidence: Double = 0.95,

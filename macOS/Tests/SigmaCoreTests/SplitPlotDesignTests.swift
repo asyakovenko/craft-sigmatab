@@ -2,6 +2,36 @@ import XCTest
 @testable import SigmaCore
 
 final class SplitPlotDesignTests: XCTestCase {
+    func testAnalysisRespectsStoredDesignAndRejectsBlocks() throws {
+        var book = Workbook(name: "DOE", sheets: [])
+        let id = try book.addSheet(name: "Original")
+        let command = "SPFA;\nRESPONSE C8;\nFACTOR C6-C7;\nHTCHANGE C6;\nWPID C5;\nTERMS C6 C7 C6*C7."
+        for blocked in [false, true] {
+            let option = blocked ? "RBLOCK;\n" : ""
+            let plan = try SessionCommands.execute("SPDESIGN 2 1;\nWREPLICATES 2;\n\(option)DESIGN.",
+                                                   workbook: book, sheetID: id)
+            XCTAssertNil(plan.issue)
+            var sheet = plan.worksheet
+            sheet.columns.append(Column(id: "C8", name: "Strength", kind: .numeric,
+                                        values: [10.0, 14, 20, 27, 12, 15, 23, 29].map(Cell.number)))
+            let input = Workbook(name: "Design", sheets: [sheet])
+            let result = try SessionCommands.execute(command, workbook: input, sheetID: sheet.id)
+            if blocked {
+                XCTAssertTrue(result.issue?.contains("блок") == true, result.issue ?? "")
+                XCTAssertEqual(result.worksheet, sheet)
+            } else {
+                XCTAssertNil(result.issue)
+                for (old, new) in [("HTCHANGE C6", "HTCHANGE C7"), ("WPID C5", "WPID C1"),
+                                   ("C8", "C2"), ("C6*C7", "C6*C6"), ("C8;", "C8;\nCOVARIATE C2;")] {
+                    let bad = try SessionCommands.execute(command.replacingOccurrences(of: old, with: new),
+                                                          workbook: input, sheetID: sheet.id)
+                    XCTAssertNotNil(bad.issue)
+                    XCTAssertEqual(bad.worksheet, sheet)
+                }
+            }
+        }
+    }
+
     func testQuickDesignStrengthAndRoundTrip() throws {
         var workbook = Workbook(name: "Strength", sheets: [])
         let sourceID = try workbook.addSheet(name: "Original", columns: [
