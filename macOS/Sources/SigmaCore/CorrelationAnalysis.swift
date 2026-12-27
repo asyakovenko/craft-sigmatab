@@ -65,7 +65,9 @@ enum CorrelationAnalysis {
                            groupCount: values.count, cancellation: cancellation).sums
     }
 
-    private static func centered(_ values: [Double]) throws -> [Double] {
+    // Subtract a sample value before scaling. The raw mean can round to a
+    // data point even when the small differences between points are exact.
+    static func centered(_ values: [Double]) throws -> [Double] {
         let anchor = values[0]
         var differences = values.map { $0 - anchor }
         if differences.contains(where: { !$0.isFinite }) {

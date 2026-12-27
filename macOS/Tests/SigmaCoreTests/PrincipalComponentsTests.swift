@@ -96,6 +96,103 @@ final class PrincipalComponentsTests: XCTestCase {
         XCTAssertTrue(conflicting.reports.isEmpty)
     }
 
+    func testCenteringKeepsTheFractionalMeanAcrossSharedAnalyses() throws {
+        func sample(_ origin: Double) -> [Column] {
+            [[0, 4, 12, 24, 40, 2, 26], [0, 6, 16, 32, 54, 24, 2], [0, 8, 24, 48, 22, 12, 20]].enumerated().map { j, v in
+                Column(id: "C\(j + 1)", name: "x\(j)", kind: .numeric,
+                       values: v.map { .number(Double($0) + (j == 1 ? -origin : origin)) })
+            }
+        }
+        let base = sample(0), shifted = sample(1e16)
+        for matrix in PrincipalComponents.Matrix.allCases {
+            let reference = try PrincipalComponents.fit(base, matrix: matrix)
+            let result = try PrincipalComponents.fit(shifted, matrix: matrix)
+            assertValues(result.spectrum.map(\.eigenvalue), reference.spectrum.map(\.eigenvalue))
+            assertValues(result.observations.compactMap(\.distance), reference.observations.compactMap(\.distance))
+            if matrix == .correlation {
+                assertValues(result.observations.flatMap(\.scores), reference.observations.flatMap(\.scores))
+            }
+            var options = FactorAnalysis.Options()
+            options.matrix = matrix
+            options.count = 2
+            let factors = try FactorAnalysis.fit(shifted, options: options)
+            assertValues(factors.communalities, try FactorAnalysis.fit(base, options: options).communalities)
+            let alpha = try XCTUnwrap(ItemAnalysis.fit(shifted, standardized: matrix == .correlation).alpha)
+            let expected = try XCTUnwrap(ItemAnalysis.fit(base, standardized: matrix == .correlation).alpha)
+            XCTAssertEqual(alpha, expected, accuracy: 1e-12)
+        }
+    }
+
+    func testMPXPreservesMultivariateResultsAndDisplayChoices() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X,Y,Z\n1,2,4\n2,6,9\n3,1,7\n4,4,8\n5,3,7\n6,4,10\n7,5,11\n8,10,8\n".utf8), name: "Study")
+        let response = try SessionCommands.execute("""
+            PCA C1-C3;
+              NCOMP 2;
+              GSCREE.
+            FACTOR C1-C3;
+              NFACTORS 2;
+              VMAX;
+              SORT 0.1;
+              BRIEF 2;
+              GLOADING.
+            ITEMANALYSIS C1-C3;
+              STANDARDIZE;
+              RALPHA;
+              ROMIT;
+              GMATRIX.
+            CLUOBS C1-C3;
+              COMPLETE;
+              NUMBER 2;
+              DENDOGRAM.
+            CLUVARS C1-C3;
+              NUMBER 2;
+              BRIEF 1.
+            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(response.issue)
+        XCTAssertEqual(response.reports.count, 5)
+        var project = SigmaProject(workbook: response.workbook, runs: response.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let warning = MinitabProjectWriting.graphSummaryWarning(for: project) ?? ""
+            for method in ["ITEMANALYSIS", "CLUOBS", "FACTOR", "PCA"] { XCTAssertTrue(warning.contains(method)) }
+            XCTAssertFalse(warning.contains("CLUVARS"))
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 5)
+            for (saved, original) in zip(project.runs, response.reports) {
+                XCTAssertEqual(saved.inputs, original.inputs)
+                XCTAssertEqual(saved.parameters, original.parameters)
+                XCTAssertEqual(saved.principalComponents, original.principalComponents)
+                XCTAssertEqual(saved.principalComponentsPlot, original.principalComponentsPlot)
+                XCTAssertEqual(saved.factorAnalysis, original.factorAnalysis)
+                XCTAssertEqual(saved.factorPlot, original.factorPlot)
+                XCTAssertEqual(saved.factorDetail, original.factorDetail)
+                XCTAssertEqual(saved.factorSorted, original.factorSorted)
+                XCTAssertEqual(saved.factorCutoff, original.factorCutoff)
+                XCTAssertEqual(saved.itemAnalysis, original.itemAnalysis)
+                XCTAssertEqual(saved.clustering, original.clustering)
+                XCTAssertNil(saved.minitabTables)
+                XCTAssertEqual(project.isOutdated(saved), stale)
+                let text = try ResultOutputExport.plainText(saved)
+                if original.itemAnalysis != nil {
+                    XCTAssertTrue(text.contains("Альфа Кронбаха") && text.contains("Исключение одного пункта"))
+                    XCTAssertFalse(text.contains("Корреляционная матрица"))
+                } else if let groups = original.clustering {
+                    XCTAssertTrue(text.contains("Шаги объединения"))
+                    XCTAssertEqual(text.contains("Итоговое разбиение"), groups.display.detail == 2)
+                } else if original.factorAnalysis != nil {
+                    XCTAssertTrue(text.contains("Varimax") && text.contains("Общность"))
+                } else {
+                    XCTAssertTrue(text.contains("PC1") && text.contains("Собственное значение"))
+                }
+            }
+        }
+    }
+
     func testSingularAndConstantInputs() throws {
         let workbook = try DelimitedWorkbook.read(Data("X,Y,Z\n1,2,6\n2,4,6\n3,6,6\n".utf8), name: "PCA")
         let columns = try XCTUnwrap(workbook.sheets.first).columns

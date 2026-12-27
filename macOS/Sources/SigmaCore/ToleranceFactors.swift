@@ -34,25 +34,46 @@ enum ToleranceFactors {
     }
 
     static func betaProbability(_ x: Double, a: Int, b: Int) throws -> Double {
+        try betaProbability(x, a: Double(a), b: Double(b))
+    }
+
+    static func betaProbability(_ x: Double, a: Double, b: Double) throws -> Double {
         if x <= 0 { return 0 }
         if x >= 1 { return 1 }
-        if a == 1 { return -expm1(Double(b) * log1p(-x)) }
-        if b == 1 { return exp(Double(a) * log(x)) }
-        if a + b < 1_000_000 || min(a, b) < 2048 {
-            return try StudentT.regularizedBeta(x, a: Double(a), b: Double(b))
-        }
+        if a == 1 { return -expm1(b * log1p(-x)) }
+        if b == 1 { return exp(a * log(x)) }
+        return try StudentT.regularizedBeta(x, a: a, b: b)
+    }
+
+    static func centeredBetaProbability(_ x: Double, a: Double, b: Double) -> Double? {
+        guard a + b >= 100_000, min(a, b) >= 2048 else { return nil }
         // Integrate the density relative to its mode to avoid subtracting large log-gammas.
-        let left = Double(a - 1), right = Double(b - 1), total = left + right
+        let left = a - 1, right = b - 1, total = left + right
         let mode = left / total, complement = right / total
         let scale = sqrt(mode * complement / total)
         let z = (x - mode) / scale
-        if z <= -12 { return 0 }
-        if z >= 12 { return 1 }
+        // Outside the central region the continued fraction converges and preserves small tails.
+        guard abs(z) <= 8 else { return nil }
         func density(_ t: Double) -> Double {
             exp(left * logOnePlusMinus(t * scale / mode) + right * logOnePlusMinus(-t * scale / complement))
         }
         let normalizer = integral(-12, 0, density) + integral(0, 12, density)
         return z < 0 ? integral(-12, z, density) / normalizer : 1 - integral(z, 12, density) / normalizer
+    }
+
+    // Survival of a large-shape unit-scale gamma at shape + z * sqrt(shape).
+    static func centeredGammaTail(shape: Double) -> (Double) -> Double {
+        let scale = sqrt(shape)
+        func density(_ x: Double) -> Double {
+            let u = x / scale
+            return exp(shape * logOnePlusMinus(u) - log1p(u))
+        }
+        let total = integral(-12, 0, density) + integral(0, 12, density)
+        return { z in
+            if z >= 12 { return 0 }
+            if z <= -12 { return 1 }
+            return z < 0 ? 1 - integral(-12, z, density) / total : integral(z, 12, density) / total
+        }
     }
 
     // The predicate changes from false to true within the bracket.
@@ -96,18 +117,12 @@ enum ToleranceFactors {
             // This keeps the quadrature on the scale of the distribution's width.
             if count >= 1_000_000 {
                 let shape = df / 2, scale = sqrt(shape)
-                func density(_ x: Double) -> Double {
-                    let u = x / scale
-                    return exp(shape * logOnePlusMinus(u) - log1p(u))
-                }
-                let total = integral(-12, 0, density) + integral(0, 12, density)
+                let tail = centeredGammaTail(shape: shape)
                 return { k in
                     guard k > 0 else { return 0 }
                     return evaluation.reduce(0) { sum, point in
                         let x = scale * (point.0 / (k * k) - 1)
-                        let tail = x >= 12 ? 0 : x <= -12 ? 1 :
-                            x < 0 ? 1 - integral(-12, x, density) / total : integral(x, 12, density) / total
-                        return sum + point.1 * tail
+                        return sum + point.1 * tail(x)
                     }
                 }
             }

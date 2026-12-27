@@ -3,6 +3,40 @@ import XCTest
 @testable import SigmaCore
 
 final class MinitabStoredModelTests: XCTestCase {
+    func testNativeExportBlocksOnlySelectedLiveLinearModels() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y\n1,4\n2,6\n3,7\n4,10\n5,12\n6,11\n".utf8), name: "Study")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let result = try SessionCommands.execute("REGRESS;\nRESPONSE C2;\nCONTINUOUS C1;\nTERMS C1.",
+                                                 workbook: book, sheetID: sheet.id)
+        let run = try XCTUnwrap(result.reports.first)
+        let project = SigmaProject(workbook: result.workbook, runs: [run])
+        let updated = result.worksheet
+        XCTAssertThrowsError(try MinitabWorksheetWriting.fileContents(updated, runs: [run], manualFormulas: false)) {
+            XCTAssertTrue($0.localizedDescription.contains("Predict"))
+        }
+        XCTAssertThrowsError(try MinitabProjectWriting.fileContents(project)) {
+            XCTAssertTrue($0.localizedDescription.contains("Predict"))
+        }
+        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(project))
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        XCTAssertNoThrow(try MinitabWorksheetWriting.encode(updated))
+        var stale = project
+        stale.workbook.sheets[0].dataRevision = UUID()
+        XCTAssertNoThrow(try MinitabProjectWriting.fileContents(stale))
+        let commands = ["WSAVE 'Study'.", "WSAVE 'Study';\nFTYPE;\nU8CSV.", "WSAVE 'Study';\nFTYPE;\nXLSX."]
+        for (index, command) in commands.enumerated() {
+            let output = try SessionCommands.execute(command, workbook: result.workbook, sheetID: sheet.id,
+                                                     availableModels: [run], execDirectory: FileManager.default.temporaryDirectory)
+            if index == 0 {
+                XCTAssertTrue(output.issue?.contains("Predict") == true)
+                XCTAssertTrue(output.worksheetExports.isEmpty)
+            } else {
+                XCTAssertNil(output.issue)
+                XCTAssertEqual(output.worksheetExports.count, 1)
+            }
+        }
+    }
+
     func testOriginalCreditSurveyPreservesBothModelsAndTheirCovariance() throws {
         let project = try open("CreditSurvey.MWX", folder: "MINITAB_LOGISTIC_SAMPLES")
         XCTAssertEqual(project.runs.map(\.title), ["Модель Minitab · American Express", "Модель Minitab · MasterCard"])

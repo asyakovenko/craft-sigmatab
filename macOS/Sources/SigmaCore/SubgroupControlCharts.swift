@@ -74,15 +74,17 @@ extension ControlCharts {
             let baseline = settings.estimation.map { selection in
                 data.enumerated().map { selection.uses($0.offset + 1) ? $0.element : nil }
             } ?? data
-            let center = try options.historicalMean ?? Statistics.center(Statistics.observations(baseline))
+            let (origin, center) = try location(observed, baseline: Statistics.observations(baseline),
+                                                historicalMean: options.historicalMean)
             let sigma = try options.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(baseline,
                 method: settings.singletonEstimate, span: settings.span, correction: settings.unbiasSigma, cancellation: cancellation).sigma
-            let bounds = try limits(center, sigma, settings.width)
+            let bounds = try limits(center, sigma, settings.width, origin: origin)
             let samples = subgroups.map { group in
-                Sample(value: group.values.first, label: group.label, size: group.values.count,
+                Sample(value: group.values.first.map { $0 - origin }, label: group.label, size: group.values.count,
                        limits: group.values.isEmpty ? nil : bounds, sd: sigma)
             }
-            result = ControlChartResult(series: [series(.mean, samples, tests: settings.tests, testLengths: settings.testLengths)],
+            result = ControlChartResult(series: [series(.mean, samples, tests: settings.tests,
+                                                       testLengths: settings.testLengths, origin: origin)],
                                         observations: observed.count, missing: count - observed.count, sigma: sigma)
         } else {
             result = try self.subgroups(subgroups, cells: count * columns.count, dispersion: dispersion,

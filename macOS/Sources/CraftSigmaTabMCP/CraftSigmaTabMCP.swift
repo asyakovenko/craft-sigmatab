@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import SigmaMCP
 
@@ -20,9 +21,32 @@ enum CraftSigmaTabMCP {
         let session = MCPStdioSession(serverVersion: version, call: client.call) { response in
             try FileHandle.standardOutput.write(contentsOf: response + Data([0x0A]))
         }
-        while let line = readLine() {
-            await session.receive(Data(line.utf8))
+        var line = Data()
+        // Keep room for CR and one excess byte. Discard the rest through LF without parsing a truncated request.
+        let capacity = MCPStdioSession.maxRequestBytes + 2
+        var buffer = Data(count: 8192)
+        let newline = Data([10])
+        while true {
+            // Read only what is available. The client can wait for a reply with stdin still open.
+            let count = buffer.withUnsafeMutableBytes { Darwin.read(STDIN_FILENO, $0.baseAddress, $0.count) }
+            if count < 0 {
+                if errno == EINTR { continue }
+                await session.close()
+                Foundation.exit(1)
+            }
+            if count == 0 { break }
+            var chunk = buffer[..<count]
+            while !chunk.isEmpty {
+                let end = chunk.range(of: newline)?.lowerBound ?? chunk.endIndex
+                line.append(chunk[..<end].prefix(capacity - line.count))
+                guard end < chunk.endIndex else { break }
+                if line.last == 13 { line.removeLast() }
+                await session.receive(line)
+                line.removeAll(keepingCapacity: true)
+                chunk = chunk[(end + 1)...]
+            }
         }
+        if !line.isEmpty { await session.receive(line) }
         await session.close()
     }
 }

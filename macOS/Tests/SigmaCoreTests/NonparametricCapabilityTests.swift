@@ -2,6 +2,20 @@ import XCTest
 @testable import SigmaCore
 
 final class NonparametricCapabilityTests: XCTestCase {
+    func testCapabilityIndicesDoNotRoundInterpolatedPercentilesBeforeSubtracting() throws {
+        for origin in [0.0, 1e16, -1e16] {
+            let values = [0.0, 14, 28, 2, 16, 30, 4].map { Cell.number(origin + $0) }
+            let column = Column(id: "C1", name: "Run", kind: .numeric, values: values)
+            let result = try NonparametricCapability.fit([column],
+                options: .init(lower: origin + 4, upper: origin + 38, tolerance: 1))
+            XCTAssertEqual(try XCTUnwrap(result.cnp), 1.7486297732105007, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(result.cnpl), 0.9038813167795737, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(result.cnpu), 2.8638263861906705, accuracy: 1e-12)
+            XCTAssertEqual(result.cnpk, result.cnpl)
+            XCTAssertEqual(result.stdev, sqrt(3128.0 / 21), accuracy: 1e-12)
+        }
+    }
+
     func testPublishedPulpBrightnessAndObservedInterval() throws {
         let folder = ProcessInfo.processInfo.environment["MINITAB_NONPARAMETRIC_CAPABILITY_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/nonparametric-capability"

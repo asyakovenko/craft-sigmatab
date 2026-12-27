@@ -214,7 +214,7 @@ public enum ContinuousDistribution: String, CaseIterable, Codable, Sendable {
                 if x < 0 { return 0 }
                 if x == 0 { return a == 1 ? 1 : (a < 1 ? .infinity : 0) }
                 let logRatio = log(x) + log(first) - log(second)
-                let normalizer = lgamma(a + b) - lgamma(a) - lgamma(b)
+                let normalizer = StudentT.logBetaNormalizer(a, b)
                 let logShape = logRatio <= 0 ? a * logRatio : -b * logRatio
                 return exp(normalizer + logShape - (a + b) * log1p(exp(-abs(logRatio))) - log(x))
             }
@@ -225,13 +225,14 @@ public enum ContinuousDistribution: String, CaseIterable, Codable, Sendable {
                 let z = small / (1 + small)
                 return try ChiSquare.poissonMixture(mean: third / 2) { k in
                     let shape = a + Double(k)
+                    // Complement the probability when that loses fewer digits than forming 1 - z.
                     if logRatio <= 0 {
                         let lower = try StudentT.regularizedBeta(z, a: shape, b: b)
-                        if !upper || lower <= 0.5 || 1 - z == 1 { return upper ? 1 - lower : lower }
+                        if !upper || 1 - lower >= z || 1 - z == 1 { return upper ? 1 - lower : lower }
                         return try StudentT.regularizedBeta(1 - z, a: b, b: shape)
                     }
                     let right = try StudentT.regularizedBeta(z, a: b, b: shape)
-                    if upper || right <= 0.5 || 1 - z == 1 { return upper ? right : 1 - right }
+                    if upper || 1 - right >= z || 1 - z == 1 { return upper ? right : 1 - right }
                     return try StudentT.regularizedBeta(1 - z, a: shape, b: b)
                 }
             }
@@ -241,7 +242,7 @@ public enum ContinuousDistribution: String, CaseIterable, Codable, Sendable {
             if verb == "PDF" {
                 let r = abs(x) / sqrt(first)
                 let logTerm = r > 1 ? 2 * log(r) + log1p(1 / r / r) : log1p(r * r)
-                return exp(lgamma((first + 1) / 2) - lgamma(first / 2) - (log(first) + log(Double.pi)) / 2 - (first + 1) / 2 * logTerm)
+                return exp(StudentT.logBetaNormalizer(first / 2, 0.5) - log(first) / 2 - (first + 1) / 2 * logTerm)
             }
             if verb == "CDF" {
                 return second == 0 ? try StudentT.survival(-x, df: first) : try StudentT.noncentralTail(x, df: first, delta: second, upper: false)
@@ -387,7 +388,7 @@ public enum ContinuousDistribution: String, CaseIterable, Codable, Sendable {
                     if shape == 1 { return x == 0 ? second : first }
                     return shape < 1 ? .infinity : 0
                 }
-                let logNormalizer = lgamma(first + second) - lgamma(first) - lgamma(second)
+                let logNormalizer = StudentT.logBetaNormalizer(first, second)
                 return exp(logNormalizer + (first - 1) * log(x) + (second - 1) * log1p(-x))
             }
             guard (0...1).contains(x) else { return .nan }

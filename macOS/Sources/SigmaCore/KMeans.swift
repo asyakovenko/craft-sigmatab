@@ -18,6 +18,17 @@ public enum KMeans {
                         worksheetRevision: sheet.dataRevision, inputs: partition.variables, metrics: [], kMeans: self)
         }
 
+        func exportTables() throws -> [MinitabProjectTable] {
+            try validate()
+            try partition.checkExportSize(centers: detail == 2, extraCells: 4)
+            let start = initialColumn ?? "Первые строки (\(partition.clusters.count))"
+            let settings = MinitabProjectTable(section: nil, title: "Условия анализа",
+                headers: ["Переменные", "Начальное разбиение", "Стандартизация", "Проходов"],
+                rows: [[.text(partition.variables.joined(separator: " · ")), .text(start),
+                        .text(standardized ? "Да" : "Нет"), .number(Double(passes))]])
+            return [settings] + partition.exportTables(centers: detail == 2, label: "Наблюдение")
+        }
+
         func validate() throws {
             try partition.validate()
             guard partition.grandCentroid != nil, passes >= 1, (0...2).contains(detail) else {
@@ -33,7 +44,15 @@ public enum KMeans {
         let n = values[0].count
         let sampleScale = sqrt(Double(n - 1))
         let transformed = standardized ? try values.map { try ClusterPartition.unitScale($0, norm: sampleScale) } : values
-        let points = (0..<n).map { row in transformed.map { $0[row] } }
+        // Keep small separations representable during sequential center updates.
+        // Within a factor of two, subtraction of the origin is exact.
+        let origins = transformed.map { column -> Double in
+            let first = column[0]
+            guard !standardized, first != 0,
+                  column.allSatisfy({ abs($0 - first) <= abs(first) / 2 }) else { return 0 }
+            return first
+        }
+        var points = (0..<n).map { row in transformed.indices.map { transformed[$0][row] - origins[$0] } }
 
         let initialColumn: String?
         let count: Int
@@ -111,6 +130,9 @@ public enum KMeans {
             if changed { centers = try groups.map { try ClusterPartition.centroid($0, points: points) } }
         } while changed
 
+        for index in origins.indices where origins[index] != 0 {
+            for row in points.indices { points[row][index] = values[index][row] }
+        }
         let summary = try ClusterPartition.summarize(groups, variables: columns.map(\.name),
                                                      labels: (1...n).map(String.init), points: points,
                                                      standardized: standardized, cancellation: cancellation)

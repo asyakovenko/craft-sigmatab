@@ -75,6 +75,23 @@ final class OneSampleZTests: XCTestCase {
         XCTAssertTrue(bad.worksheet.columns.isEmpty)
     }
 
+    func testOneZRetainsSmallMeanDifferenceAtLargeOffsets() throws {
+        for offset in [0.0, 1e16] {
+            let values: [Cell] = [.number(offset), .missing, .number(offset), .number(offset + 2)]
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: values)
+            let sheet = Worksheet(id: 1, name: "Raw", rowCount: values.count, columns: [column])
+            let workbook = Workbook(name: "Book", sheets: [sheet])
+            let command = "ONEZ C1;\nSIGMA 1;\nTEST \(Int(offset));\nSPVALUE C2."
+            let run = try SessionCommands.execute(command, workbook: workbook, sheetID: 1)
+            XCTAssertNil(run.issue)
+            let tables = try XCTUnwrap(run.reports.first?.minitabTables)
+            XCTAssertEqual(try XCTUnwrap(tables[0].rows[0][2].number), 2 / sqrt(3.0), accuracy: 1e-14)
+            XCTAssertEqual(try XCTUnwrap(tables[1].rows[0][0].number), 2 / sqrt(3.0), accuracy: 1e-14)
+            XCTAssertEqual(try XCTUnwrap(tables[1].rows[0][1].number), 0.24821307898992362, accuracy: 1e-14)
+            XCTAssertEqual(run.worksheet.columns.last?.values.first, tables[1].rows[0][1])
+        }
+    }
+
     func testMultipleColumnsAndSingletonGraphWithoutHypothesis() throws {
         let sheet = Worksheet(id: 1, name: "Raw", rowCount: 3, columns: [
             Column(id: "C1", name: "Sample A", kind: .numeric, values: [.number(2), .missing, .number(4)]),

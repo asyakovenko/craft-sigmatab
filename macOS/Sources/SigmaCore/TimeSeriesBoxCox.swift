@@ -168,20 +168,38 @@ public enum TimeSeriesBoxCox {
         let count = values.count / period
         let start = values.count % period
         var blocks = [(logMean: Double, logDeviation: Double)]()
+        var origin: (exponent: Int, mean: Double, deviation: Double)?
         for block in 0..<count {
             if block.isMultiple(of: 1_024) { try cancellation() }
             let range = (start + block * period)..<(start + (block + 1) * period)
             let observations = values[range].compactMap { $0 }
             guard observations.count == period, let peak = observations.max() else { continue }
-            let normalized = observations.map { $0 / peak }
-            let center = normalized.reduce(0, +) / Double(period)
-            let squares = normalized.reduce(0) { total, x in total + (x - center) * (x - center) }
-            let deviation = sqrt(squares / Double(period - 1))
-            blocks.append((log(peak) + log(center), log(peak) + log(deviation)))
+            // A power of two preserves adjacent observations while keeping the variance in range.
+            let scale = Double(sign: .plus, exponent: peak.exponent, significand: 1)
+            let sample = try Statistics.sampleMoments(observations.map { $0 / scale }).summary
+            guard sample.variance > 0 else {
+                blocks.append((0, -.infinity))
+                continue
+            }
+            let deviation = sqrt(sample.variance)
+            // The score uses only ratios. Cancel the common scale before taking logarithms.
+            if let origin {
+                let shift = Double(peak.exponent - origin.exponent) * log(2.0)
+                blocks.append((shift + log(sample.mean / origin.mean), shift + log(deviation / origin.deviation)))
+            } else {
+                origin = (peak.exponent, sample.mean, deviation)
+                blocks.append((0, 0))
+            }
         }
         guard blocks.count >= 2 else { throw blocksError }
-        guard blocks.contains(where: { $0.logDeviation.isFinite }) else {
+        guard origin != nil else {
             throw SigmaError.invalid("Для выбора λ нужна вариация внутри сезонных блоков.")
+        }
+        // For two varying blocks the minimum equalizes their adjusted standard deviations.
+        if blocks.count == 2, blocks[1].logMean != 0, blocks[1].logDeviation.isFinite {
+            try cancellation()
+            let estimate = 1 - blocks[1].logDeviation / blocks[1].logMean
+            return (min(upper, max(lower, estimate)), 2)
         }
         func score(_ lambda: Double) throws -> Double {
             try cancellation()
@@ -237,5 +255,29 @@ public enum TimeSeriesBoxCox {
             result = pow(power, 1 / lambda) * adjustment
         }
         return result.isFinite && result > 0 ? result : nil
+    }
+}
+
+extension TimeSeriesBoxCox.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        var headers = ["Наблюдения"]
+        var values: [Cell] = [.number(Double(sampleCount))]
+        if options.showMethod {
+            if let period = options.period ?? usedBlocks.map({ _ in 2 }) {
+                headers.append("Сезонный период")
+                values.append(.number(Double(period)))
+            }
+            if case .automatic(let lower, let upper) = options.mode, let usedBlocks, let optimal {
+                headers += ["Полные блоки", "Минимум λ", "Максимум λ", "Оптимальное λ", "Округлённое λ"]
+                values += [.number(Double(usedBlocks)), .number(lower), .number(upper), .number(optimal), .number(lambda)]
+            } else {
+                headers.append("Заданное λ")
+                values.append(.number(lambda))
+            }
+        }
+        headers.append("Преобразование")
+        let formula = lambda == 0 ? "ln(x)" : lambda == 1 ? "x" : "\(lambda < 0 ? "−" : "")x^(\(lambda))"
+        values.append(.text(formula))
+        return [.init(section: nil, title: options.showMethod ? "Метод" : "Сравнение рядов", headers: headers, rows: [values])]
     }
 }

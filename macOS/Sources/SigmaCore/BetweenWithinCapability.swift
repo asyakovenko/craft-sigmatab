@@ -49,9 +49,12 @@ public enum BetweenWithinCapability {
                   common.key >= 2, common.value.count >= 2 else {
                 throw SigmaError.invalid("Для оценки σ между подгруппами больше половины подгрупп должны быть одинакового размера и иметь минимум два измерения.")
             }
+            // Moving ranges only need differences. Keep sub-ULP differences between group means.
+            let anchor = transform(common.value[0][0])
             let means = try common.value.enumerated().map { index, group -> Double? in
                 if index.isMultiple(of: 1024) { try cancellation() }
-                return try Statistics.center(group.map(transform))
+                let (mean, residual) = try Statistics.sampleCenter(group.map(transform))
+                return (mean - anchor) + residual
             }
             let moving = try NormalCapabilityDispersion.movingEstimate(means, method: settings.estimator, span: options.span,
                                                                       correction: options.withinCorrection, cancellation: cancellation)
@@ -65,7 +68,7 @@ public enum BetweenWithinCapability {
     }
 
     static func degreesOfFreedom(_ layout: NormalCapabilityDispersion.Layout, transform: (Double) -> Double,
-                                 mean: Double, cancellation: () throws -> Void) throws -> Double? {
+                                 mean: Double, residual: Double, cancellation: () throws -> Void) throws -> Double? {
         let groups = layout.groups.filter { !$0.isEmpty }, groupsDF = Double(groups.count - 1)
         let n = Double(groups.reduce(0) { $0 + $1.count }), errorDF = n - Double(groups.count)
         guard groupsDF > 0, errorDF > 0 else { return nil }
@@ -73,9 +76,10 @@ public enum BetweenWithinCapability {
         var msBetween = 0.0, msError = 0.0
         for (index, group) in groups.enumerated() {
             if index.isMultiple(of: 1024) { try cancellation() }
-            let values = group.map(transform), average = try Statistics.center(values)
-            msBetween += pow((average - mean) * sqrt(Double(group.count) / groupsDF), 2)
-            msError += values.reduce(0) { $0 + pow(($1 - average) / sqrt(errorDF), 2) }
+            let values = group.map(transform)
+            let (average, adjustment) = try Statistics.sampleCenter(values)
+            msBetween += pow(((average - mean) + (adjustment - residual)) * sqrt(Double(group.count) / groupsDF), 2)
+            msError += values.reduce(0) { $0 + pow((($1 - average) - adjustment) / sqrt(errorDF), 2) }
         }
         let within = (1 - 1 / size) * msError, between = msBetween / size
         let sum = within + between

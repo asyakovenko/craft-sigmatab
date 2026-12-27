@@ -2,6 +2,70 @@ import XCTest
 @testable import SigmaCore
 
 final class ToleranceIntervalsTests: XCTestCase {
+    func testMPXRetainsToleranceSectionsAndLimits() throws {
+        let column = Column(id: "C1", name: "Time", kind: .numeric,
+                            values: [.number(1), .missing, .number(2), .number(4), .number(6)])
+        var sheet = Worksheet(id: 1, name: "Measurements", rowCount: 5, columns: [column])
+        sheet.dataRevision = UUID()
+        let result = try SessionCommands.execute("""
+            TOLI C1;
+              ITYPE -1.
+            NNTI C1;
+              NOPARA;
+              ITYPE 1;
+              TTOLINTERVAL;
+              GTIPLOT.
+            TOLI 12 10 2;
+              TSTATISTICS.
+            """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 3)
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let warning = MinitabProjectWriting.graphSummaryWarning(for: project)
+            XCTAssertTrue(warning?.contains("TOLINTERVALS") == true && warning?.contains("NNTINTERVALS") == true)
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 3)
+            for (saved, original) in zip(project.runs, result.reports) {
+                XCTAssertEqual(saved.toleranceIntervals, original.toleranceIntervals)
+                XCTAssertEqual(saved.inputs, original.inputs)
+                XCTAssertEqual(project.isOutdated(saved), stale)
+                XCTAssertNil(saved.minitabTables)
+                let text = try ResultOutputExport.plainText(saved)
+                let report = try XCTUnwrap(original.toleranceIntervals)
+                XCTAssertEqual(text.contains("Пропусков"), report.options.sections.contains(.statistics))
+                XCTAssertEqual(text.contains("Нижняя граница"), report.options.side == .lower)
+                XCTAssertEqual(text.contains("Верхняя граница"), report.options.side == .upper)
+                XCTAssertEqual(text.contains("Достигнутое доверие"), report.nonparametric != nil)
+            }
+        }
+    }
+
+    func testToleranceLimitsKeepResidualOfRoundedMean() throws {
+        for offset in [1e16, -1e16] {
+            let column = Column(id: "C1", name: "X", kind: .numeric,
+                                values: [.number(offset), .missing, .number(offset + 2)])
+            var options = ToleranceIntervals.Options()
+            options.plot = false
+            for side in ToleranceIntervals.Side.allCases {
+                options.side = side
+                let result = try ToleranceIntervals.fit(column, options: options)
+                XCTAssertEqual(result.missing, 1)
+                XCTAssertEqual(result.sigma, sqrt(2), accuracy: 1e-14)
+                let limits = try XCTUnwrap(result.parametric)
+                // The exact center is offset + 1. Round only after applying the tolerance factor.
+                XCTAssertEqual(limits.lower, side == .upper ? nil : offset - (side == .both ? 50 : 36))
+                XCTAssertEqual(limits.upper, side == .lower ? nil : offset + (side == .both ? 52 : 38))
+            }
+        }
+    }
+
     func testPublishedNormalAndWeibullCommandsStoreLimits() throws {
         let directory = ProcessInfo.processInfo.environment["MINITAB_TOLERANCE_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/tolerance-intervals"

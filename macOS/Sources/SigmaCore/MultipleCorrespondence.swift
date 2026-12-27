@@ -228,3 +228,44 @@ public enum MultipleCorrespondence {
         return Indicators(names: try CorrespondenceAnalysis.labels(names, default: labels), rows: rows)
     }
 }
+
+extension MultipleCorrespondence.Result {
+    func checkExportSize() throws {
+        let width = columns.count
+        let profiles = 9 * retained * (width + supplementary.count)
+        let matrixRows = (indicator?.count ?? 0) + (burt?.count ?? 0)
+        guard 5 + 4 * spectrum.count + profiles + matrixRows * (width + 1) <= WorkbookReading.maxCells else {
+            if indicator != nil {
+                throw SigmaError.invalid("Отчёт с таблицей индикаторов превышает 1 000 000 ячеек. Повторите MCA без ITABLE или сохраните проект .sigmatab.")
+            }
+            throw SigmaError.invalid("Таблицы MCA превышают 1 000 000 ячеек. Сократите число категорий или сохраните проект .sigmatab.")
+        }
+    }
+
+    var exportTables: [MinitabProjectTable] {
+        let names = columns.map(\.name)
+        var tables: [MinitabProjectTable] = [
+            .init(section: nil, title: "Множественные соответствия",
+                  headers: ["Наблюдения", "Переменные", "Категории", "Компоненты", "Общая инерция"],
+                  rows: [[.number(Double(observations)), .number(Double(variables)), .number(Double(columns.count)),
+                          .number(Double(retained)), .number(totalInertia)]]),
+            CorrespondenceAnalysis.spectrumTable(spectrum),
+            CorrespondenceAnalysis.profileTable("Категории", columns)
+        ]
+        if !supplementary.isEmpty { tables.append(CorrespondenceAnalysis.profileTable("Дополнительные категории", supplementary)) }
+        if let indicator {
+            let rows = indicator.enumerated().map { index, selected in
+                var row = Array(repeating: Cell.number(0), count: columns.count + 1)
+                row[0] = .number(Double(index + 1))
+                for i in selected { row[i + 1] = .number(1) }
+                return row
+            }
+            tables.append(.init(section: nil, title: "Индикаторы", headers: ["Строка"] + names, rows: rows))
+        }
+        if let burt {
+            tables.append(.init(section: nil, title: "Таблица Бёрта", headers: ["Категория"] + names,
+                                rows: burt.indices.map { i in [Cell.text(names[i])] + burt[i].map { .number(Double($0)) } }))
+        }
+        return tables
+    }
+}

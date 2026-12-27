@@ -10,6 +10,57 @@ final class JohnsonTransformationTests: XCTestCase {
         return try WorkbookReading.read(url)
     }
 
+    func testMPXRetainsTransformSelectionPercentilesAndRerun() throws {
+        let workbook = try calcium()
+        let result = try SessionCommands.execute("""
+            JOHNSON C1.
+            DCAPA C1 1;
+              NORMAL;
+              WEIBULL;
+              RFITTESTS;
+              RESTIMATE;
+              RPTILE 1 50.
+            ATCAPA C1 1;
+              AUTO;
+              USPEC 58.
+            """, workbook: workbook, sheetID: workbook.sheets[0].id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 3)
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let warning = MinitabProjectWriting.graphSummaryWarning(for: project)
+            XCTAssertTrue(["ATCAPA", "DCAPA", "JOHNSON"].allSatisfy { warning?.contains($0) == true })
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 3)
+            for (saved, original) in zip(project.runs, result.reports) {
+                XCTAssertEqual(saved.johnson, original.johnson)
+                XCTAssertEqual(saved.distributionIdentification, original.distributionIdentification)
+                XCTAssertEqual(saved.automatedCapability, original.automatedCapability)
+                XCTAssertEqual(saved.inputs, original.inputs)
+                XCTAssertNil(saved.minitabTables)
+                XCTAssertEqual(project.isOutdated(saved), stale)
+                let text = try ResultOutputExport.plainText(saved)
+                if let transform = saved.johnson {
+                    XCTAssertTrue(text.contains("SB") && text.contains("После преобразования"))
+                    XCTAssertEqual(try transform.columns(from: project.workbook.sheets[0]),
+                                   try original.johnson?.columns(from: workbook.sheets[0]))
+                } else if let auto = saved.automatedCapability {
+                    XCTAssertTrue(text.contains("Сравнение методов") && text.contains(auto.selected.name))
+                    XCTAssertEqual(try auto.rerun(.nonparametric, in: project.workbook.sheets[0]).selected, .nonparametric)
+                } else {
+                    XCTAssertTrue(text.contains("Процентили") && text.contains("Оценки параметров"))
+                    XCTAssertFalse(text.contains("Асимметрия"))
+                }
+            }
+        }
+    }
+
     func testPublishedCalciumTransformationWithStorage() throws {
         let workbook = try calcium()
         let result = try SessionCommands.execute("""

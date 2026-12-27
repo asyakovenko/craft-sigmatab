@@ -199,3 +199,28 @@ public enum JohnsonTransformation {
     }
 
 }
+
+extension JohnsonTransformation.Selection {
+    var parameterTable: MinitabProjectTable {
+        .init(section: nil, title: "Параметры Джонсона", headers: ["Семейство", "Z", "γ", "η", "ε", "λ"],
+              rows: [[.text(parameters.family.rawValue), .number(z), .number(parameters.gamma), .number(parameters.eta),
+                      .number(parameters.epsilon), parameters.lambda.map(Cell.number) ?? .missing]])
+    }
+}
+
+extension JohnsonTransformation.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        func row(_ label: String, _ test: JohnsonTransformation.Test) -> [Cell] {
+            [.text(label), .number(Double(count)), .number(Double(missing)), .number(test.statistic),
+             .number(test.pValue), .number(criterion)]
+        }
+        var rows = [row("Исходные данные", original.test)]
+        if let transformed { rows.append(row("После преобразования", transformed.test)) }
+        let title = best != nil ? "Проверка нормальности" : original.test.pValue >= criterion
+            ? "Исходные данные прошли проверку нормальности" : "Подходящее преобразование не найдено"
+        var tables = [MinitabProjectTable(section: nil, title: title,
+                                           headers: ["Выборка", "N", "Пропуски", "AD", "p", "Порог p"], rows: rows)]
+        if let best { tables.append(best.parameterTable) }
+        return tables
+    }
+}

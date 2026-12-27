@@ -159,6 +159,13 @@ public enum GageRR {
 
     public static func fit(parts: Column, operators: Column?, measurements: Column, options: Options = .init(),
                            cancellation: () throws -> Void = {}) throws -> Result {
+        try calculate(parts: parts, operators: operators, measurements: measurements,
+                      options: options, cancellation: cancellation).result
+    }
+
+    // EMP also needs the means before they are rounded to the original measurement scale.
+    static func calculate(parts: Column, operators: Column?, measurements: Column, options: Options,
+                          cancellation: () throws -> Void) throws -> (result: Result, origin: Double, means: [Double]) {
         guard options.vda5?.valid ?? true else {
             throw SigmaError.invalid("Для VDA 5 задайте положительные значения. Для uREST допускается до 100 значений.")
         }
@@ -170,6 +177,7 @@ public enum GageRR {
         }
         let length = measurements.dataRowCount
         var collected: [Key: [Double]] = [:]
+        var minimum = Double.infinity, maximum = -Double.infinity
         for index in 0..<length {
             if index.isMultiple(of: 8192) { try cancellation() }
             guard index < parts.values.count, index < measurements.values.count,
@@ -179,6 +187,9 @@ public enum GageRR {
                 guard index < operators.values.count, operators.values[index] != .missing else { continue }
                 label = operators.values[index]
             } else { label = .missing }
+            guard number.isFinite else { throw Statistics.rangeError }
+            minimum = min(minimum, number)
+            maximum = max(maximum, number)
             collected[Key(part: parts.values[index], operatorID: label), default: []].append(number)
         }
         let partIDs = Set(collected.keys.map(\.part)).sorted(by: Cell.levelPrecedes)
@@ -199,28 +210,33 @@ public enum GageRR {
         guard options.method != .ranges || [p, o, repetitions].allSatisfy({ (2...100).contains($0) }) else {
             throw SigmaError.invalid("Для метода X̄ и R допускается от 2 до 100 деталей, операторов и повторений.")
         }
-        var groups: [MeasurementGroup] = []
+        let origin = Statistics.origin(minimum: minimum, maximum: maximum)
+        var groups: [MeasurementGroup] = [], means: [Double] = []
+        var errorSS = 0.0
         for operatorID in operatorIDs {
             try cancellation()
             let localParts = nested ? (nestedParts[operatorID] ?? []).map(\.part).sorted(by: Cell.levelPrecedes) : partIDs
             for part in localParts {
                 let measurements = collected[Key(part: part, operatorID: operatorID)] ?? []
+                let readings = origin == 0 ? measurements : measurements.map { $0 - origin }
+                let (mean, residual) = try Statistics.sampleCenter(readings)
+                means.append(mean)
+                for value in readings {
+                    let delta = (value - mean) - residual
+                    errorSS += delta * delta
+                }
                 groups.append(MeasurementGroup(id: groups.count, part: part.text,
                     operatorName: operators == nil ? nil : operatorID.text, measurements: measurements,
-                    mean: try Statistics.center(measurements)))
+                    mean: origin + mean))
             }
         }
-        let means = groups.map(\.mean)
-        let center = try Statistics.center(means)
+        let center = try Statistics.sampleCenter(means).mean
         let partMeans = nested ? [] : try (0..<p).map { j in
-            try Statistics.center(stride(from: j, to: means.count, by: p).map { means[$0] })
+            try Statistics.sampleCenter(stride(from: j, to: means.count, by: p).map { means[$0] }).mean
         }
-        let operatorMeans = try (0..<o).map { i in try Statistics.center(Array(means[(i * p)..<((i + 1) * p)])) }
+        let operatorMeans = try (0..<o).map { i in try Statistics.sampleCenter(Array(means[(i * p)..<((i + 1) * p)])).mean }
         let n = Double(repetitions)
         let count = groups.count * repetitions
-        let errorSS = groups.reduce(0.0) { sum, group in
-            sum + group.measurements.reduce(0.0) { $0 + ($1 - group.mean) * ($1 - group.mean) }
-        }
         func between(_ levels: [Double], _ multiplier: Double) -> Double {
             levels.reduce(0.0) { $0 + ($1 - center) * ($1 - center) } * multiplier
         }
@@ -298,7 +314,7 @@ public enum GageRR {
         guard combined.isFinite else { throw Statistics.rangeError }
         let tolerance: Double?
         if let lower = options.lowerSpec, let upper = options.upperSpec { tolerance = upper - lower }
-        else if let specification = options.lowerSpec ?? options.upperSpec { tolerance = 2 * abs(specification - center) }
+        else if let specification = options.lowerSpec ?? options.upperSpec { tolerance = 2 * abs((specification - origin) - center) }
         else { tolerance = options.tolerance }
         guard tolerance?.isFinite ?? true else { throw Statistics.rangeError }
         func percentage(_ numerator: Double, _ denominator: Double) -> Double? {
@@ -322,7 +338,7 @@ public enum GageRR {
         let ndc = Int(exactly: (1.41 * sqrt(partVariance / gage)).rounded(.down)).map { max(1, $0) }
         let risk = options.measureRisk == true ? GageMisclassification.estimate(
             mean: center, partSigma: sqrt(partVariance), gageSigma: sqrt(gage),
-            lower: options.lowerSpec, upper: options.upperSpec) : nil
+            lower: options.lowerSpec.map { $0 - origin }, upper: options.upperSpec.map { $0 - origin }) : nil
         let vda5 = try options.vda5.map {
             let hasWidth = options.tolerance != nil || (options.lowerSpec != nil && options.upperSpec != nil)
             return try GageVDA5.estimate($0, repeatability: equipment, operators: appraiser, interaction: interaction,
@@ -344,11 +360,90 @@ public enum GageRR {
                             repetitions: repetitions, full: full, reduced: reduced, components: components,
                             distinctCategories: ndc, groups: groups, charts: charts, risk: risk, vda5: vda5)
         try result.validate()
-        return result
+        return (result, origin, means)
     }
 
     private static func rangeScale(_ size: Int, groups: Int) -> Double {
         let moments = NormalCapabilityDispersion.rangeConstants(size)
         return hypot(moments.d2, moments.d3 / sqrt(Double(groups)))
+    }
+}
+
+extension GageRR.Result {
+    package var componentTable: MinitabProjectTable {
+        let fields: [(title: String, included: Bool, value: (GageRR.Component) -> Double?)] = [
+            ("Дисперсия", true, { $0.variance }), ("% вклада", options.showContribution, { $0.contribution }),
+            ("SD", true, { $0.sigma }), ("Вариация", true, { $0.studyVariation }),
+            ("% исследования", options.showStudyPercent, { $0.studyPercent }),
+            ("% допуска", components.contains { $0.tolerancePercent != nil }, { $0.tolerancePercent }),
+            ("% процесса", components.contains { $0.processPercent != nil }, { $0.processPercent })
+        ]
+        let visible = fields.filter(\.included)
+        let rows = components.map { component in
+            [Cell.text(component.source.rawValue)] + visible.map { $0.value(component).map(Cell.number) ?? .missing }
+        }
+        return MinitabProjectTable(section: title, title: "Компоненты вариации",
+                                   headers: ["Источник"] + visible.map(\.title), rows: rows)
+    }
+
+    package var riskTable: MinitabProjectTable? {
+        risk?.exportTable(section: title)
+    }
+
+    var exportTables: [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        func table(_ name: String, _ headers: [String], _ rows: [[Cell]]) -> MinitabProjectTable {
+            MinitabProjectTable(section: title, title: name, headers: headers, rows: rows)
+        }
+        func anova(_ name: String, _ rows: [GageRR.AnovaRow]) -> MinitabProjectTable {
+            table(name, ["Источник", "Степени свободы", "SS", "MS", "F", "p"], rows.map {
+                [.text($0.source.rawValue), .number(Double($0.df)), .number($0.sumSquares),
+                 number($0.meanSquare), number($0.f), number($0.p)]
+            })
+        }
+        var settings: [[Cell]] = [
+            [.text("Метод"), .text(options.method.rawValue)],
+            [.text("Столбцы"), .text(inputs.joined(separator: " · "))],
+            [.text("Измерения"), .number(Double(count))],
+            [.text("Строки с пропусками"), .number(Double(omittedRows))],
+            [.text("Детали"), .number(Double(partCount))],
+            [.text("Повторения"), .number(Double(repetitions))],
+            [.text("Множитель вариации"), .number(options.multiplier)]
+        ]
+        if let operatorCount {
+            settings.append([.text("Операторы"), .number(Double(operatorCount))])
+            if !isNested && options.method == .anova {
+                settings.append([.text("Порог исключения взаимодействия"), .number(options.alpha)])
+            }
+        }
+        for (name, value) in [("Допуск", options.tolerance), ("Нижняя граница", options.lowerSpec),
+                              ("Верхняя граница", options.upperSpec), ("Историческая σ", options.historicalSigma)] {
+            if let value { settings.append([.text(name), .number(value)]) }
+        }
+        if let ndc = distinctCategories { settings.append([.text("Число различимых категорий"), .number(Double(ndc))]) }
+        for (key, value) in options.notes.sorted(by: { $0.key < $1.key }) {
+            settings.append([.text(key), .text(value)])
+        }
+        var tables = [table("Условия исследования", ["Параметр", "Значение"], settings)]
+        if !full.isEmpty {
+            let name = isNested ? "Вложенная ANOVA" : operatorCount == nil ? "Однофакторная ANOVA" : "ANOVA с взаимодействием"
+            tables.append(anova(name, full))
+        }
+        if let reduced { tables.append(anova("ANOVA без взаимодействия", reduced)) }
+        tables.append(componentTable)
+        if let riskTable { tables.append(riskTable) }
+        if let vda5 { tables += vda5.exportTables(section: title) }
+        return tables
+    }
+}
+
+extension GageMisclassification {
+    func exportTable(section: String) -> MinitabProjectTable {
+        func percent(_ value: Double?) -> Cell { value.map { .number($0 * 100) } ?? .missing }
+        return MinitabProjectTable(section: section, title: "Вероятности ошибок классификации",
+                                   headers: ["Решение", "От всех изделий, %", "При известном состоянии, %"], rows: [
+            [.text("Принять негодную деталь"), percent(jointFalseAccept), percent(falseAcceptGivenBad)],
+            [.text("Отклонить годную деталь"), percent(jointFalseReject), percent(falseRejectGivenGood)]
+        ])
     }
 }

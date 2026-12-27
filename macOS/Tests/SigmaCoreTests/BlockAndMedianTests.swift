@@ -190,6 +190,51 @@ final class BlockAndMedianTests: XCTestCase {
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
     }
 
+    func testFriedmanKeepsResidualsBelowOneUnitOfTheResponse() throws {
+        let treatments = numeric("Treatment", [1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, nil])
+        let blocks = numeric("Block", [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4, nil])
+        for offset in [0.0, 1e16, -1e16] {
+            let y = numeric("Y", [0.0, 4, 8, 6, 8, 6, 2, 6, 12, 8, 6, 8].map { $0 + offset } + [nil])
+            let result = try FriedmanTest.fit(response: y, treatment: treatments, block: blocks)
+            XCTAssertEqual(result.test.statistic, 2)
+            let numerators = [-5, 0, 5, 1, 0, -13, -5, 0, 11, 13, 0, -1]
+            for (row, value) in numerators.enumerated() {
+                XCTAssertEqual(try XCTUnwrap(result.diagnostics.residuals[row]), Double(value) / 3, accuracy: 1e-12)
+            }
+            XCTAssertEqual(result.diagnostics.fitted[1], offset + 4)
+            XCTAssertNil(result.diagnostics.residuals[12])
+        }
+    }
+
+    func testMoodKeepsCountsSpreadAndMedianDifferenceAtLargeOffsets() throws {
+        let labels = numeric("Group", [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, nil])
+        for offset in [0.0, 1e16, -1e16] {
+            let y = numeric("Y", [0.0, 2, 4, 6, 8, 10, 6, 8, 10, 12, 14, 16].map { $0 + offset } + [nil])
+            let result = try MoodMedianTest.fit(response: y, factor: labels)
+            XCTAssertEqual(result.groups.map(\.below), [5, 2])
+            XCTAssertEqual(result.groups.map(\.iqr), [7, 7])
+            XCTAssertEqual(result.test.statistic, 108.0 / 35, accuracy: 1e-12)
+            XCTAssertEqual(result.overallMedian, offset + 8)
+            XCTAssertEqual(result.diagnostics.residuals[0], -5)
+            XCTAssertEqual(result.diagnostics.residuals[11], 5)
+            XCTAssertNil(result.diagnostics.fitted[12])
+            XCTAssertEqual(result.exportTables.last?.rows.first?.first?.number, -6)
+            XCTAssertEqual(try XCTUnwrap(result.difference).lower, -16)
+            XCTAssertEqual(try XCTUnwrap(result.difference).upper, 4)
+            try result.validate()
+            let bytes = try JSONEncoder().encode(result)
+            let reopened = try JSONDecoder().decode(MoodMedianTest.Result.self, from: bytes)
+            XCTAssertEqual(reopened.medianDifference, -6)
+            if offset == 0 { continue }
+            var object = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            var groups = try XCTUnwrap(object["groups"] as? [[String: Any]])
+            groups[0]["medianResidual"] = 20
+            object["groups"] = groups
+            let damaged = try JSONDecoder().decode(MoodMedianTest.Result.self, from: JSONSerialization.data(withJSONObject: object))
+            XCTAssertThrowsError(try damaged.validate())
+        }
+    }
+
     func testFriedmanCorrectsTiesAndChecksCompleteBlocks() throws {
         let y = numeric("Y", [0.15, 0.55, 0.55, 0.26, 0.26, 0.66, 0.23, -0.22, 0.77, 0.99, 0.99, 0.99, nil])
         let treatments = text("Treatment", ["a", "b", "c", "a", "b", "c", "a", "b", "c", "a", "b", "c", nil])

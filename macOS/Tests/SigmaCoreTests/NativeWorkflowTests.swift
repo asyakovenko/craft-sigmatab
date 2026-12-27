@@ -3,7 +3,73 @@ import XCTest
 import ZIPFoundation
 @testable import SigmaCore
 
+// Check today's export first. The historical fixture is only for assertions about old native links.
+func checkedLegacyGraphFixture(_ project: SigmaProject, file: StaticString = #filePath, line: UInt = #line) throws -> Data {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try MinitabProjectWriting.encode(project).write(to: url)
+    let restored = try WorkbookReading.openProject(url)
+    XCTAssertEqual(restored.runs.count, project.runs.count, file: file, line: line)
+    for (before, after) in zip(project.runs, restored.runs) {
+        XCTAssertEqual(before.timeSeriesPlot, after.timeSeriesPlot, file: file, line: line)
+        XCTAssertEqual(before.histogram, after.histogram, file: file, line: line)
+        XCTAssertFalse(after.minitabGraphCommand?.members.keys.contains { $0.hasSuffix("/graph.json") } == true,
+                       file: file, line: line)
+    }
+    return try MinitabProjectWriting.archiveContents(project, legacyGraphLinks: true).data
+}
+
 final class NativeWorkflowTests: XCTestCase {
+    func testCraftGraphsExportNumericTablesWithoutLinkedFiguresAndReopen() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4\n5\n6\n7\n8\n".utf8), name: "Study")
+        let result = try SessionCommands.execute("HIST C1.\nBOXPLOT C1.\nTSPLOT C1.", workbook: workbook,
+                                                 sheetID: workbook.sheets[0].id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 3)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let warning = try XCTUnwrap(MinitabProjectWriting.graphSummaryWarning(for: project))
+        XCTAssertTrue(warning.contains("таблиц"))
+        XCTAssertFalse(warning.contains("может не открыть"))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var copy = project
+        for _ in 0..<2 {
+            let bytes = try MinitabProjectWriting.encode(copy)
+            try bytes.write(to: file)
+            copy = try WorkbookReading.openProject(file)
+            XCTAssertEqual(copy.runs.count, 3)
+            guard copy.runs.count == 3 else { return }
+            for run in copy.runs {
+                let command = try XCTUnwrap(run.minitabGraphCommand)
+                XCTAssertFalse(command.members.keys.contains { $0.hasSuffix("/graph.json") })
+                XCTAssertFalse(copy.isOutdated(run))
+            }
+            XCTAssertEqual(copy.runs[0].histogram, result.reports[0].histogram)
+            XCTAssertEqual(copy.runs[0].metrics, result.reports[0].metrics)
+            XCTAssertEqual(copy.runs[1].minitabGraphs, result.reports[1].minitabGraphs)
+            XCTAssertEqual(copy.runs[2].timeSeriesPlot, result.reports[2].timeSeriesPlot)
+            XCTAssertEqual(copy.runs.map(\.inputs), result.reports.map(\.inputs))
+            XCTAssertEqual(copy.runs.map(\.parameters), result.reports.map(\.parameters))
+            func tables(_ run: AnalysisRun) throws -> [MinitabProjectTable] {
+                let command = try XCTUnwrap(run.minitabGraphCommand)
+                let group = try XCTUnwrap(command.members.first { $0.key.hasSuffix("/group.json") }?.value)
+                var budget = WorkbookReading.maxCells
+                return try MinitabProjectOutput.decode(group).results(budget: &budget) { _ in nil }.tables
+            }
+            XCTAssertNoThrow(try ResultOutputExport.prepare(copy.runs[0], source: .current))
+            XCTAssertNoThrow(try ResultOutputExport.prepare(copy.runs[2], source: .current))
+            let bins = try XCTUnwrap(tables(copy.runs[0]).first { $0.title == "Интервалы и частоты" })
+            XCTAssertEqual(bins.rows, result.reports[0].histogram.map {
+                [.number($0.lower), .number($0.upper), .number(Double($0.count))]
+            })
+            let groups = try XCTUnwrap(copy.runs[1].minitabTables?.first { $0.title == "Сводка по группам" })
+            XCTAssertEqual(groups.rows.first?[5], .number(4.5))
+            let points = try XCTUnwrap(tables(copy.runs[2]).first { $0.title == "Значения временного ряда" })
+            XCTAssertEqual(points.rows, (1...8).map { [.number(Double($0)), .number(Double($0))] })
+            XCTAssertEqual(MinitabProjectWriting.graphSummaryWarning(for: copy), warning)
+        }
+    }
+
     func testMinitabDescriptionsSurviveCraftProjectRoundTrip() throws {
         guard let path = ProcessInfo.processInfo.environment["SIGMATAB_D11_D12_NATIVE"] else {
             throw XCTSkip("SIGMATAB_D11_D12_NATIVE is not set")
@@ -1410,6 +1476,23 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
+    func testKnownTableSnapshotKeepsMinitabFieldOrderAndPayload() throws {
+        let key = MinitabProjectOutput.ExtraKey.gageRunChart.rawValue
+        let payload = #"{"result":{"center":9.75}}"#
+        func group(_ extra: [String: Any]) throws -> Data {
+            let group: [String: Any] = ["ErrorPosition": -1, "Id": "sample", "ExtraInformation": extra,
+                                        "Outputs": [["Data": ["ClassId": 406], "GraphDoc": ""]]]
+            return try JSONSerialization.data(withJSONObject: group, options: [.sortedKeys])
+        }
+        XCTAssertNil(try MinitabWorksheetWriting.orderedRecognizedTableGroup(group(["Future.v2": payload])))
+        XCTAssertNil(try MinitabWorksheetWriting.orderedRecognizedTableGroup(group([key: ["value": 1]])))
+        let source = try group([key: payload])
+        let ordered = try XCTUnwrap(MinitabWorksheetWriting.orderedRecognizedTableGroup(source))
+        XCTAssertTrue(ordered.starts(with: Data(#"{"Id":"sample","ErrorPosition":-1,"ExtraInformation":"#.utf8)))
+        let decoded = try JSONSerialization.jsonObject(with: ordered)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: decoded, options: [.sortedKeys]), source)
+    }
+
     func testOpaqueResultGroupsAreNotRewritten() throws {
         func bytes(_ data: [String: Any], graph: String = "") throws -> Data {
             let output: [String: Any] = ["Data": data, "GraphDoc": graph, "Outputs": [], "Visible": true,
@@ -1455,6 +1538,44 @@ final class NativeWorkflowTests: XCTestCase {
         if let output = ProcessInfo.processInfo.environment["SIGMATAB_A7_FULL_OUTPUT"] {
             try bytes.write(to: URL(fileURLWithPath: output), options: .atomic)
         }
+    }
+
+    func testStandaloneWorksheetLinkFollowsWOPENFieldOrder() throws {
+        let sheet = try DelimitedWorkbook.read(Data("Y\n1\n2\n3\n4\n5\n6\n".utf8), name: "Selection").sheets[0]
+        let archive = try Archive(data: MinitabWorksheetWriting.encode(sheet), accessMode: .read)
+        var metadata = Data()
+        _ = try archive.extract(try XCTUnwrap(archive["/sheet_metadata_20.json"])) { metadata.append($0) }
+        let text = try XCTUnwrap(String(data: metadata, encoding: .utf8))
+        // Minitab 22.6 reads the cells but reports "Comments" when this link is sorted alphabetically.
+        var rest = text[...]
+        for key in ["Version", "Worksheet", "Name", "Uri", "Comments", "Creator", "Date", "ExtraInformation"] {
+            let range = try XCTUnwrap(rest.range(of: "\"\(key)\":"), key)
+            rest = rest[range.upperBound...]
+        }
+    }
+
+    func testWorksheetModelAndFactorialDesignKeepNativeFieldOrderAndUnknownKeys() throws {
+        let model: [String: Any] = ["ClassId": 1314, "Beta": [1.5], "Class_Version": [1, 6], "Other": 7]
+        let node: [String: Any] = ["ClassId": 1318, "AbbrTerms": "X", "ModelObject": model, "Class_Version": [1]]
+        let design: [String: Any] = ["ClassId": 0, "DisplayUnit": 1, "Alias": 0, "DisplayOrder": 0]
+        let analysis: [String: Any] = ["ClassId": 0, "AliasDisplay": 0, "ResultsDisplay": 0, "AdjCovariates": ""]
+        let doe: [String: Any] = ["ClassId": 0, "HasDesign": true, "HasAnalysis": true,
+                                  "Design": design, "Analysis": analysis, "HasCustomTerms": false]
+        let body: [String: Any] = ["FormulaManager": ["SetNodes": [node]], "HasDOE": true, "DOE": doe]
+        let document = ["Data": body]
+        let path = "/sheets/0/sheet.json"
+        let bytes = try MinitabWorksheetWriting.archive([(path, document)])
+        let archive = try Archive(data: bytes, accessMode: .read)
+        var data = Data()
+        _ = try archive.extract(try XCTUnwrap(archive[path])) { data.append($0) }
+        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(text.contains(#""SetNodes":[{"ClassId":1318,"AbbrTerms":"#))
+        XCTAssertTrue(text.contains(#""ModelObject":{"ClassId":1314,"Beta":[1.5],"Other":7,"Class_Version":[1,6]}"#))
+        XCTAssertTrue(text.contains(#""HasDOE":true,"DOE":{"ClassId":0,"HasDesign":true,"HasAnalysis":true,"Design":"#))
+        XCTAssertTrue(text.contains(#""Analysis":{"ClassId":0,"AliasDisplay":0,"ResultsDisplay":0,"#))
+        let actual = try JSONSerialization.jsonObject(with: data)
+        XCTAssertEqual(try JSONSerialization.data(withJSONObject: actual, options: [.sortedKeys]),
+                       try JSONSerialization.data(withJSONObject: document, options: [.sortedKeys]))
     }
 
     func testNewTaguchiWorksheetExportsWithOrderedDOE() throws {
@@ -1678,9 +1799,7 @@ final class NativeWorkflowTests: XCTestCase {
         try MinitabProjectWriting.encode(project).write(to: file)
         let reopened = try WorkbookReading.openProject(file)
         XCTAssertEqual(reopened.runs.map(\.worksheetID), Array(repeating: sheet.id, count: 4))
-        let restored = reopened.runs.flatMap { $0.minitabGraphs ?? [] }
-        let restoredBins = restored.flatMap { $0.histograms ?? [] }.compactMap { $0.panels.first?.bins }
-        XCTAssertEqual(restoredBins, saved)
+        XCTAssertEqual(reopened.runs.map(\.histogram), saved)
     }
 
     func testSessionHistogramCountsBoundaryValuesAndMissingGroups() throws {
@@ -1711,7 +1830,7 @@ final class NativeWorkflowTests: XCTestCase {
 
     }
 
-    func testExportsStandaloneHistogramAsLinkedMinitabFigure() throws {
+    func testImportsAndMigratesHistoricalLinkedHistogram() throws {
         let workbook = try read("FamilyEnergyCost.MWX")
         let sheet = try XCTUnwrap(workbook.sheets.first)
         let energy = try XCTUnwrap(sheet.columns.first { $0.name == "Energy Cost" })
@@ -1722,7 +1841,7 @@ final class NativeWorkflowTests: XCTestCase {
         let project = SigmaProject(workbook: workbook, runs: [run])
         let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
         defer { try? FileManager.default.removeItem(at: output) }
-        try MinitabProjectWriting.encode(project).write(to: output)
+        try checkedLegacyGraphFixture(project).write(to: output)
         let reopened = try WorkbookReading.openProject(output)
         let restored = try XCTUnwrap(reopened.runs.first)
         let histogram = try XCTUnwrap(restored.minitabGraphs?.first?.histograms?.first)
@@ -1732,6 +1851,10 @@ final class NativeWorkflowTests: XCTestCase {
         let native = try XCTUnwrap(restored.minitabGraphCommand)
         XCTAssertEqual(native.members.keys.filter { $0.contains("/figures/") }.count, 1)
         XCTAssertEqual(native.members.keys.filter { $0.contains("/graphs/") }.count, 1)
+        try MinitabProjectWriting.encode(reopened).write(to: output)
+        let updated = try XCTUnwrap(WorkbookReading.openProject(output).runs.first)
+        XCTAssertEqual(updated.minitabGraphs?.first?.histograms?.first?.panels.first?.bins, bins)
+        XCTAssertFalse(try XCTUnwrap(updated.minitabGraphCommand).members.keys.contains { $0.hasSuffix("/graph.json") })
     }
 
     func testTTestGraphSubcommandsOnPublishedWorksheets() throws {
@@ -2150,6 +2273,73 @@ final class NativeWorkflowTests: XCTestCase {
         try XCTUnwrap(report.metrics.first { $0.name == name }?.value)
     }
 
+    func testMixedSignsKeepSmallObservationsInTheSampleMean() throws {
+        for scale in [1e9, 1e16] {
+            for values in [[1, scale, -scale], [scale, 1, -scale], [-scale, scale, 1]] {
+                let sample = values.map(Optional.some) + [nil]
+                XCTAssertEqual(try Statistics.describe(sample).mean, 1.0 / 3, accuracy: 1e-16)
+                XCTAssertEqual(try Statistics.oneSample(sample, null: 0).estimate, 1.0 / 3, accuracy: 1e-16)
+            }
+        }
+        let large = Double.greatestFiniteMagnitude
+        XCTAssertEqual(try Statistics.describe([large, large]).mean, large)
+    }
+
+    func testTwoSampleInferenceIsInvariantUnderCommonShift() throws {
+        for shift in [0.0, 1e14, 1e16] {
+            for pooled in [false, true] {
+                let result = try Statistics.twoSample([shift, shift, nil, shift + 2],
+                                                      [shift, shift + 2, shift + 2], equalVariance: pooled)
+                XCTAssertEqual(result.missing, 1)
+                XCTAssertEqual(result.estimate, -2.0 / 3, accuracy: 1e-14)
+                XCTAssertEqual(result.statistic, -1 / sqrt(2.0), accuracy: 1e-14)
+                XCTAssertEqual(result.p, 14.0 / 27, accuracy: 1e-14)
+                XCTAssertEqual(result.df, 4, accuracy: 1e-14)
+            }
+        }
+    }
+
+    func testOneSampleAndStoredMeanAgreeRegardlessOfExtremeRowPosition() throws {
+        let readings = [1e12] + Array(repeating: 1.0, count: 10_000)
+        let expected = 1_000_000_010_000.0 / 10_001
+        for values in [readings, Array(readings.reversed())] {
+            let column = Column(id: "C1", name: "Reading", kind: .numeric, values: values.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "Readings", rowCount: values.count, columns: [column])
+            let book = Workbook(name: "Book", sheets: [sheet])
+            let stored = try SessionCommands.execute("STATS C1;\nMEAN C2.", workbook: book, sheetID: 1)
+            XCTAssertNil(stored.issue)
+            let mean = try XCTUnwrap(stored.worksheet.columns.last?.values.first?.number)
+            XCTAssertEqual(mean, expected, accuracy: expected.ulp)
+            XCTAssertEqual(try Statistics.describe(column.numbers).mean, expected, accuracy: expected.ulp)
+            XCTAssertEqual(try Statistics.oneSample(column.numbers, null: 0).estimate, expected, accuracy: expected.ulp)
+        }
+    }
+
+    func testOneSamplePreservesVariationWhenShiftExceedsMeanPrecision() throws {
+        // Both levels are exactly representable. Their mean lies between them.
+        let shift = Double(1 << 40)
+        let step = shift.ulp
+        let expected = sqrt(63.0 / (16 * 15)) * step
+        let original = Array(repeating: 0.0, count: 9) + Array(repeating: step, count: 7)
+        let baseline = try DistributionIdentification.describe(original, missing: 1)
+        let shifted = original.map { $0 + shift }
+        let distribution = try DistributionIdentification.describe(shifted, missing: 1)
+        XCTAssertEqual(distribution.sigma, expected, accuracy: 1e-18)
+        XCTAssertEqual(try XCTUnwrap(distribution.skewness), try XCTUnwrap(baseline.skewness), accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(distribution.kurtosis), try XCTUnwrap(baseline.kurtosis), accuracy: 1e-12)
+        for values in [shifted, Array(shifted.reversed())] {
+            let sample = values.map(Optional.some) + [nil]
+            let summary = try Statistics.describe(sample)
+            XCTAssertEqual(summary.missing, 1)
+            XCTAssertEqual(try XCTUnwrap(summary.stdev), expected, accuracy: 1e-18)
+            let test = try Statistics.oneSample(sample, null: shift)
+            XCTAssertEqual(test.statistic, sqrt(35.0 / 3), accuracy: 1e-12)
+            XCTAssertEqual(test.p, 0.003832702287830592, accuracy: 1e-14)
+            XCTAssertEqual(test.lower, shift)
+            XCTAssertEqual(test.upper, shift + step)
+        }
+    }
+
     func testOneSampleMatchesPublishedMinitabExample() throws {
         let workbook = try read("FamilyEnergyCost.MWX")
         XCTAssertTrue(workbook.unhandled.isEmpty)
@@ -2540,14 +2730,28 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(design.minitabTables?.last?.rows.last, [.text("DE + ABC")])
         XCTAssertEqual(design.minitabOutputText, ["Design Generators: E = ABCD"])
         XCTAssertNil(original.workbook.mpxExportLosses)
+        for (path, count, last) in [(member, 5, "CE +\u{a0}ABD"), (deviationMember, 6, "CD +\u{a0}ABE")] {
+            let analysis = try XCTUnwrap(original.runs.first { $0.minitabGraphCommand?.members[path] != nil })
+            let tables = try XCTUnwrap(analysis.minitabTables)
+            let mapping = try XCTUnwrap(tables.first { $0.title == "Alias Structure" })
+            XCTAssertEqual(mapping.headers, ["Factor", "Name"])
+            XCTAssertEqual(mapping.rows.count, 5)
+            XCTAssertEqual(mapping.rows.first, [.text("A"), .text("KnifePosition")])
+            XCTAssertEqual(tables.last?.headers, ["Aliases"])
+            XCTAssertEqual(tables.last?.rows.count, count)
+            XCTAssertEqual(tables.last?.rows.last, [.text(last)])
+        }
         let designDocument = try XCTUnwrap(design.minitabGraphCommand?.members[designMember])
         var olderProject = original
         let index = try XCTUnwrap(olderProject.runs.firstIndex { $0.minitabGraphCommand?.members[member] != nil })
         olderProject.runs[index].minitabGraphs = [MinitabProjectGraph(title: title)]
+        olderProject.runs[index].minitabTables?.removeLast(2)
         olderProject.runs[index].minitabGraphCommand?.previewVersion = 22
         let restored = try SigmaProject.decode(olderProject.encode())
         XCTAssertEqual(try graph(in: restored, named: title), report)
         XCTAssertEqual(try graph(in: restored, named: deviationTitle), deviation)
+        XCTAssertEqual(restored.runs[index].minitabTables, original.runs[index].minitabTables)
+        XCTAssertEqual(try SigmaProject.decode(restored.encode()).runs[index].minitabTables, original.runs[index].minitabTables)
         XCTAssertEqual(try graph(in: restored, named: meanParetoTitle), meanPareto)
         XCTAssertEqual(restored.runs.first { $0.title == designTitle }?.minitabTables, design.minitabTables)
         try MinitabProjectWriting.validateExport(restored)
@@ -3325,6 +3529,7 @@ final class NativeWorkflowTests: XCTestCase {
         let graphs = try XCTUnwrap(run.minitabGraphs)
         let series = graphs.compactMap(\.timeSeries)
         XCTAssertEqual(series.count, 4)
+        XCTAssertFalse(MinitabProjectWriting.graphSummaryWarning(for: project)?.contains("TSPLOT") == true)
         let sheetID = try XCTUnwrap(run.worksheetID)
         let sheetIndex = try XCTUnwrap(project.workbook.sheets.firstIndex { $0.id == sheetID })
         let sales = try XCTUnwrap(project.workbook.sheets[sheetIndex].columns.first { $0.name == "Sales" })
@@ -3350,6 +3555,7 @@ final class NativeWorkflowTests: XCTestCase {
         let url = URL(fileURLWithPath: folder).appendingPathComponent("Sales_CatchUp.MPX")
         let source = try Data(contentsOf: url)
         var project = try WorkbookReading.openProject(url)
+        XCTAssertFalse(MinitabProjectWriting.graphSummaryWarning(for: project)?.contains("HIST") == true)
         let timeIndex = try XCTUnwrap(project.runs.firstIndex { $0.minitabGraphCommand?.prefix == "commands/16" })
         let timeGraphs = try XCTUnwrap(project.runs[timeIndex].minitabGraphs)
         let series = timeGraphs.compactMap(\.timeSeries)
@@ -3582,7 +3788,18 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertTrue(means.minitabGraphs?.first?.bars?.stacked == true)
         let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
         defer { try? FileManager.default.removeItem(at: output) }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: workbook, runs: [means])).write(to: output)
+        let bytes = try MinitabProjectWriting.encode(SigmaProject(workbook: workbook, runs: [means]))
+        let archive = try Archive(data: bytes, accessMode: .read)
+        let entry = try XCTUnwrap(archive.first { $0.path.hasSuffix("/group.json") })
+        var data = Data()
+        _ = try archive.extract(entry) { data.append($0) }
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.hasPrefix(#"{"Id":"#))
+        XCTAssertTrue(text.contains(#""ClassId":1384,"NewGroup":"#))
+        XCTAssertTrue(text.contains(#""Series":{"ClassId":1393,"data":"#))
+        XCTAssertTrue(text.contains(#""Range":{"Min":"#))
+        XCTAssertTrue(text.contains("NaN"))
+        try bytes.write(to: output)
         XCTAssertEqual(try WorkbookReading.openProject(output).runs.first?.minitabGraphs, means.minitabGraphs)
     }
 
@@ -4170,6 +4387,17 @@ final class NativeWorkflowTests: XCTestCase {
                                   (try MinitabProjectWriting.encode(native), true)] {
             let read = try WorkbookReading.readMinitab(data, isProject: isProject)
             XCTAssertEqual(read.sheets.first?.columns.first?.importedDateFormat, words)
+            // Minitab reads the three generations of date masks in wire order.
+            let archive = try Archive(data: data, accessMode: .read)
+            var bytes = Data()
+            _ = try archive.extract(XCTUnwrap(archive["/sheets/0/sheet.json"])) { bytes.append($0) }
+            let json = String(decoding: bytes, as: UTF8.self)
+            let start = try XCTUnwrap(json.range(of: #""ClassId":19,"AutoFormat""#)).upperBound
+            let keys = ["TimeFmt14_DEP", "TimeFmt17_DEP", "TimeFmt", "Class_Version"]
+            let positions = try keys.map { key in
+                try XCTUnwrap(json[start...].range(of: "\"\(key)\"")).lowerBound
+            }
+            XCTAssertEqual(positions, positions.sorted(), isProject ? "MPX" : "MWX")
         }
         date.dateDisplay = .time
         XCTAssertNil(date.importedDateFormat)

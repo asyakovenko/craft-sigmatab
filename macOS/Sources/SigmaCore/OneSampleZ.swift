@@ -46,16 +46,16 @@ enum OneSampleZ {
         }
     }
 
-    static func estimate(count: Int, mean: Double, stdev: Double?, options: Options) throws -> Result {
+    static func estimate(count: Int, mean: Double, residual: Double = 0, stdev: Double?, options: Options) throws -> Result {
         guard count > 0, mean.isFinite else { throw SigmaError.invalid("Укажите положительный объём выборки и конечное среднее.") }
         let se = options.sigma / sqrt(Double(count))
         let alpha = 1 - options.confidence
         let tail = options.alternative == .twoSided ? alpha / 2 : alpha
         let margin = -Statistics.normalQuantile(tail) * se
-        let lower = options.alternative == .less ? nil : mean - margin
-        let upper = options.alternative == .greater ? nil : mean + margin
+        let lower = options.alternative == .less ? nil : mean + (residual - margin)
+        let upper = options.alternative == .greater ? nil : mean + (residual + margin)
         guard se.isFinite, se > 0, lower?.isFinite != false, upper?.isFinite != false else { throw Statistics.rangeError }
-        let z = options.hypothesis.map { (mean - $0) / se }
+        let z = options.hypothesis.map { ((mean - $0) + residual) / se }
         let p = z.map { score in
             switch options.alternative {
             case .twoSided: erfc(abs(score) / sqrt(2))

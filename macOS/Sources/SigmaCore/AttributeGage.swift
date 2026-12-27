@@ -65,7 +65,11 @@ public enum AttributeGage {
         private var width: Double { 1 / abs(slope) }
         private var transition: Double? {
             guard let lower = options.lower, let upper = options.upper else { return nil }
-            return options.useUpper ? max(lower, upper - bias - 3 * width) : min(upper, lower - bias + 3 * width)
+            return options.useUpper ? max(lower, upper - (bias + 3 * width)) : min(upper, lower + (3 * width - bias))
+        }
+
+        public func fittedProbit(at reference: Double) -> Double {
+            ((reference - (options.limit ?? 0)) + bias) * slope
         }
 
         public func probability(at reference: Double) -> Double {
@@ -75,7 +79,7 @@ public enum AttributeGage {
 
         private func probability(at reference: Double, fromLower: Bool) -> Double {
             let limit = (fromLower ? options.lower : options.upper) ?? 0
-            let z = (reference - (limit - bias)) / width
+            let z = ((reference - limit) + bias) / width
             return erfc((fromLower ? -z : z) / sqrt(2)) / 2
         }
 
@@ -84,12 +88,13 @@ public enum AttributeGage {
             let lower = options.lower ?? limit, upper = options.upper ?? limit
             let margin = (transition == nil ? 3.5 : 3) * width
             let maximum = Double.greatestFiniteMagnitude
-            let left = max(-maximum, min(parts.first?.reference ?? lower, lower, lower - bias - margin))
-            let right = min(maximum, max(parts.last?.reference ?? upper, upper, upper - bias + margin))
+            let left = max(-maximum, min(parts.first?.reference ?? lower, lower, lower - (bias + margin)))
+            let right = min(maximum, max(parts.last?.reference ?? upper, upper, upper + (margin - bias)))
             let steps = transition == nil ? 50 : 80
             let coordinates = (0...steps).map { step in
                 let fraction = Double(step) / Double(steps)
-                return left * (1 - fraction) + right * fraction
+                let span = right - left
+                return span.isFinite ? left.addingProduct(span, fraction) : left * (1 - fraction) + right * fraction
             }
             let points: [(Double, Bool)]
             if let transition {
@@ -222,21 +227,23 @@ public enum AttributeGage {
             throw SigmaError.invalid("Между граничными деталями с 0% и 100% приёмок нужно не менее шести деталей.")
         }
         let used = Array(sorted[start...end])
-        let predictor = Column(id: "C1", name: reference.name, kind: .numeric, values: used.map { .number($0.reference) })
+        let origin = Statistics.origin(minimum: sorted[start].reference, maximum: sorted[end].reference)
+        let predictor = Column(id: "C1", name: reference.name, kind: .numeric, values: used.map { .number($0.reference - origin) })
         let probit = Column(id: "C2", name: "Пробит", kind: .numeric,
                             values: used.map { .number(Statistics.normalQuantile($0.plottingProbability)) })
         let line = try LinearRegression.fit(response: probit, predictors: [predictor], cancellation: cancellation)
         guard line.coefficients.count == 2 else { throw Statistics.rangeError }
-        let intercept = line.coefficients[0].estimate, slope = line.coefficients[1].estimate
+        let offset = line.coefficients[0].estimate, slope = line.coefficients[1].estimate
+        let intercept = offset.addingProduct(-origin, slope)
         guard options.useUpper ? slope < 0 : slope > 0 else {
             throw SigmaError.invalid("Направление подогнанной линии не соответствует выбранному пределу допуска.")
         }
-        let bias = limit + intercept / slope
+        let bias = (limit - origin) + offset / slope
         let width = (Statistics.normalQuantile(0.995) - Statistics.normalQuantile(0.005)) / abs(slope)
         let statistic: Double?
         let df: Int
         if options.regressionTest {
-            let mean = try line.model.predict([.number(limit)])
+            let mean = try line.model.predict([.number(limit - origin)])
             statistic = mean.standardError > 0 ? mean.value / mean.standardError : nil
             df = line.errorDF
         } else {
@@ -251,5 +258,39 @@ public enum AttributeGage {
                             intercept: intercept, slope: slope, rSquared: line.rSquared, test: test)
         try result.validate()
         return result
+    }
+}
+
+extension AttributeGage.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        var conditions: [[Cell]] = [
+            [.text("Атрибут"), .text(attribute)], [.text("Детали"), .number(Double(parts.count))],
+            [.text("Исключено деталей"), .number(Double(excludedParts))],
+            [.text("Пропущено строк"), .number(Double(omittedRows))],
+            [.text("Выбранный предел"), .text(options.useUpper ? "USL" : "LSL")],
+            [.text("LSL"), number(options.lower)], [.text("USL"), number(options.upper)]
+        ]
+        for (key, value) in options.notes.sorted(by: { $0.key < $1.key }) {
+            conditions.append([.text(key), .text(value)])
+        }
+        let estimates: [(String, Double)] = [
+            ("Смещение", bias), ("Повторяемость до поправки", unadjustedRepeatability),
+            ("Повторяемость", repeatability), ("Свободный член", intercept), ("Наклон", slope), ("R²", rSquared)
+        ]
+        let title = options.regressionTest ? "Регрессионная проверка смещения" : "Проверка смещения по AIAG"
+        var tables = [
+            MinitabProjectTable(section: nil, title: "Условия исследования", headers: ["Параметр", "Значение"], rows: conditions),
+            .init(section: nil, title: "Оценки", headers: ["Показатель", "Значение"],
+                  rows: estimates.map { [.text($0.0), .number($0.1)] })
+        ]
+        if let test {
+            tables.append(.init(section: nil, title: title, headers: ["t", "df", "p"],
+                                rows: [[.number(test.t), .number(Double(test.degreesOfFreedom)), .number(test.p)]]))
+        } else {
+            let reason = options.regressionTest ? "Нулевая остаточная вариация" : "Нужно восемь деталей по 20 испытаний"
+            tables.append(.init(section: nil, title: title, headers: ["Причина пропуска"], rows: [[.text(reason)]]))
+        }
+        return tables
     }
 }

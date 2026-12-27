@@ -82,7 +82,7 @@ final class WorksheetLinkTests: XCTestCase {
         XCTAssertEqual(source.range, "R2C1:R3C2")
         var link = WorksheetDataLink(source: source.file, sourceSheet: source.worksheet, range: source.range, anchor: 2)
         func read() throws -> WorksheetLinkRead {
-            try WorksheetLinkRead(link, stamp: WorksheetLinkStamp(link.source), options: .init())
+            try WorksheetLinkRead(link, stamp: RegularFileStamp(link.source), options: .init())
         }
         let captured = try read()
         XCTAssertEqual(captured.columns.map(\.values), [[.number(501), .number(502)], [.text("north"), .text("south")]])
@@ -184,7 +184,7 @@ final class WorksheetLinkTests: XCTestCase {
         try workspace.storeWorksheetLink(paused, sheetID: sheet.id)
         for anchor in [3, 4] {
             let link = WorksheetDataLink(source: url, range: "R1C1", anchor: anchor)
-            let loaded = try WorksheetLinkRead(link, stamp: WorksheetLinkStamp(url), options: .init())
+            let loaded = try WorksheetLinkRead(link, stamp: RegularFileStamp(url), options: .init())
             try workspace.finishPasteLink(link, loaded: loaded, destination: XCTUnwrap(workspace.activeSheet))
         }
         let updated = try XCTUnwrap(workspace.activeSheet)
@@ -253,16 +253,16 @@ final class WorksheetLinkTests: XCTestCase {
         try Data("11\n12\n".utf8).write(to: url)
         try FileManager.default.setAttributes([.modificationDate: fixed], ofItemAtPath: url.path)
         let link = WorksheetDataLink(source: url, range: "C1")
-        let original = try WorksheetLinkStamp(url)
+        let original = try RegularFileStamp(url)
         let first = try WorksheetLinkRead(link, stamp: original, options: .init())
         XCTAssertEqual(first.columns.first?.numbers, [11, 12])
-        XCTAssertEqual(try WorksheetLinkStamp(url), original)
+        XCTAssertEqual(try RegularFileStamp(url), original)
 
         let handle = try FileHandle(forWritingTo: url)
         try handle.write(contentsOf: Data("21\n22\n".utf8))
         try handle.close()
         try FileManager.default.setAttributes([.modificationDate: fixed], ofItemAtPath: url.path)
-        let updated = try WorksheetLinkStamp(url)
+        let updated = try RegularFileStamp(url)
         XCTAssertEqual(updated.fileNumber, original.fileNumber)
         XCTAssertEqual(updated.size, original.size)
         XCTAssertEqual(updated.modified, original.modified)
@@ -280,9 +280,9 @@ final class WorksheetLinkTests: XCTestCase {
         let second = try DelimitedWorkbook.read(Data("X\n21\n22".utf8), name: "Data")
         try ExcelWorksheetWriting.encode(first.sheets, includesHeaders: false).write(to: url, options: .atomic)
         let link = WorksheetDataLink(source: url, range: "R1C1:R2C1")
-        let original = try WorksheetLinkStamp(url)
+        let original = try RegularFileStamp(url)
         try ExcelWorksheetWriting.encode(second.sheets, includesHeaders: false).write(to: url, options: .atomic)
-        let replacement = try WorksheetLinkStamp(url)
+        let replacement = try RegularFileStamp(url)
         XCTAssertNotEqual(original, replacement)
         XCTAssertThrowsError(try WorksheetLinkRead(link, stamp: original, options: .init()))
         let retry = try WorksheetLinkRead(link, stamp: replacement, options: .init())
@@ -301,7 +301,7 @@ final class WorksheetLinkTests: XCTestCase {
         }
         try ExcelWorksheetWriting.encode([before], includesHeaders: false).write(to: url)
         let link = WorksheetDataLink(source: url, range: "R1C1:R2C1")
-        let loaded = try WorksheetLinkRead(link, stamp: WorksheetLinkStamp(url), options: .init())
+        let loaded = try WorksheetLinkRead(link, stamp: RegularFileStamp(url), options: .init())
         // Seed the intervening edit outside the retry's undo group.
         var edited = before
         try edited.editCell(row: 0, columnID: "C1", text: "777")
@@ -412,7 +412,7 @@ final class WorksheetLinkTests: XCTestCase {
         let second = try save("Second", [21, 22])
         var link = WorksheetDataLink(source: first, range: "R2C1:R3C1", anchor: 3, mode: .append)
         let address = WorksheetLinkAddress(sheetID: sheet.id, linkID: link.id)
-        let initial = try WorksheetLinkRead(link, stamp: WorksheetLinkStamp(first), options: .init())
+        let initial = try WorksheetLinkRead(link, stamp: RegularFileStamp(first), options: .init())
         try workspace.finishPasteLink(link, loaded: initial, destination: sheet)
         try await wait { workspace.worksheetLinkStates[address]?.observed != nil }
         let original = try XCTUnwrap(workspace.activeSheet)

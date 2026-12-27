@@ -556,6 +556,55 @@ final class SessionCommandsTests: XCTestCase {
         }
     }
 
+    func testStudentAndFisherRetainSmallOffsetsFromTheMedian() throws {
+        let expected = 0.4999960105781934 // scipy.special.stdtr(999999, -1e-5)
+        let summary = (count: 1_000_000, mean: 1e-8, stdev: 1.0)
+        let t = try Statistics.oneSample(summary, null: 0, confidence: 0.95, alternative: .twoSided)
+        XCTAssertEqual(t.statistic, 1e-5, accuracy: 1e-19)
+        XCTAssertEqual(t.p, 2 * expected, accuracy: 1e-13)
+        XCTAssertEqual(try Statistics.fSurvival(1e-10, numeratorDF: 1, denominatorDF: t.df), t.p, accuracy: 1e-13)
+        XCTAssertEqual(try StudentT.survival(-1e-5, df: t.df), 1 - expected, accuracy: 1e-13)
+        XCTAssertEqual(try StudentT.inverseSurvival(expected, df: t.df), 1e-5, accuracy: 1e-13)
+        let book = try DelimitedWorkbook.read(Data("X\n0.00001\n".utf8), name: "Student")
+        let result = try execute("CDF C1 C2;\nT 999999.\nINVCDF C2 C3;\nT 999999.", workbook: book)
+        XCTAssertNil(result.issue)
+        let columns = result.worksheet.columns
+        XCTAssertEqual(try XCTUnwrap(columns.first { $0.id == "C2" }?.values.first?.number), 1 - expected, accuracy: 1e-13)
+        XCTAssertEqual(try XCTUnwrap(columns.first { $0.id == "C3" }?.values.first?.number), 1e-5, accuracy: 1e-13)
+    }
+
+    func testLargeFisherCenterConvergesWithoutLosingTheTail() throws {
+        let df = 10_000_000.0
+        func upper(_ f: Double) throws -> Double {
+            try Statistics.fSurvival(f, numeratorDF: df, denominatorDF: df)
+        }
+        XCTAssertEqual(try upper(1), 0.5, accuracy: 1e-12)
+        XCTAssertEqual(try upper(1.0001) + upper(1 / 1.0001), 1, accuracy: 1e-11)
+        XCTAssertGreaterThan(try upper(1.01), 0)
+        XCTAssertEqual(try Statistics.fSurvival(1, numeratorDF: 1_000_000, denominatorDF: 999_999),
+                       0.5000000001329808, accuracy: 1e-11)
+        XCTAssertEqual(try Statistics.fSurvival(1, numeratorDF: 1, denominatorDF: df),
+                       2 * (try StudentT.survival(1, df: df)), accuracy: 1e-12)
+    }
+
+    func testLargeDegreesOfFreedomPreserveStudentAndFisherProbabilities() throws {
+        // Independent beta integrals evaluated at 75 decimal digits.
+        let df = 10_000_000.0
+        XCTAssertEqual(try StudentT.survival(1, df: df), 0.15865526602999297, accuracy: 1e-12)
+        let density = try ContinuousDistribution.student.calculate("PDF", x: 0, first: df, second: 0, third: 0)
+        XCTAssertEqual(density, 0.3989422704278758, accuracy: 1e-13)
+        let upper = try Statistics.fSurvival(0.99, numeratorDF: 1000, denominatorDF: df)
+        XCTAssertEqual(upper, 0.5829426676417267, accuracy: 1e-11)
+        let nearHalf = try StudentT.inverseSurvival(0.5.nextDown, df: df)
+        XCTAssertEqual(nearHalf, (0.5 - 0.5.nextDown) / density, accuracy: 1e-21)
+    }
+
+    func testStudentCauchyTailRemainsRepresentableWhenTheSquareOverflows() throws {
+        let tail = try StudentT.survival(1e200, df: 1)
+        XCTAssertEqual(tail * 1e200, 1 / .pi, accuracy: 1e-14)
+        XCTAssertEqual(try StudentT.inverseSurvival(1e-200, df: 1) * 1e-200, 1 / .pi, accuracy: 1e-14)
+    }
+
     func testStudentProbabilityCommandsWithSignedNoncentrality() throws {
         let phi = { (z: Double) in erfc(-z / sqrt(2.0)) / 2 }
         let reference = phi(-1) + exp(-1.0 / 3) * phi(1 / sqrt(3.0)) / sqrt(3.0)
@@ -1038,6 +1087,29 @@ final class SessionCommandsTests: XCTestCase {
             XCTAssertEqual(edited.worksheet.constants?[1]?.cell, .missing)
         }
         XCTAssertNotNil(try execute("LET K1=K997", workbook: book).issue)
+    }
+
+    func testCalculatorAndStoredStatisticsAgreeForMixedScales() throws {
+        let csv = "X,Y\n1,10000000000000000\n10000000000000000,10000000000000000\n-10000000000000000,10000000000000002"
+        let workbook = try DelimitedWorkbook.read(Data(csv.utf8), name: "Readings")
+        let result = try execute("""
+            LET K1=MEAN(C1)
+            LET K2=SUM(C1)
+            LET K3=STDEV(C2)
+            LET K4=VARIANCE(C2)
+            STATS C1;
+            SUMS C3;
+            TRMEAN C4.
+            """, workbook: workbook)
+        XCTAssertNil(result.issue)
+        let constants = try XCTUnwrap(result.worksheet.constants)
+        XCTAssertEqual(try XCTUnwrap(constants[1]?.value), 1.0 / 3, accuracy: 1e-16)
+        XCTAssertEqual(constants[2]?.value, 1)
+        XCTAssertEqual(try XCTUnwrap(constants[3]?.value), 2 / sqrt(3.0), accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(constants[4]?.value), 4.0 / 3, accuracy: 1e-14)
+        XCTAssertEqual(result.worksheet.columns.first { $0.id == "C3" }?.values.first, .number(1))
+        let trimmed = result.worksheet.columns.first { $0.id == "C4" }?.values.first?.number
+        XCTAssertEqual(try XCTUnwrap(trimmed), 1.0 / 3, accuracy: 1e-16)
     }
 
     func testCalculatorMissingAndEulerConstantsInWorksheetFormula() throws {

@@ -194,6 +194,98 @@ public enum ResponseSurfaceAnalysis {
         return model
     }
 
+    struct Report: TabularReport {
+        enum Design: String, Codable { case surface, screening, plackettBurman }
+        let design: Design
+        let fit: LinearRegressionResult
+
+        init?(_ run: AnalysisRun) {
+            guard let fit = run.regression, run.automaticRegressionObjectID == nil,
+                  run.multipleRegressionObjectID == nil else { return nil }
+            if run.responseSurface == true, run.storedFactorialRegression == nil {
+                design = run.definitiveScreening == true ? .screening : .surface
+            } else if run.storedFactorialRegression == fit.model, run.responseSurface != true {
+                design = .plackettBurman
+            } else { return nil }
+            self.fit = fit
+        }
+
+        func restoreDesign(in run: inout AnalysisRun) {
+            if design == .plackettBurman {
+                run.storedFactorialRegression = fit.model
+            } else {
+                run.responseSurface = true
+                if design == .screening { run.definitiveScreening = true }
+            }
+        }
+
+        func validate() throws {
+            let width = fit.coefficients.count
+            try fit.model.validateSurfaceFit(width: width)
+            guard fit.errorDF == fit.observations.count - width, fit.errorDF >= 0,
+                  fit.missing >= 0, !fit.anova.isEmpty,
+                  fit.observations.allSatisfy({ (1...WorkbookReading.maxCells).contains($0.row) }),
+                  Set(fit.observations.map(\.row)).count == fit.observations.count,
+                  fit.selection.map({ $0.steps.indices.contains($0.selectedStep) }) != false
+            else { throw WorkbookReading.archiveError }
+            try fit.screeningEffects?.validate()
+        }
+
+        var exportTables: [MinitabProjectTable] {
+            func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+            func percent(_ value: Double?) -> Cell { number(value.map { $0 * 100 }) }
+            let section: String
+            switch design {
+            case .surface: section = title
+            case .screening: section = screeningTitle
+            case .plackettBurman: section = plackettBurmanTitle
+            }
+            let hasError = fit.errorDF > 0
+            var tables = [
+                MinitabProjectTable(section: section, title: "Сводка модели",
+                                    headers: ["S", "R², %", "Скорр. R², %", "Прогнозный R², %"],
+                                    rows: [[number(hasError ? fit.s : nil), percent(fit.rSquared),
+                                            percent(hasError ? fit.adjustedRSquared : nil), percent(fit.predictedRSquared)]]),
+                MinitabProjectTable(section: section, title: "Коэффициенты в кодированных единицах",
+                                    headers: ["Член", "Коэффициент", "SE", "t", "p", "VIF"],
+                                    rows: fit.coefficients.map {
+                                        [.text($0.term), .number($0.estimate), number(hasError ? $0.standardError : nil),
+                                         number($0.t), number($0.p), number($0.vif)]
+                                    }),
+                MinitabProjectTable(section: section, title: "ANOVA",
+                                    headers: ["Источник", "DF", "Сумма квадратов", "Средний квадрат", "F", "p"],
+                                    rows: fit.anova.map {
+                                        [.text($0.source), .number(Double($0.df)), .number($0.sumSquares),
+                                         number($0.meanSquare), number($0.f), number($0.p)]
+                                    })
+            ]
+            if let selection = fit.selection {
+                tables.append(.init(section: section, title: "Отбор модели",
+                                    headers: ["Шаг", "Изменение", "p", "S", "R², %", "Скорр. R², %", "AICc", "BIC", "Cp", "Модель"],
+                                    rows: selection.steps.enumerated().map { index, step in
+                    [.number(Double(index)), .text(step.change), number(step.p), .number(step.s), percent(step.rSquared),
+                     percent(step.adjustedRSquared), number(step.aicc), number(step.bic), number(step.mallowsCP),
+                     index == selection.selectedStep ? .text("Итоговая") : .missing]
+                }))
+            }
+            if let effects = fit.screeningEffects {
+                tables.append(.init(section: section, title: "Эффекты",
+                                    headers: ["Обозначение", "Член", "Эффект", "Статистика", "Граница", "В модели"],
+                                    rows: effects.effects.map {
+                    [.text($0.label), .text($0.term), .number($0.value), number($0.statistic), .number(effects.margin),
+                     .text($0.includedInModel == false ? "Нет" : "Да")]
+                }))
+            }
+            tables.append(.init(section: section, title: "Остатки",
+                                headers: ["Строка", "Подгонка", "Остаток", "Станд. остаток", "Рычаг", "Расстояние Кука"],
+                                rows: fit.observations.map {
+                [.number(Double($0.row)), .number($0.fitted), .number($0.residual), number($0.standardizedResidual),
+                 .number($0.leverage), number($0.cooksDistance)]
+            }))
+            return tables
+        }
+    }
+
     public static func report(_ result: LinearRegressionResult, in sheet: Worksheet, screening: Bool = false) -> AnalysisRun {
         let plackettBurman = screening && sheet.factorialLayout?.plackettBurmanRuns != nil
         var parameters = ["Коэффициенты непрерывных факторов в кодированных единицах"]

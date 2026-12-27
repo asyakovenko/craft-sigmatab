@@ -126,6 +126,46 @@ final class TreeNetRegressionTests: XCTestCase {
     }
 
     @MainActor
+    func testCompactTreeNetOnlyRestoresAnExactModelFromItsOwnGroup() throws {
+        let rows = (0..<24).map { $0 < 12 ? "2,0" : "10,1" }
+        let book = try DelimitedWorkbook.read(Data((["Y,X"] + rows).joined(separator: "\n").utf8), name: "Study")
+        let result = try SessionCommands.execute("""
+            BRTREE;
+              RESPONSE C1;
+              CONTINUOUS C2;
+              NTEST;
+              NTREE 1;
+              LRATE 0.1;
+              SUBSAMPLE 1;
+              NODEFAULT;
+              SBRTREE.
+            """, workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        try MinitabProjectWriting.encode(project).write(to: url)
+        var imported = try WorkbookReading.openProject(url)
+        let model = try XCTUnwrap(imported.runs.first?.storedTreeNetRegression)
+        let ordinary = try imported.fileContents(protection: nil)
+        XCTAssertNil(ordinary.compatibilityWarning)
+        let padding = (WorkbookReading.maxFile - ordinary.data.count) / 4 * 3
+        imported.dialogSettings = ["fixture": Data(count: padding)]
+        let file = try imported.fileContents(protection: nil)
+        XCTAssertTrue(file.compatibilityWarning?.contains("beta.1") == true)
+        var reopened = try SigmaProject.decode(file.data)
+        XCTAssertTrue(reopened == imported)
+        XCTAssertEqual(reopened.runs.first?.storedTreeNetRegression, model)
+        XCTAssertNil(reopened.runs.first?.storedRandomForestRegression)
+        reopened.dialogSettings = nil
+        XCTAssertNil(try reopened.fileContents(protection: nil).compatibilityWarning)
+
+        // Same underlying type, but changing the family must not allow reconstruction.
+        imported.runs[0].storedTreeNetRegression = nil
+        imported.runs[0].storedRandomForestRegression = model
+        XCTAssertThrowsError(try imported.encode())
+    }
+
     func testBRTMODELComparesCombinationsAndRetunesAfterReopening() async throws {
         let rows = (0..<24).map { $0 < 12 ? "2,0" : "10,1" }
         let book = try DelimitedWorkbook.read(Data((["Y,X"] + rows).joined(separator: "\n").utf8), name: "Tuning")

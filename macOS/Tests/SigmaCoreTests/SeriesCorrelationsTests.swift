@@ -41,6 +41,18 @@ final class SeriesCorrelationsTests: XCTestCase {
         XCTAssertEqual(cross.values.max { abs($0.coefficient) < abs($1.coefficient) }?.lag, -2)
     }
 
+    func testLargeOffsetsPreserveLagProductsAndPartialCorrelations() throws {
+        let x = values([0, 2, 2, 2].map { 1e16 + $0 }, id: "C1")
+        let y = values([2, 0, 2, 2].map { -1e16 + $0 }, id: "C2")
+        // The exact centered vectors are [-3, 1, 1, 1] / 2 and [1, -3, 1, 1] / 2.
+        let ac = try SeriesCorrelations.fit(.autocorrelation, first: x, lags: 2)
+        let pa = try SeriesCorrelations.fit(.partial, first: x, lags: 2)
+        let cr = try SeriesCorrelations.fit(.cross, first: x, second: y, lags: 1)
+        XCTAssertEqual(ac.values[0].coefficient, -1.0 / 12, accuracy: 1e-14)
+        XCTAssertEqual(pa.values[1].coefficient, -25.0 / 143, accuracy: 1e-14)
+        XCTAssertEqual(cr.values[1].coefficient, -1.0 / 3, accuracy: 1e-14)
+    }
+
     func testFFTMatchesDirectProductsAtBothLagSigns() throws {
         let count = 8192
         let x = (0..<count).map { sin(Double($0) / 17) + Double($0 % 5) }
@@ -60,6 +72,56 @@ final class SeriesCorrelationsTests: XCTestCase {
         for lag in [-4096, -37, -1, 0, 1, 37, 4096] {
             XCTAssertEqual(fit.values[lag + 4096].coefficient, sum(a, b, at: lag) / sqrt(xx * yy), accuracy: 1e-12)
             if lag > 0 { XCTAssertEqual(acf.values[lag - 1].coefficient, sum(a, a, at: lag) / xx, accuracy: 1e-12) }
+        }
+    }
+
+    func testMPXRetainsAllCorrelationLagsAndHistoricalStatus() throws {
+        let book = try sample("Shipping.MWX")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let result = try SessionCommands.execute("""
+            ACF C1;
+              LAGS 90.
+            PACF C1;
+              LAGS 4.
+            CCF 2 C1 C1;
+              TITLE 'Оба направления'.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 3)
+        var project = SigmaProject(workbook: book, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 3)
+            let warning = MinitabProjectWriting.graphSummaryWarning(for: project)
+            XCTAssertTrue(warning?.contains("ACF, CCF, PACF") == true)
+            for (saved, original) in zip(project.runs, result.reports) {
+                let report = try XCTUnwrap(saved.seriesCorrelations)
+                XCTAssertEqual(report, original.seriesCorrelations)
+                XCTAssertEqual(saved.title, original.title)
+                XCTAssertEqual(saved.inputs, original.inputs)
+                XCTAssertEqual(saved.minitabCommandLines, original.minitabCommandLines)
+                XCTAssertEqual(project.isOutdated(saved), stale)
+                XCTAssertNil(saved.minitabTables)
+                let parts = try ResultOutputExport.prepare(saved, source: stale ? .changed : .current)
+                guard case .table(let table) = parts.last else { return XCTFail("Missing lag table") }
+                XCTAssertEqual(table.rows.count, report.values.count)
+                XCTAssertEqual(table.rows.last?.first?.number, Double(report.maxLag))
+                XCTAssertEqual(table.rows.first?[1].number, report.values.first?.coefficient)
+                XCTAssertEqual(table.headers.count, report.method == .cross ? 2 : (report.method == .partial ? 4 : 5))
+                if report.method == .autocorrelation {
+                    XCTAssertEqual(table.rows.count, 90)
+                    XCTAssertEqual(table.rows.last?.last?.number, report.values.last?.ljungBox)
+                }
+                var unrelated = saved
+                unrelated.minitabOutputText = ["Extra"]
+                XCTAssertThrowsError(try ResultOutputExport.plainText(unrelated))
+            }
         }
     }
 

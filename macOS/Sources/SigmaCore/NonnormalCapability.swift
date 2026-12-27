@@ -276,3 +276,37 @@ public enum NonnormalCapability {
         }
     }
 }
+
+extension NonnormalCapability.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        var measurements: [(String, Double?)] = [
+            ("Наблюдения", Double(count)), ("Пропуски", Double(missing)), ("Среднее", mean)
+        ]
+        measurements += options.distribution.parameters.map { ($0.rawValue, distribution[$0]) }
+        measurements.append((options.lowerBoundary ? "LSL (граница)" : "LSL", options.lower))
+        measurements.append((options.upperBoundary ? "USL (граница)" : "USL", options.upper))
+        if sixpack == nil { measurements.append(("Цель", options.target)) }
+        if !options.benchmark { measurements.append(("Допуск, σ", options.tolerance)) }
+        let title = options.benchmark ? "Общая пригодность" : "Общая пригодность · " + options.method.rawValue
+        func row(_ label: String, _ actual: Double?, _ fitted: Double?) -> [Cell] {
+            [.text(label), number(actual.map { $0 * options.multiplier }), number(fitted.map { $0 * options.multiplier })]
+        }
+        var tables: [MinitabProjectTable] = [
+            .init(section: nil, title: options.distribution.title, headers: ["Показатель", "Значение"],
+                  rows: measurements.map { [.text($0.0), number($0.1)] }),
+            .init(section: nil, title: title, headers: ["Индекс", "Оценка"],
+                  rows: zip(options.indexLabels, indices).map { [.text($0.0), number($0.1)] }),
+            .init(section: nil, title: "Изделия вне допуска · " + options.units,
+                  headers: ["Группа", "Наблюдаемые", "Ожидаемые"],
+                  rows: [row("Ниже LSL", observed.lower, expected.lower),
+                         row("Выше USL", observed.upper, expected.upper), row("Всего", observed.total, expected.total)])
+        ]
+        if let plot = sixpack?.probability ?? probability {
+            let p = plot.pBound.map { "p " + $0.rawValue } ?? "p"
+            tables.append(.init(section: nil, title: "Вероятностный график", headers: ["AD", p],
+                                rows: [[number(plot.statistic), number(plot.pValue)]]))
+        }
+        return tables
+    }
+}

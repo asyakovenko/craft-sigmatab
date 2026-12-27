@@ -196,12 +196,12 @@ private struct GageRRReport: View {
                 anova(result.full, title: title)
             }
             if let reduced = result.reduced { anova(reduced, title: "ANOVA без взаимодействия") }
-            evaluation
+            numericTable(result.componentTable)
             if let ndc = result.distinctCategories {
                 LabeledContent("Число различимых категорий", value: ndc.formatted())
                     .font(.callout.weight(.semibold))
             }
-            if let risk = result.risk { riskTable(risk) }
+            if let risk = result.riskTable { numericTable(risk) }
             if let uncertainty = result.vda5 { GageVDA5Table(result: uncertainty, scrolls: !forExport) }
             if let title = result.options.graphTitle { Text(title).font(.headline) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: result.options.separateCharts ? 620 : 280), spacing: 12, alignment: .top)],
@@ -229,35 +229,13 @@ private struct GageRRReport: View {
         }
     }
 
-    private var evaluation: some View {
-        let contribution = result.options.showContribution
-        let study = result.options.showStudyPercent
-        let tolerance = result.components.contains { $0.tolerancePercent != nil }
-        let process = result.components.contains { $0.processPercent != nil }
-        let columns: [(title: String, included: Bool, value: (GageRR.Component) -> Double?)] = [
-            ("Дисперсия", true, { $0.variance }), ("% вклада", contribution, { $0.contribution }),
-            ("SD", true, { $0.sigma }), ("Вариация", true, { $0.studyVariation }),
-            ("% исследования", study, { $0.studyPercent }), ("% допуска", tolerance, { $0.tolerancePercent }),
-            ("% процесса", process, { $0.processPercent })
-        ]
-        let visible = columns.filter(\.included)
-        let header = ["Источник"] + visible.map(\.title)
-        let rows = result.components.map { component in
-            [component.source.rawValue] + visible.map { number($0.value(component)) }
+    private func numericTable(_ table: MinitabProjectTable) -> some View {
+        let rows = table.rows.map { row in
+            row.map { cell in cell.number.map { number($0) } ?? cell.text }
         }
         return VStack(alignment: .leading, spacing: 7) {
-            Text("Компоненты вариации").font(.headline)
-            AnalysisResultsTable(header: header, rows: rows, scrolls: !forExport)
-        }
-    }
-
-    private func riskTable(_ risk: GageMisclassification) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text("Вероятности ошибок классификации").font(.headline)
-            AnalysisResultsTable(header: ["Решение", "От всех изделий, %", "При известном состоянии, %"], rows: [
-                ["Принять негодную деталь", number(risk.jointFalseAccept * 100), number(risk.falseAcceptGivenBad.map { $0 * 100 })],
-                ["Отклонить годную деталь", number(risk.jointFalseReject * 100), number(risk.falseRejectGivenGood.map { $0 * 100 })]
-            ], scrolls: !forExport)
+            if let title = table.title { Text(title).font(.headline) }
+            AnalysisResultsTable(header: table.headers, rows: rows, scrolls: !forExport)
         }
     }
 

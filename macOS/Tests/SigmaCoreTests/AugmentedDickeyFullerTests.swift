@@ -2,6 +2,59 @@ import XCTest
 @testable import SigmaCore
 
 final class AugmentedDickeyFullerTests: XCTestCase {
+    func testMPXRetainsUnitRootDecisionAndBoxCoxSeries() throws {
+        let workbook = try sample()
+        let sheet = workbook.sheets[0]
+        let result = try SessionCommands.execute("""
+            TBOXCOX 'Sales';
+              LAMBDA 0;
+              TMETHOD;
+              GTSPLOT;
+              STORE 'Logged'.
+            ADF 'Logged';
+              SLEVEL 0.02;
+              TTEST;
+              GDPLOT.
+            ADF 'Sales';
+              TMETHOD;
+              GPLOT.
+            """, workbook: workbook, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 3)
+        guard result.reports.count == 3 else { return }
+        let adf = try XCTUnwrap(result.reports[1].adf)
+        XCTAssertNil(adf.criticalValue)
+        XCTAssertEqual(adf.plots.map(\.series), [.differenced])
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let warning = MinitabProjectWriting.graphSummaryWarning(for: project)
+            XCTAssertTrue(warning?.contains("ADF") == true && warning?.contains("TBOXCOX") == true)
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 3)
+            for (saved, original) in zip(project.runs, result.reports) {
+                XCTAssertEqual(saved.adf, original.adf)
+                XCTAssertEqual(saved.boxCoxTimeSeries, original.boxCoxTimeSeries)
+                XCTAssertEqual(saved.inputs, original.inputs)
+                XCTAssertEqual(project.isOutdated(saved), stale)
+                XCTAssertNil(saved.minitabTables)
+                let text = try ResultOutputExport.plainText(saved)
+                if let test = original.adf {
+                    XCTAssertEqual(text.contains("Выбранный лаг"), test.options.showMethod)
+                    XCTAssertEqual(text.contains("p-значение"), test.options.showTest)
+                    XCTAssertFalse(text.contains("Критическое значение"))
+                } else {
+                    XCTAssertTrue(text.contains("Заданное λ"))
+                }
+            }
+        }
+    }
+
     func testPublishedShampooOutletAndProjectRoundTrip() throws {
         let workbook = try sample()
         let sheet = workbook.sheets[0]

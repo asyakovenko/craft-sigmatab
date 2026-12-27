@@ -20,6 +20,66 @@ final class AcceleratedTestPlanTests: XCTestCase {
               NBESTPLANS 3.
             """
 
+    func testMPXRetainsAllThreeTestPlansAndInfeasibleRows() throws {
+        var sheet = Worksheet(id: 1, name: "Планы", rowCount: 1, columns: [
+            Column(id: "C1", name: "Stress", kind: .numeric, values: [.number(85)])
+        ])
+        sheet.dataRevision = UUID()
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        let commands = """
+            ETESTPLAN;
+              NORMAL;
+              SCLOCATION 500;
+              SHSCALE 100;
+              EPTILE 50;
+              DUPPER 25;
+              NINSPECTIONS 1;
+              ESITIMES 500.
+            DTESTPLAN 0 1;
+              SCLOCATION 1000;
+              WEIBULL;
+              SHSCALE 1.3;
+              SAMPLE 1 3;
+              GPOPGRAPH;
+              OVMAXFAILURES.
+            """ + "\n" + capacitor + "\nSAMPLE 100;\n" + search
+        let result = try SessionCommands.execute(commands, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 3)
+        let estimation = try XCTUnwrap(result.reports.first?.estimationTestPlan)
+        let demonstration = try XCTUnwrap(result.reports.compactMap(\.demonstrationTestPlan).first)
+        let accelerated = try XCTUnwrap(result.reports.last?.acceleratedTestPlan)
+        let estimated = try XCTUnwrap(estimation.exportTables.first { $0.headers.contains("Объём выборки") }?.rows.first)
+        XCTAssertEqual(estimated[1], .missing)
+        XCTAssertEqual(estimated.last, .text(EstimationTestPlan.Unavailable.noInformation.title))
+        let limited = try XCTUnwrap(demonstration.exportTables.last?.rows.first { $0.first == .number(1) && $0[1] == .number(1) })
+        XCTAssertEqual(limited[2], .missing)
+        XCTAssertEqual(limited.last, .text(DemonstrationTestPlan.Unavailable.tooFewUnits.title))
+        let levels = accelerated.exportTables.filter { $0.title == "Распределение изделий" }
+        XCTAssertEqual(levels.count, 3)
+        for table in levels {
+            XCTAssertEqual(table.rows.compactMap { $0[5].number }.reduce(0, +), 100, accuracy: 1e-10)
+            XCTAssertEqual(table.rows.compactMap { $0[6].number }.reduce(0, +), 100)
+        }
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            XCTAssertTrue(MinitabProjectWriting.graphSummaryWarning(for: project)?.contains("DTESTPLAN") == true)
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 3)
+            XCTAssertEqual(project.runs.compactMap(\.estimationTestPlan), result.reports.compactMap(\.estimationTestPlan))
+            XCTAssertEqual(project.runs.compactMap(\.demonstrationTestPlan), result.reports.compactMap(\.demonstrationTestPlan))
+            XCTAssertEqual(project.runs.compactMap(\.acceleratedTestPlan), result.reports.compactMap(\.acceleratedTestPlan))
+            XCTAssertTrue(project.runs.allSatisfy { $0.minitabTables == nil && project.isOutdated($0) == stale })
+        }
+    }
+
     func testPublishedCapacitorPlanAndPrecision() throws {
         let sheet = Worksheet(id: 1, name: "Конденсаторы", rowCount: 0, columns: [])
         let workbook = Workbook(name: sheet.name, sheets: [sheet])

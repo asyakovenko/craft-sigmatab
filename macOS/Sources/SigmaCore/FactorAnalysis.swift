@@ -353,3 +353,55 @@ public enum FactorAnalysis {
         return ordered
     }
 }
+
+extension FactorAnalysis.Result {
+    package func loadingOrder(_ columns: [[Double]], sorted: Bool) -> [Int] {
+        guard sorted else { return Array(variables.indices) }
+        let order = variables.indices.map { row in
+            let factor = columns.indices.max { abs(columns[$0][row]) < abs(columns[$1][row]) } ?? 0
+            return (row: row, factor: factor, magnitude: abs(columns[factor][row]))
+        }
+        return order.sorted {
+            if $0.factor != $1.factor { return $0.factor < $1.factor }
+            if $0.magnitude != $1.magnitude { return $0.magnitude > $1.magnitude }
+            return $0.row < $1.row
+        }.map(\.row)
+    }
+
+    func exportTables(detail: Int, sorted: Bool, cutoff: Double?) -> [MinitabProjectTable] {
+        let names = loadings.indices.map { "Фактор \($0 + 1)" }
+        var conditions: [[Cell]] = [
+            [.text("Метод"), .text(usedInitialLoadings ? "Начальные нагрузки" : extraction.rawValue)],
+            [.text("Матрица"), .text(matrix.title)], [.text("Вращение"), .text(rotation.rawValue)],
+            [.text("Факторы"), .number(Double(names.count))], [.text("Полных строк"), .number(Double(completeRows.count))],
+            [.text("Сходимость"), .text(converged ? "Да" : "Нет")]
+        ]
+        if let cutoff { conditions.append([.text("Обнуление нагрузок по модулю ниже"), .number(cutoff)]) }
+        if let totalProportion { conditions.append([.text("Доля объяснённой вариации"), .number(totalProportion)]) }
+        if !boundary.isEmpty { conditions.append([.text("На границе"), .text(boundary.map { variables[$0] }.joined(separator: ", "))]) }
+        var tables = [MinitabProjectTable(section: nil, title: "Факторный анализ", headers: ["Параметр", "Значение"], rows: conditions)]
+        let rows = loadingOrder(loadings, sorted: sorted).map { row in
+            let values = loadings.map { column in Cell.number(abs(column[row]) < (cutoff ?? 0) ? 0 : column[row]) }
+            return [Cell.text(variables[row])] + values + [.number(communalities[row])]
+        }
+        tables.append(.init(section: nil, title: "Нагрузки", headers: ["Переменная"] + names + ["Общность"], rows: rows))
+        if let proportions {
+            tables.append(.init(section: nil, title: "Доли вариации", headers: names, rows: [proportions.map(Cell.number)]))
+        }
+        if detail >= 2, let coefficients {
+            let weights = variables.indices.map { row in
+                [Cell.text(variables[row])] + coefficients.map { Cell.number($0[row]) }
+            }
+            tables.append(.init(section: nil, title: "Коэффициенты оценок", headers: ["Переменная"] + names, rows: weights))
+        }
+        if detail >= 3, !iterations.isEmpty {
+            let steps: [[Cell]] = iterations.enumerated().map { i, step in
+                [.number(Double(i + 1)), .number(step.objective), .number(step.change), .number(Double(step.halvings)),
+                 .text(step.exact ? "Точный" : "Приближённый")]
+            }
+            tables.append(.init(section: nil, title: "Итерации",
+                                headers: ["Итерация", "Целевая функция", "Макс. изменение", "Делений шага", "Гессиан"], rows: steps))
+        }
+        return tables
+    }
+}

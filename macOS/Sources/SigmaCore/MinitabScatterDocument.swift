@@ -75,9 +75,17 @@ struct MinitabScatterDocument: Decodable {
             return matrix(in: source)
         }
         guard models.count == 1, model.ShowData,
-              let x = model.XCol.column(in: source), let y = model.YCol.column(in: source),
-              x.dataRowCount == y.dataRowCount, x.dataRowCount <= WorkbookReading.maxCells / 7,
-              let rows = model.Rows.indices(in: x.dataRowCount, allowingAllRows: true), !rows.isEmpty else { return nil }
+              let x = model.XCol.column(in: source), let y = model.YCol.column(in: source) else { return nil }
+        let count = x.dataRowCount
+        guard count == y.dataRowCount, count <= WorkbookReading.maxCells / 7,
+              let rows = model.Rows.worksheetIndices(in: count), !rows.isEmpty else { return nil }
+        if model.Rows.UseAllRows, rows.count < count {
+            // Minitab omits the bitmap when the complete pairs are a contiguous prefix.
+            guard Figure.ClassId == 279, x.values.count >= count, y.values.count >= count,
+                  (0..<count).allSatisfy({ i in
+                      (x.values[i].number != nil && y.values[i].number != nil) == (i < rows.count)
+                  }) else { return nil }
+        }
         guard let frame = Figure.Panels.first?.Frame else { return nil }
         var options = MarginalPlot.Options()
         options.xMinimum = frame.XScale.CalcScale.AdjScaleMin

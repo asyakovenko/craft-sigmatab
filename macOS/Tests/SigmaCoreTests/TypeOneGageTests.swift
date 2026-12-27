@@ -43,6 +43,25 @@ final class TypeOneGageTests: XCTestCase {
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
     }
 
+    func testBiasDecisionAndCapabilitySurviveLargeOffsets() throws {
+        let readings = [0.0, -14, 10, 4, 2, 4, 10, -14, 0, 18, 6, -2, -6]
+        for offset in [0.0, 1e16, -1e16] {
+            let column = Column(id: "C1", name: "Measurement", kind: .numeric,
+                                values: readings.map { .number($0 + offset) })
+            var options = TypeOneGage.Options(reference: offset - 4, tolerance: .width(100))
+            options.vda5 = .init()
+            XCTAssertThrowsError(try TypeOneGage.fit(column, options: options, cancellation: {
+                throw CancellationError()
+            })) { XCTAssertTrue($0 is CancellationError) }
+            let result = try TypeOneGage.fit(column, options: options)
+            XCTAssertEqual(result.bias, 70.0 / 13, accuracy: 1e-12)
+            XCTAssertEqual(result.standardDeviation, 9.142742673276087, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(result.biasTest).probability, 0.055191222121249, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(result.capability).cgk, 0.168271337544959, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(result.vda5).processUncertainty, 9.65683373936936, accuracy: 1e-12)
+        }
+    }
+
     func testOneSidedReportsAndConstantMeasurements() throws {
         let data: [Cell] = [.number(9), .missing, .number(9.5), .number(10), .number(10.5), .number(11)]
         let column = Column(id: "C1", name: "Size", kind: .numeric, values: data)
@@ -57,6 +76,8 @@ final class TypeOneGageTests: XCTestCase {
             XCTAssertNil(result.biasTest)
             XCTAssertNil(result.capability)
             XCTAssertNil(result.vda5?.tolerancePercent)
+            XCTAssertFalse(result.exportTables.contains { $0.title == "Пригодность прибора" })
+            XCTAssertEqual(result.exportTables.last?.rows.first?.last, .missing)
             let benchmark = 2.66 * sqrt(0.625)
             if case .upper = limit {
                 XCTAssertEqual(result.upperLine, 12)
@@ -71,5 +92,7 @@ final class TypeOneGageTests: XCTestCase {
         XCTAssertNil(study.biasTest)
         XCTAssertNil(study.capability)
         XCTAssertEqual(study.studyVariation, 0)
+        XCTAssertEqual(study.exportTables.count, 1)
+        XCTAssertFalse(study.exportTables[0].rows.contains { $0.first?.text == "p-значение для смещения" })
     }
 }

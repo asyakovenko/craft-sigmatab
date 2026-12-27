@@ -10,6 +10,7 @@ struct OneSampleNonparametricView: View {
             case .median(let result): median(result)
             case .runs(let result): runs(result)
             }
+            ForEach(report.cautions, id: \.self) { note($0) }
         }
     }
 
@@ -29,7 +30,6 @@ struct OneSampleNonparametricView: View {
             Text("Проверка гипотезы").font(.headline)
             AnalysisResultsTable(header: ["N для теста", "W", "p-value"],
                                  rows: [[String(statistics.count), number(statistics.statistic), number(statistics.p)]])
-            if statistics.p == nil { note("Все наблюдения равны проверяемой медиане.") }
         case .intervals(let intervals):
             Text("Доверительный интервал").font(.headline)
             AnalysisResultsTable(header: ["Нижняя граница", "Верхняя граница", "Достигнутое доверие", "Позиции"],
@@ -54,10 +54,6 @@ struct OneSampleNonparametricView: View {
         Text("Проверка гипотезы").font(.headline)
         AnalysisResultsTable(header: ["Наблюдаемые серии", "Ожидаемые серии", "p-value"],
                              rows: [[String(result.observed), number(result.expected), number(result.p)]])
-        if result.smallGroups {
-            note("Для нормального приближения нужно не менее 11 наблюдений с каждой стороны порога.")
-        }
-        if result.p == nil { note("Разброс числа серий равен нулю.") }
     }
 
     private func note(_ text: String) -> some View {

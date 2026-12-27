@@ -345,7 +345,7 @@ final class RandomForestRegressionTests: XCTestCase {
         }
     }
 
-    func testProjectPacksLargeForestWithoutChangingTrees() throws {
+    private func forestProject() throws -> SigmaProject {
         let values: [Cell] = [0, 0, 1, 1].map(Cell.number)
         let predictor = Column(id: "C1", name: "X", kind: .numeric, values: values)
         let tree = try CARTRegression.fitForestTree(
@@ -364,7 +364,84 @@ final class RandomForestRegressionTests: XCTestCase {
         var run = AnalysisRun(title: "Forest", worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: ["X"], parameters: [], metrics: [])
         run.storedRandomForestRegression = model
-        let project = SigmaProject(workbook: book, runs: [run])
+        return SigmaProject(workbook: book, runs: [run])
+    }
+
+    @MainActor
+    func testCancelledForestSaveStopsBeforePackingTrees() async throws {
+        let project = try forestProject()
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try project.encode()
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Cancelled save completed the archive")
+        } catch is CancellationError {}
+        XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+    }
+
+    func testImportedForestOnlyUsesCompactStorageWhenProjectWouldOverflow() throws {
+        let mpx = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: mpx) }
+        try MinitabProjectWriting.encode(forestProject()).write(to: mpx)
+        var project = try WorkbookReading.openProject(mpx)
+        let standard = try project.fileContents(protection: nil)
+        XCTAssertNil(standard.compatibilityWarning)
+        let ordinary = standard.data
+        let original = try XCTUnwrap(JSONSerialization.jsonObject(with: ordinary) as? [String: Any])
+        XCTAssertEqual(original["version"] as? Int, 1)
+        XCTAssertEqual(try SigmaProject.decode(ordinary), project)
+
+        // Fill to within one base64 block of the real limit before the settings key.
+        let padding = (WorkbookReading.maxFile - ordinary.count) / 4 * 3
+        project.dialogSettings = ["fixture": Data(count: padding)]
+        let file = try project.fileContents(protection: nil)
+        XCTAssertTrue(file.compatibilityWarning?.contains("beta.1") == true)
+        let compact = file.data
+        XCTAssertLessThanOrEqual(compact.count, WorkbookReading.maxFile)
+        let reopened = try SigmaProject.decode(compact)
+        XCTAssertTrue(reopened == project)
+        XCTAssertTrue(try SigmaProject.decode(reopened.encode()) == project)
+
+        var saved = try XCTUnwrap(JSONSerialization.jsonObject(with: compact) as? [String: Any])
+        XCTAssertEqual(saved["version"] as? Int, 2)
+        saved.removeValue(forKey: "dialogSettings")
+        var smaller = project
+        smaller.dialogSettings = nil
+        let trimmed = try SigmaProject.decode(JSONSerialization.data(withJSONObject: saved))
+        XCTAssertEqual(trimmed, smaller)
+        XCTAssertNil(try trimmed.fileContents(protection: nil).compatibilityWarning)
+
+        let password = "FixtureCase"
+        let protected = try project.fileContents(protection: ProjectFileProtection(password: password))
+        XCTAssertNotNil(protected.compatibilityWarning)
+        XCTAssertThrowsError(try ProjectFileProtection.open(protected.data))
+        XCTAssertTrue(try ProjectFileProtection.open(protected.data, password: password).project == project)
+
+        let reference = try XCTUnwrap(saved["embeddedForestDigests"] as? [String: String])
+        let key = try XCTUnwrap(reference.keys.first)
+        let digest = try XCTUnwrap(reference[key])
+        for invalid in [[:], [UUID().uuidString: digest], [key: Data(count: 32).base64EncodedString()]] {
+            saved["embeddedForestDigests"] = invalid
+            XCTAssertThrowsError(try SigmaProject.decode(JSONSerialization.data(withJSONObject: saved)))
+        }
+        saved["embeddedForestDigests"] = reference
+        saved["version"] = 1
+        XCTAssertThrowsError(try SigmaProject.decode(JSONSerialization.data(withJSONObject: saved)))
+        saved["version"] = 2
+        saved["runs"] = original["runs"]
+        XCTAssertThrowsError(try SigmaProject.decode(JSONSerialization.data(withJSONObject: saved)))
+
+        // A modified model can no longer be reconstructed from the MPX bytes.
+        let index = try XCTUnwrap(project.runs.firstIndex { $0.storedRandomForestRegression != nil })
+        project.runs[index].storedRandomForestRegression?.nativePredictionOrder = [0]
+        XCTAssertThrowsError(try project.encode())
+    }
+
+    func testProjectPacksLargeForestWithoutChangingTrees() throws {
+        let project = try forestProject()
+        let model = try XCTUnwrap(project.runs.first?.storedRandomForestRegression)
         let legacy = try JSONEncoder().encode(project)
         let packed = try project.encode()
 
@@ -604,12 +681,22 @@ final class RandomForestRegressionTests: XCTestCase {
         let largestMSE = 1.125 * 1.125 + 25.0 / 9
         XCTAssertEqual(try XCTUnwrap(largest[2].number), 100 * largestMSE / (largestMSE + 2), accuracy: 1e-12)
         let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        XCTAssertTrue(MinitabProjectWriting.graphSummaryWarning(for: project)?.contains("RRFOREST") == true)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: url) }
         try MinitabProjectWriting.encode(project).write(to: url)
         let reopened = try WorkbookReading.openProject(url)
         XCTAssertEqual(reopened.runs.first?.minitabGraphs, graphs)
         XCTAssertTrue(reopened.runs.first?.minitabTables?.contains(error) == true)
+        let command = try XCTUnwrap(reopened.runs.first?.minitabGraphCommand)
+        XCTAssertFalse(command.members.keys.contains { $0.contains("/figures/") || $0.contains("/graphs/") })
+        let group = try XCTUnwrap(command.members.first { $0.key.hasSuffix("/group.json") }?.value)
+        let text = String(decoding: group, as: UTF8.self)
+        XCTAssertTrue(text.contains(#""Range":{"Min":"#))
+        XCTAssertTrue(text.contains(#""Type":"barchart""#))
+        XCTAssertFalse(text.contains(#""ClassId":157,"#))
+        try MinitabProjectWriting.encode(reopened).write(to: url)
+        XCTAssertEqual(try WorkbookReading.openProject(url).runs.first?.minitabGraphs, graphs)
     }
 
     func testRRFORESTUsesTrainingMissingFractionForBootstrapSplitPenalty() throws {

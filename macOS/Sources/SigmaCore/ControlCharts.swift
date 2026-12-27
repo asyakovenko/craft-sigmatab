@@ -17,6 +17,10 @@ public struct ControlLimits: Codable, Equatable, Sendable {
     public let lower: Double
     public let center: Double
     public let upper: Double
+
+    func adding(_ origin: Double) -> Self {
+        Self(lower: lower + origin, center: center + origin, upper: upper + origin)
+    }
 }
 
 public struct ControlChartPoint: Codable, Equatable, Identifiable, Sendable {
@@ -187,6 +191,21 @@ public enum ControlCharts {
         case range, standardDeviation
     }
 
+    // Test the unrounded distance to each limit before putting readings back on their original scale.
+    static func location(_ values: [Double], baseline: [Double]?, historicalMean: Double?) throws
+        -> (origin: Double, center: Double) {
+        var minimum = historicalMean ?? .infinity
+        var maximum = historicalMean ?? -.infinity
+        for value in values {
+            minimum = min(minimum, value)
+            maximum = max(maximum, value)
+        }
+        let origin = Statistics.origin(minimum: minimum, maximum: maximum)
+        if let historicalMean { return (origin, historicalMean - origin) }
+        let sample = baseline ?? values
+        return (origin, try Statistics.sampleCenter(origin == 0 ? sample : sample.map { $0 - origin }).mean)
+    }
+
     public static func individuals(_ data: [Double?], span: Int = 2,
                                    options: ControlChartOptions = .init()) throws -> ControlChartResult {
         try options.validate()
@@ -194,22 +213,22 @@ public enum ControlCharts {
             throw SigmaError.invalid("Длина скользящего размаха должна быть целым числом от 2 до 99.")
         }
         let values = try Statistics.observations(data)
-        let baseline = try options.estimationData.map(Statistics.observations) ?? values
-        let center = try options.historicalMean ?? Statistics.center(baseline)
         guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
+        let baseline = try options.estimationData.map(Statistics.observations)
+        let (origin, center) = try location(values, baseline: baseline, historicalMean: options.historicalMean)
         let constants = NormalCapabilityDispersion.rangeConstants(span)
         let ranges = try NormalCapabilityDispersion.movingRanges(data, span: span, cancellation: {})
         let estimationRanges = try options.estimationData.map { try NormalCapabilityDispersion.movingRanges($0, span: span, cancellation: {}) } ?? ranges
         let sigma = try options.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(
             ranges: Statistics.observations(estimationRanges), method: options.movingEstimator, span: span,
             correction: options.correctMovingSigma).sigma
-        let individualLimits = try limits(center, sigma, options.limitWidth)
+        let individualLimits = try limits(center, sigma, options.limitWidth, origin: origin)
         let rangeCenter = constants.d2 * sigma
         let rangeSD = constants.d3 * sigma
         let movingLimits = try limits(rangeCenter, rangeSD, options.limitWidth, nonnegative: true)
-        let individuals = data.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: individualLimits, sd: sigma) }
+        let individuals = data.map { Sample(value: $0.map { $0 - origin }, size: $0 == nil ? 0 : 1, limits: individualLimits, sd: sigma) }
         let movingRanges = ranges.map { Sample(value: $0, size: $0 == nil ? 0 : span, limits: movingLimits, sd: rangeSD) }
-        return ControlChartResult(series: [series(.individuals, individuals, tests: options.orderedTests, testLengths: options.testLengths),
+        return ControlChartResult(series: [series(.individuals, individuals, tests: options.orderedTests, testLengths: options.testLengths, origin: origin),
                                            series(.movingRange, movingRanges, tests: options.orderedTests, testLengths: options.testLengths)],
                                   observations: values.count, missing: data.count - values.count, sigma: sigma)
     }
@@ -226,11 +245,16 @@ public enum ControlCharts {
         guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
         guard values.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
         let selected = groups.indices.filter { estimation?.uses($0 + 1) ?? true }
-        let center = try options.historicalMean ?? Statistics.center(estimation == nil ? values : selected.flatMap { groups[$0].values })
+        let baseline = estimation == nil ? nil : selected.flatMap { groups[$0].values }
+        let (origin, center) = try location(values, baseline: baseline, historicalMean: options.historicalMean)
+        func readings(_ group: Group) -> [Double] {
+            origin == 0 ? group.values : group.values.map { $0 - origin }
+        }
         let summary = try groups.map { group -> GroupSummary in
             let size = group.values.count
             guard size != 0 else { return GroupSummary(size: 0, label: group.label) }
-            let mean = try Statistics.center(group.values)
+            let data = readings(group)
+            let (mean, residual) = try Statistics.sampleCenter(data)
             guard size > 1 else { return GroupSummary(size: size, label: group.label, mean: mean) }
             switch dispersion {
             case .range:
@@ -244,7 +268,7 @@ public enum ControlCharts {
                                     correction: constants.d2, spreadSD: constants.d3)
             case .standardDeviation:
                 let c4 = Statistics.c4(degreesOfFreedom: Double(size - 1))
-                let stdev = sqrt(try Statistics.sampleVariance(group.values, center: mean))
+                let stdev = sqrt(try Statistics.sampleVariance(data, center: mean, residual: residual))
                 return GroupSummary(size: size, label: group.label, mean: mean, spread: stdev,
                                     correction: unbiasSigma ? c4 : 1, spreadSD: sqrt(1 - c4 * c4) / (unbiasSigma ? 1 : c4))
             }
@@ -261,8 +285,9 @@ public enum ControlCharts {
             let pooledVariance = try selected.reduce(0.0) { sum, index in
                 let group = groups[index]
                 guard group.values.count > 1 else { return sum }
-                let mean = try Statistics.center(group.values)
-                let variance = try Statistics.sampleVariance(group.values, center: mean)
+                let data = readings(group)
+                let (mean, residual) = try Statistics.sampleCenter(data)
+                let variance = try Statistics.sampleVariance(data, center: mean, residual: residual)
                 return sum + variance * (Double(group.values.count - 1) / Double(df))
             }
             sigma = sqrt(pooledVariance) / (unbiasSigma ? Statistics.c4(degreesOfFreedom: Double(df)) : 1)
@@ -275,7 +300,7 @@ public enum ControlCharts {
             guard group.size > 0 else { return Sample(label: group.label, size: 0) }
             let sd = sigma / sqrt(Double(group.size))
             return Sample(value: group.mean, label: group.label, size: group.size,
-                          limits: try limits(center, sd, options.limitWidth), sd: sd)
+                          limits: try limits(center, sd, options.limitWidth, origin: origin), sd: sd)
         }
         let dispersionPoints = try summary.map { group -> Sample in
             guard let spread = group.spread else { return Sample(label: group.label, size: group.size) }
@@ -285,7 +310,7 @@ public enum ControlCharts {
                           limits: try limits(group.correction * sigma, sd, options.limitWidth, nonnegative: true), sd: sd)
         }
         let kind: ControlChartKind = dispersion == .range ? .range : .standardDeviation
-        return ControlChartResult(series: [series(.mean, means, tests: options.orderedTests, testLengths: options.testLengths),
+        return ControlChartResult(series: [series(.mean, means, tests: options.orderedTests, testLengths: options.testLengths, origin: origin),
                                            series(kind, dispersionPoints, tests: options.orderedTests, testLengths: options.testLengths)],
                                   observations: values.count, missing: cells - values.count, sigma: sigma)
     }
@@ -361,11 +386,11 @@ public enum ControlCharts {
     }
 
     static func limits(_ center: Double, _ sd: Double, _ width: Double,
-                       nonnegative: Bool = false, maximum: Double? = nil) throws -> ControlLimits {
+                       nonnegative: Bool = false, maximum: Double? = nil, origin: Double = 0) throws -> ControlLimits {
         let distance = width * sd
         let lower = center - distance
         let upper = center + distance
-        guard lower.isFinite, upper.isFinite else { throw Statistics.rangeError }
+        guard (lower + origin).isFinite, (upper + origin).isFinite else { throw Statistics.rangeError }
         return ControlLimits(lower: nonnegative ? max(0, lower) : lower, center: center,
                              upper: maximum.map { min($0, upper) } ?? upper)
     }
@@ -378,7 +403,7 @@ public enum ControlCharts {
 
     static func series(_ kind: ControlChartKind, _ samples: [Sample], tests: [Int], unit: RareEventUnit? = nil,
                        zoneLimits: (one: ControlLimits, two: ControlLimits)? = nil,
-                       benneyanLength: Int? = nil, testLengths: [Int: Int] = [:]) -> ControlChartSeries {
+                       benneyanLength: Int? = nil, testLengths: [Int: Int] = [:], origin: Double = 0) -> ControlChartSeries {
         let allTests = kind == .individuals || kind == .mean || kind == .t
         let selected = allTests ? tests : tests.filter { $0 <= 4 }
         let lengths = defaultTestLengths.enumerated().map { testLengths[$0.offset + 1] ?? $0.element }
@@ -400,7 +425,8 @@ public enum ControlCharts {
                 recent.removeAll(keepingCapacity: true)
             }
             return ControlChartPoint(index: index + 1, label: sample.label, size: sample.size,
-                                     exposure: sample.exposure, value: sample.value, limits: sample.limits,
+                                     exposure: sample.exposure, value: origin == 0 ? sample.value : sample.value.map { $0 + origin },
+                                     limits: origin == 0 ? sample.limits : sample.limits?.adding(origin),
                                      tests: failures, benneyan: benneyan)
         }
         return ControlChartSeries(kind: kind, points: points, unit: unit)

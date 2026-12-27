@@ -360,3 +360,27 @@ public enum HierarchicalClustering {
     }
 
 }
+
+extension HierarchicalClustering.Result {
+    var exportTables: [MinitabProjectTable] {
+        let conditions: [[Cell]] = [
+            [.text("Метод"), .text(linkage.rawValue)], [.text("Расстояние"), .text(metric?.rawValue ?? "Готовая матрица расстояний")],
+            [.text("Стандартизация"), .text(standardized ? "Да" : "Нет")], [.text("Кластеры"), .number(Double(clusters.count))]
+        ]
+        let rows: [[Cell]] = merges.enumerated().map { index, merge in
+            [.number(Double(index + 1)), .number(Double(labels.count - index - 1)), .number(merge.similarity),
+             .number(merge.distance), .text("\(merge.leftCluster), \(merge.rightCluster)"),
+             .number(Double(merge.leftCluster)), .number(Double(merge.size))]
+        }
+        var tables = [
+            MinitabProjectTable(section: nil, title: display.title ?? mode.rawValue,
+                                headers: ["Параметр", "Значение"], rows: conditions),
+            .init(section: nil, title: "Шаги объединения",
+                  headers: ["Шаг", "Кластеров", "Сходство, %", "Расстояние", "Объединены", "Новый кластер", "Элементов"], rows: rows)
+        ]
+        if display.detail == 2 {
+            tables += finalPartition.exportTables(centers: true, label: mode == .variables ? "Переменная" : "Наблюдение")
+        }
+        return tables
+    }
+}

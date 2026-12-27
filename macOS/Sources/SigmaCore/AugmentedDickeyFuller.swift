@@ -250,3 +250,37 @@ public enum AugmentedDickeyFuller {
         return Diagnostic(series: series, seriesPlot: plot, autocorrelation: acf, partialAutocorrelation: pacf)
     }
 }
+
+extension AugmentedDickeyFuller.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        var tables: [MinitabProjectTable] = []
+        if options.showMethod {
+            tables.append(.init(section: nil, title: "Метод",
+                                headers: ["Максимальный лаг", "Критерий выбора", "Дополнительные члены",
+                                          "Выбранный лаг", "Наблюдений в ряду", "Строк в регрессии"],
+                                rows: [[.number(Double(maximumLag)), .text(options.criterion.title), .text(options.terms.title),
+                                        .number(Double(selectedLag)), .number(Double(sampleCount)), .number(Double(regressionRows))]]))
+        }
+        if options.showTest {
+            var headers = ["Статистика", "p-значение", "Значимость, %"]
+            var values: [Cell] = [.number(statistic), .number(pValue), .number(100 * options.significance)]
+            if let criticalValue {
+                headers.append("Критическое значение")
+                values.append(.number(criticalValue))
+            }
+            headers.append("Единичный корень")
+            values.append(.text(rejectUnitRoot ? "H₀ отклоняется" : "Недостаточно данных для отклонения H₀"))
+            tables.append(.init(section: nil, title: "Проверка единичного корня", headers: headers, rows: [values]))
+        }
+        for plot in plots {
+            for diagnostic in [plot.autocorrelation, plot.partialAutocorrelation].compactMap({ $0 }) {
+                tables.append(.init(section: nil, title: "\(plot.series.title) · \(diagnostic.method.rawValue)",
+                                    headers: ["Лаг", diagnostic.method.rawValue, "Граница ±"],
+                                    rows: diagnostic.values.map {
+                                        [.number(Double($0.lag)), .number($0.coefficient), $0.limit.map(Cell.number) ?? .missing]
+                                    }))
+            }
+        }
+        return tables
+    }
+}

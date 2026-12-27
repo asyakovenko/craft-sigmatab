@@ -127,21 +127,13 @@ struct FactorAnalysisView: View {
 
     private func loadingTable(_ columns: [[Double]], sorted: Bool) -> some View {
         let width = min(columns.count, 24)
-        let order = result.variables.indices.map { row in
-            let factor = columns.indices.max { abs(columns[$0][row]) < abs(columns[$1][row]) } ?? 0
-            return (row: row, factor: factor, magnitude: abs(columns[factor][row]))
-        }
-        let ordered = sorted ? order.sorted {
-            if $0.factor != $1.factor { return $0.factor < $1.factor }
-            if $0.magnitude != $1.magnitude { return $0.magnitude > $1.magnitude }
-            return $0.row < $1.row
-        } : order
+        let ordered = result.loadingOrder(columns, sorted: sorted)
         let headers = ["Переменная"] + factorNames(width) + ["Общность"]
         var rows = ordered.map { entry in
-            [result.variables[entry.row]] + columns.prefix(width).map { column in
-                let value = column[entry.row]
+            [result.variables[entry]] + columns.prefix(width).map { column in
+                let value = column[entry]
                 return number(abs(value) < (cutoff ?? 0) ? 0 : value)
-            } + [number(result.communalities[entry.row])]
+            } + [number(result.communalities[entry])]
         }
         let variances = columns.prefix(width).map { $0.reduce(0) { $0 + $1 * $1 } }
         rows.append(["Дисперсия"] + variances.map(number) + [number(result.communalities.reduce(0, +))])

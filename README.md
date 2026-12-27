@@ -33,11 +33,15 @@ Craft SigmaTab помогает исследовать данные, сравн�
 
 Предварительный выпуск рассчитан на **macOS 14 или новее и Mac с Apple Silicon**. Скачайте образ `.dmg` со [страницы релизов](https://gitverse.ru/ayakovenko/craft-sigmatab/releases), откройте его и перетащите Craft SigmaTab в «Программы».
 
-Сборка пока не подписана сертификатом Apple Developer ID и не прошла нотариальное заверение Apple, поэтому macOS может предупредить при запуске. Подробнее: [безопасное открытие приложений на Mac](https://support.apple.com/ru-ru/102445). В версии 1.0.0-beta.1 (сборка 19) перед работой с важными данными сохраните резервные копии.
+Сборка пока не подписана сертификатом Apple Developer ID и не прошла нотариальное заверение Apple, поэтому macOS может предупредить при запуске. Подробнее: [безопасное открытие приложений на Mac](https://support.apple.com/ru-ru/102445). В версии 1.0.0-beta.2 (сборка 20) перед работой с важными данными сохраните резервные копии.
+
+[Что нового в beta.2](docs/releases/github-beta2.md) · [Планы выпусков](https://zerotoone.ru/roadmap/)
 
 Собственный исходный код Craft SigmaTab распространяется по [лицензии MIT](LICENSE). Сторонние зависимости сохраняют собственные лицензии; например, ZIPFoundation распространяется по MIT с отдельным уведомлением об авторских правах. Лицензия кода не предоставляет автоматически права на чужие данные, товарные знаки, изображения и другие материалы.
 
 ## Сборка из исходного кода
+
+[Техническая документация macOS](docs/craft-sigmatab-macos-architecture.md) · [Схема архитектуры в draw.io](docs/craft-sigmatab-macos.drawio)
 
 Для приложения нужны macOS 14 или новее и Xcode с Swift 6. Swift Package Manager загрузит ZIPFoundation при первой сборке. Из корня репозитория (если Xcode установлен в другой папке, скорректируйте путь):
 
@@ -50,10 +54,6 @@ open 'dist/macOS/Craft SigmaTab.app'
 Для подготовки пакета нужен Python 3 со стандартным модулем ctypes. Если в выходном каталоге уже есть файл, папка или ссылка с именем `Craft SigmaTab.app`, скрипт остановится до запуска Swift. Для повторной сборки укажите свободный каталог через `--output-dir`. Скрипт переносит проверенный пакет на итоговый путь одной операцией без перезаписи.
 
 Сборка создаёт приложение с локальной подписью; это не подписанный Apple Developer ID и не нотариально заверенный установщик. Проверки можно запустить командой `swift test --package-path macOS`. Часть проверок сравнивает результаты с внешними образцами Minitab и пропускается без них; сами образцы и учебные материалы в репозиторий не включены. Подробный пример настройки переменных для таких проверок приведён ниже.
-
-Для проверок импорта временных рядов используются локальные файлы `TimeSeriesRowsRange.mpx`, `TimeSeriesGapsExclude.mpx` и `TimeSeriesGapsChanged.mpx` в каталоге `macOS/Tests/Fixtures`. При отсутствии соответствующего файла тест явно пропускается; другие проверки продолжают выполняться. Эти файлы в публичный репозиторий не входят.
-
-Для дополнительных эталонов экспорта задайте соответствующие каталоги через `MINITAB_LINE_PLOT_SAMPLES`, `MINITAB_TSPLOT_SAMPLES`, `MINITAB_AREA_SAMPLES`, `MINITAB_FISHBONE_SAMPLES`, `MINITAB_MULTIVARI_SAMPLES`, `MINITAB_SYMMETRY_SAMPLES` или `MINITAB_PARALLEL_SAMPLES`. Без заданного каталога соответствующий тест пропускается.
 
 Для проверки расчётов достаточно Swift-тестов. Если проверке нужен графический интерфейс, создайте отдельный временный каталог для этого прогона и передайте его в `macOS/build-app.sh --output-dir "$test_dir"`. Скрипт выведет путь к `Craft SigmaTab.app` внутри этого каталога. Перед очисткой сохраните результаты и убедитесь, что тестовое приложение завершилось.
 
@@ -187,11 +187,18 @@ Craft SigmaTab создаёт определяющие отсеивающие п
 open 'dist/macOS/Craft SigmaTab.app'
 ```
 
-Сборка и тесты из корня репозитория.
+### Приёмочные тесты macOS с локальными эталонами
+
+Для проверок импорта временных рядов используются локальные файлы `TimeSeriesRowsRange.mpx`, `TimeSeriesGapsExclude.mpx` и `TimeSeriesGapsChanged.mpx` в каталоге `macOS/Tests/Fixtures`. При отсутствии соответствующего файла тест явно пропускается; другие проверки продолжают выполняться. Эти файлы в публичный репозиторий не входят.
+
+Для дополнительных эталонов экспорта задайте соответствующие каталоги через `MINITAB_LINE_PLOT_SAMPLES`, `MINITAB_TSPLOT_SAMPLES`, `MINITAB_AREA_SAMPLES`, `MINITAB_FISHBONE_SAMPLES`, `MINITAB_MULTIVARI_SAMPLES`, `MINITAB_SYMMETRY_SAMPLES` или `MINITAB_PARALLEL_SAMPLES`. Без заданного каталога соответствующий тест пропускается.
+
+Запускайте из корня репозитория на одной ревизии. Команда `swift test` компилирует тесты и их зависимости. Для прогона не требуется запускать `build-app.sh` или устанавливать приложение. Нужны локальные файлы Minitab, снимок буфера Excel и тестовый драйвер ODBC. Если эталоны хранятся в другом месте, замените общий путь `$HOME/Documents/REA/Minitab-22` во всём блоке.
+
+Первый прогон включает нагрузочные проверки печати, гистограмм Marginal Plot и отчётов, а также экспорт ECDF в PDF. Проверьте журнал на пропуски XCTest. Отсутствующий эталон может привести к пропуску даже при успешном завершении команды.
 
 ```bash
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-macOS/build-app.sh
 MINITAB_SAMPLES="$HOME/Documents/REA/Minitab-22" \
 MINITAB_MIXTURE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/mixture-design" \
 MINITAB_EQUIVALENCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-equivalence" \
@@ -299,16 +306,61 @@ MINITAB_INTERVAL_PLOT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-
 MINITAB_ONE_POISSON_RATE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-poisson-rate" \
 MINITAB_TWO_POISSON_RATE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/two-poisson-rates" \
 MINITAB_ONE_Z_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/one-sample-z" \
+CRAFT_ODBC_FILE_DSN="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/odbc-import/fixture.dsn" \
+MINITAB_ACCELERATED_LIFE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/accelerated-life-testing" \
+MINITAB_AREA_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/area-graph" \
+MINITAB_BINNED_SCATTER_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/binned-scatterplot" \
+MINITAB_BUBBLE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/bubble-plot" \
+MINITAB_CORRELOGRAM_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/correlogram" \
+MINITAB_COX_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/cox-regression" \
+MINITAB_GAGE_LINEARITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/gage-linearity" \
+MINITAB_INTERVAL_RELIABILITY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/arbitrary-censored-distribution-id" \
+MINITAB_LIFE_REGRESSION_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/regression-with-life-data" \
+MINITAB_MULTIVARI_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/multi-vari-chart" \
+MINITAB_PARALLEL_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/parallel-coordinates" \
+MINITAB_PROBIT_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/probit-analysis" \
+MINITAB_RELIABILITY_ID_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/right-censored-distribution-id" \
+MINITAB_RELIABILITY_SAMPLES_ROOT="$HOME/Documents/REA/Minitab-22/20261125-analysis-components" \
+MINITAB_SYMMETRY_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/symmetry-plot" \
+MINITAB_TOLERANCE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/tolerance-intervals" \
+MINITAB_TYPE_ONE_GAGE_SAMPLES="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/type-one-gage" \
+ODBCINI="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/odbc-import/odbc.ini" \
+ODBCSYSINI="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/odbc-import" \
+SIGMATAB_A7_EXPORT_REFERENCE="$HOME/Documents/REA/Minitab-22/20261207-taguchi-windows-beta/Windows/02-Projects/Taguchi-Static.MPX" \
+SIGMATAB_AUTO_NATIVE="$HOME/Documents/REA/Minitab-22/releases/20261213_MPX_4bea19f/autoformat-minitab.mwx" \
+SIGMATAB_D11_D12_NATIVE="$HOME/Documents/REA/Minitab-22/releases/20261218_D12_D32_ACCEPTANCE/qa-d11-d12-1218-1657.MPX" \
+SIGMATAB_D59_NATIVE="$HOME/Documents/REA/Minitab-22/releases/20261213_A5_A10_2649cca/D59-Minitab.mpx" \
+SIGMATAB_D64_FULL="$HOME/Documents/REA/Minitab-22/releases/20261217_ECDF_NATIVE_GROUP_FIT" \
+SIGMATAB_D64_NATIVE="$HOME/Documents/REA/Minitab-22/releases/20261218_D59_D64_ACCEPTANCE/D64-Subset-native.MPX" \
+SIGMATAB_D65_DISCRETE="$HOME/Documents/REA/Minitab-22/releases/20261219_D40_TOOLBARS/d65-archive/D65-Discrete-1219.MPX" \
+SIGMATAB_D65_NATIVE="$HOME/Documents/REA/Minitab-22/releases/20261218_D65_DENSITY_DOMAIN/D65-Domain-Middle-1218.MPX" \
+SIGMATAB_ECDF_BRUSH_FIXTURE="$HOME/Documents/REA/Minitab-22/20261207_Меню_создания/316-ecdf-exclude-demo.sigmatab" \
+SIGMATAB_ECDF_CALCIUM="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/ecdf" \
+SIGMATAB_ECDF_NATIVE_EXPONENTIAL="$HOME/Documents/REA/Minitab-22/releases/20261217_ECDF_EXPONENTIAL_NATIVE/exp121.mpx" \
+SIGMATAB_ECDF_NATIVE_EXPONENTIAL_GROUP="$HOME/Documents/REA/Minitab-22/releases/20261217_ECDF_EXPONENTIAL_GROUP/expgrp.mpx" \
+SIGMATAB_ECDF_NATIVE_GROUP_FIT="$HOME/Documents/REA/Minitab-22/releases/20261217_ECDF_NATIVE_GROUP_FIT/minitab-single-and-group.mpx" \
+SIGMATAB_ECDF_NATIVE_LOGNORMAL_FIXED_SCALE="$HOME/Documents/REA/Minitab-22/releases/20261218_ECDF_LOGNORMAL_FIXED_SCALE/lnscal.mpx" \
+SIGMATAB_ECDF_NATIVE_LOGNORMAL_GROUP="$HOME/Documents/REA/Minitab-22/releases/20261218_ECDF_LOGNORMAL_GROUP/lngrp1218.mpx" \
+SIGMATAB_ECDF_NATIVE_LOGNORMAL_HISTORICAL="$HOME/Documents/REA/Minitab-22/releases/20261218_ECDF_LOGNORMAL_HISTORICAL/lnhist12.mpx" \
+SIGMATAB_ECDF_NATIVE_OUTLIER="$HOME/Documents/REA/Minitab-22/releases/20261217_ECDF_OUTLIER/minitab-outlier-output.mpx" \
+SIGMATAB_ECDF_NATIVE_WEIBULL_GROUP="$HOME/Documents/REA/Minitab-22/releases/20261217_ECDF_WEIBULL_GROUP/wgrp.mpx" \
+SIGMATAB_EXCEL_CLIPBOARD_FIXTURE="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/paste-link/unicode" \
+SIGMATAB_MARGINAL_REFERENCE="$HOME/Documents/REA/Minitab-22/20261208_MARGINAL_Minitab22/20261208-marginal-C1-C4.csv" \
+SIGMATAB_MPX_ORDER_REFERENCE="$HOME/Documents/REA/Minitab-22/releases/20261212_TS_MPX_SCALE/craft-nograph-ordered.mpx" \
+SIGMATAB_PAINT_THICKNESS="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/green-belt-paint-thickness" \
+CRAFT_ODBC_FIXTURE=1 \
+SIGMATAB_D59_REPORT_STRESS=1 \
+SIGMATAB_DENSE_OUTLINE_BENCHMARK=1 \
+SIGMATAB_PRINT_BENCHMARK=1 \
+SIGMATAB_ECDF_STRESS=pdf \
   swift test --package-path macOS
 ```
 
-Чтобы включить проверки ODBC и ссылки на лист Excel, перед этим прогоном задайте пути к локальным тестовым данным и установленному тестовому драйверу ODBC.
+После успешного прогона в том же терминале проверьте экспорт ECDF в изображение. Этот тест создаёт данные сам. Ключ `--skip-build` использует уже собранные тесты. Если исходники изменились, сначала повторите полный прогон.
 
 ```bash
-odbc_fixture="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/odbc-import"
-export ODBCSYSINI="$odbc_fixture" ODBCINI="$odbc_fixture/odbc.ini"
-export CRAFT_ODBC_FIXTURE=1 CRAFT_ODBC_FILE_DSN="$odbc_fixture/fixture.dsn"
-export SIGMATAB_EXCEL_CLIPBOARD_FIXTURE="$HOME/Documents/REA/Minitab-22/20261125-analysis-components/paste-link/unicode"
+SIGMATAB_ECDF_STRESS=image swift test --package-path macOS --skip-build \
+  --filter 'SigmaMCPTests.WorkspaceNavigationTests/testECDFManyGroupsAndPercentilesExportBenchmark'
 ```
 
 [Архитектура, оценка интерфейса и границы проверки](docs/craft-sigmatab-macos.md) · [Подключение локального MCP](docs/craft-sigmatab-macos.md#локальный-mcp) · [Индекс команд Minitab](docs/minitab-command-index.tsv)
@@ -385,7 +437,7 @@ SQLSTRING "SELECT measurement, measured_at FROM readings";
 COLUMNS 5:6.
 ```
 
-История сохраняет запрос и имя источника. Для повторяемого подключения храните параметры доступа в настройках источника ODBC.
+История сохраняет SQL-запрос и имя источника. При подключении через `FILEDSN` в историю попадает полный путь к файлу `.dsn`, чтобы после смены папки Exec запрос обращался к тому же файлу. Перед передачей проекта проверьте, можно ли раскрывать путь и текст запроса. После переноса файла на другой Mac укажите новый путь. Параметры доступа храните в настройках источника ODBC.
 
 ## Эталон на Python
 

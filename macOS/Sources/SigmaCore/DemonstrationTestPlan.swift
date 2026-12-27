@@ -163,7 +163,7 @@ public enum DemonstrationTestPlan {
 
         public func report(in sheet: Worksheet) -> AnalysisRun {
             AnalysisRun(title: DemonstrationTestPlan.title, worksheet: sheet.name, worksheetID: sheet.id,
-                        inputs: [], metrics: [], demonstrationTestPlan: self)
+                        worksheetRevision: sheet.dataRevision, inputs: [], metrics: [], demonstrationTestPlan: self)
         }
 
         func validate() throws {
@@ -352,5 +352,39 @@ public enum DemonstrationTestPlan {
             let tails = try distribution.tails(time, parameter: parameter, assumed: options.assumedParameter)
             return Point(improvement: x, passing: try passing(size: size, failures: failures, tails: tails))
         }
+    }
+}
+
+extension DemonstrationTestPlan.Result {
+    var exportTables: [MinitabProjectTable] {
+        var settings: [[Cell]] = [
+            [.text("Распределение"), .text(options.distribution.title)],
+            [.text(options.distribution.parameterTitle), .number(targetParameter)],
+            [.text("Целевое доверие, %"), .number(100 * options.confidence)]
+        ]
+        if options.distribution != .exponential {
+            settings.append([.text(options.distribution == .weibull ? "Форма" : "Масштаб"), .number(options.assumedParameter)])
+        }
+        switch goal {
+        case .parameter: break
+        case .meanTime(let value): settings.append([.text("Целевое MTTF"), .number(value)])
+        case .percentile(let p, let time):
+            settings += [[.text("Целевой процентиль, %"), .number(p * 100)], [.text("Время"), .number(time)]]
+        case .reliability(let p, let time):
+            settings += [[.text("Целевая надёжность, %"), .number(p * 100)], [.text("Время"), .number(time)]]
+        }
+        let title: String
+        switch request {
+        case .sampleSizes: title = "Необходимое время испытаний"
+        case .testingTimes: title = "Необходимый объём выборки"
+        }
+        let headers = ["Допустимо отказов", "Объём выборки", "Время на изделие", "Достигнутое доверие, %", "Примечание"]
+        let values = rows.map { row -> [Cell] in
+            [.number(Double(row.maxFailures)), row.sampleSize.map { .number(Double($0)) } ?? .missing,
+             row.time.map(Cell.number) ?? .missing, row.confidence.map { .number(100 * $0) } ?? .missing,
+             row.unavailable.map { .text($0.title) } ?? .missing]
+        }
+        return [.init(section: nil, title: "Условия испытаний", headers: ["Показатель", "Значение"], rows: settings),
+                .init(section: nil, title: title, headers: headers, rows: values)]
     }
 }

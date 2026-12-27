@@ -38,15 +38,18 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
                     cancellation: () throws -> Void = {}) throws -> Self {
         guard sorted.count >= 2, pointLimit >= 2 else { throw Statistics.rangeError }
         try cancellation()
-        let mean = try historical?.mean ?? Statistics.center(sorted)
-        let sigma: Double
-        if let historical { sigma = historical.sigma }
-        else {
-            let variance = try Statistics.sampleVariance(sorted, center: mean)
-            sigma = sqrt(adjustedScale ? variance : variance * (1 - 1 / Double(sorted.count)))
+        let (mean, residual) = try historical?.mean.map { ($0, 0.0) } ?? Statistics.sampleCenter(sorted)
+        let sigma: Double, testSigma: Double
+        if let historical {
+            sigma = historical.sigma
+            testSigma = sigma
+        } else {
+            let variance = try Statistics.sampleVariance(sorted, center: mean, residual: residual)
+            testSigma = sqrt(variance)
+            sigma = adjustedScale ? testSigma : sqrt(variance * (1 - 1 / Double(sorted.count)))
         }
-        let test = try test ?? (historical == nil ? evaluate(sorted: sorted, cancellation: cancellation)
-            : evaluate(sorted: sorted, mean: mean, sigma: sigma, cancellation: cancellation))
+        let test = try test ?? evaluate(sorted: sorted, mean: mean, residual: residual, sigma: testSigma,
+                                       cancellation: cancellation)
         let n = min(pointLimit, sorted.count), span = sorted.count - 1
         let pointMethod = position ?? (medianRank ? .medianRank : nil)
         let points = try (0..<n).map { index in
@@ -62,20 +65,20 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
     }
 
     static func evaluate(sorted: [Double], cancellation: () throws -> Void) throws -> Test {
-        let mean = try Statistics.center(sorted)
-        let sigma = sqrt(try Statistics.sampleVariance(sorted, center: mean))
-        return try evaluate(sorted: sorted, mean: mean, sigma: sigma, cancellation: cancellation)
+        let (sample, residual) = try Statistics.sampleMoments(sorted)
+        return try evaluate(sorted: sorted, mean: sample.mean, residual: residual, sigma: sqrt(sample.variance),
+                            cancellation: cancellation)
     }
 
-    private static func evaluate(sorted: [Double], mean: Double, sigma: Double,
+    private static func evaluate(sorted: [Double], mean: Double, residual: Double, sigma: Double,
                                  cancellation: () throws -> Void) throws -> Test {
         guard sigma > 0 else { throw Statistics.rangeError }
         let n = Double(sorted.count)
         var sum = 0.0
         for i in sorted.indices {
             if i.isMultiple(of: 8192) { try cancellation() }
-            let low = (sorted[i] - mean) / sigma
-            let high = (mean - sorted[sorted.count - 1 - i]) / sigma
+            let low = ((sorted[i] - mean) - residual) / sigma
+            let high = ((mean - sorted[sorted.count - 1 - i]) + residual) / sigma
             sum += ((2 * Double(i) + 1) / n) * (logNormalCDF(low) + logNormalCDF(high))
         }
         let statistic = max(0, -n - sum)

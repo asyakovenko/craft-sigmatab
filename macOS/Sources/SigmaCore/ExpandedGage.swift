@@ -191,7 +191,9 @@ public enum ExpandedGage {
         let nesting = Dictionary(uniqueKeysWithValues: predictors.map { ($0.id, $0.nested?.ancestorIDs ?? []) })
         let data = rows.map { row in factors.map { $0.values[row] } }
         let y = rows.compactMap { response.values[$0].number }
-        let (full, fit) = try ExpandedGageANOVA.fit(response: y, data: data, predictors: predictors, terms: terms,
+        let origin = Statistics.origin(minimum: y.min() ?? 0, maximum: y.max() ?? 0)
+        let offsets = origin == 0 ? y : y.map { $0 - origin }
+        let (full, fit) = try ExpandedGageANOVA.fit(response: offsets, data: data, predictors: predictors, terms: terms,
                                                   fixed: model.fixed, alpha: options.gage.alpha, cancellation: cancellation)
         let repeatability = fit.repeatability
         let customPart = Set(model.partVariation.map { Set($0.predictorIDs) })
@@ -211,8 +213,8 @@ public enum ExpandedGage {
         }
         let total = partVariance + gageVariance
         guard total.isFinite else { throw Statistics.rangeError }
-        let center = try Statistics.center(y)
-        let tolerance = try tolerance(options.gage, center: center)
+        let center = try Statistics.sampleCenter(offsets).mean
+        let tolerance = try tolerance(options.gage, center: center, origin: origin)
         let studyScale = options.gage.multiplier
         func percent(_ value: Double, _ reference: Double) -> Double? {
             guard reference > 0 else { return nil }
@@ -240,7 +242,8 @@ public enum ExpandedGage {
         let ndc = Int(exactly: (1.41 * sqrt(partVariance / gageVariance)).rounded(.down)).map { max(1, $0) }
         let risk = options.sections.contains(.risk) && (options.gage.lowerSpec != nil || options.gage.upperSpec != nil)
             ? GageMisclassification.estimate(mean: center, partSigma: sqrt(partVariance), gageSigma: sqrt(gageVariance),
-                                             lower: options.gage.lowerSpec, upper: options.gage.upperSpec) : nil
+                                             lower: options.gage.lowerSpec.map { $0 - origin },
+                                             upper: options.gage.upperSpec.map { $0 - origin }) : nil
         let vda = try options.gage.vda5.map { settings in
             let hasWidth = options.gage.tolerance != nil || (options.gage.lowerSpec != nil && options.gage.upperSpec != nil)
             let main = gageEffects.filter { $0.factorID != nil }
@@ -303,10 +306,10 @@ public enum ExpandedGage {
         return terms.map { term in RegressionTerm(factors.filter { term.contains($0) }) }
     }
 
-    private static func tolerance(_ settings: GageRR.Options, center: Double) throws -> Double? {
+    private static func tolerance(_ settings: GageRR.Options, center: Double, origin: Double) throws -> Double? {
         let tolerance: Double?
         if let lsl = settings.lowerSpec, let usl = settings.upperSpec { tolerance = usl - lsl }
-        else if let limit = settings.lowerSpec ?? settings.upperSpec { tolerance = 2 * abs(center - limit) }
+        else if let limit = settings.lowerSpec ?? settings.upperSpec { tolerance = 2 * abs((limit - origin) - center) }
         else { tolerance = settings.tolerance }
         guard tolerance?.isFinite ?? true else { throw Statistics.rangeError }
         return tolerance
@@ -339,5 +342,70 @@ public enum ExpandedGage {
             }
             return ControlChartSeries(kind: chart.kind, points: points, unit: nil)
         }
+    }
+}
+
+extension ExpandedGage.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        let gage = options.gage, sections = options.sections
+        var settings: [[Cell]] = [
+            [.text("Наблюдения"), .number(Double(observations.count))],
+            [.text("Пропущено строк"), .number(Double(omittedRows))],
+            [.text("Порог исключения взаимодействий"), .number(gage.alpha)],
+            [.text("Множитель σ"), .number(gage.multiplier)]
+        ]
+        for (name, value) in [("Допуск", gage.tolerance), ("LSL", gage.lowerSpec),
+                              ("USL", gage.upperSpec), ("Историческая σ", gage.historicalSigma)] {
+            if let value { settings.append([.text(name), .number(value)]) }
+        }
+        if sections.contains(.distinct), let distinctCategories {
+            settings.append([.text(ExpandedGage.Section.distinct.title), .number(Double(distinctCategories))])
+        }
+        for (key, value) in gage.notes.sorted(by: { $0.key < $1.key }) {
+            settings.append([.text(key), .text(value)])
+        }
+        var tables = [MinitabProjectTable(section: nil, title: "Условия исследования",
+                                           headers: ["Параметр", "Значение"], rows: settings)]
+        if sections.contains(.factors) {
+            let rows: [[Cell]] = factors.map { factor in
+                let context = factor.nestedIn.compactMap { id in factors.first { $0.id == id }?.name }
+                let levels = factor.levels.prefix(8).map(\.text).joined(separator: ", ") + (factor.levels.count > 8 ? ", …" : "")
+                return [.text(factor.name), .text(factor.fixed ? "Фиксированный" : "Случайный"),
+                        context.isEmpty ? .missing : .text(context.joined(separator: ", ")),
+                        .number(Double(factor.levels.count)), .text(levels)]
+            }
+            tables.append(.init(section: nil, title: ExpandedGage.Section.factors.title,
+                                headers: ["Фактор", "Эффект", "Вложен в", "Уровни", "Значения"], rows: rows))
+        }
+        if sections.contains(.anova) {
+            func anova(_ title: String, _ analysis: [ExpandedGage.ANOVARow]) -> MinitabProjectTable {
+                let rows: [[Cell]] = analysis.map {
+                    [.text($0.source), .number(Double($0.df)), .number($0.sequentialSS), number($0.adjustedSS),
+                     number($0.meanSquare), number($0.f), number($0.denominatorDF), number($0.p),
+                     $0.approximate ? .text("Приближённый") : .missing]
+                }
+                return .init(section: nil, title: title, headers: ["Источник", "df", "Seq SS", "Adj SS", "Adj MS",
+                                                                  "F", "df знаменателя", "p", "F-тест"], rows: rows)
+            }
+            tables.append(anova("ANOVA · все члены модели", full))
+            if let reduced { tables.append(anova("ANOVA · члены итоговой модели", reduced)) }
+        }
+        func componentsTable(_ section: ExpandedGage.Section, _ fields: [(String, ExpandedGage.Statistic)]) {
+            guard sections.contains(section) else { return }
+            let rows = components.map { item in
+                [Cell.text(item.name)] + fields.map { number(item.value($0.1)) }
+            }
+            tables.append(.init(section: nil, title: section.title, headers: ["Источник"] + fields.map(\.0), rows: rows))
+        }
+        componentsTable(.variance, [("Дисперсия", .variance)] + (gage.showContribution ? [("% вклада", .contribution)] : []))
+        var study: [(String, ExpandedGage.Statistic)] = [("SD", .sd), ("Вариация", .study)]
+        if gage.showStudyPercent { study.append(("% исследования", .percentStudy)) }
+        if gage.useStudyVariation, components.contains(where: { $0.percentProcess != nil }) { study.append(("% процесса", .percentProcess)) }
+        if components.contains(where: { $0.percentTolerance != nil }) { study.append(("% допуска", .percentTolerance)) }
+        componentsTable(.study, study)
+        if let risk { tables.append(risk.exportTable(section: ExpandedGage.title)) }
+        if let vda5 { tables += vda5.exportTables(section: ExpandedGage.title) }
+        return tables
     }
 }

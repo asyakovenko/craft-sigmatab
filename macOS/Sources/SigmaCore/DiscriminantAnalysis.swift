@@ -8,6 +8,7 @@ public enum DiscriminantAnalysis {
     public struct Distribution: Codable, Equatable, Sendable {
         public let mean: [Double]
         public let covariance: [[Double]]?
+        fileprivate let meanResidual: [Double]?
 
         public var deviations: [Double]? {
             covariance.map { matrix in matrix.indices.map { sqrt(max(0, matrix[$0][$0])) } }
@@ -118,6 +119,12 @@ public enum DiscriminantAnalysis {
             }
         }
 
+        private func savedClassifier() throws -> Classifier {
+            let residuals = distributions.map { $0.meanResidual ?? Array(repeating: 0, count: predictors.count) }
+            return try classifier(metrics: metrics, means: distributions.map(\.mean), residuals: residuals,
+                                  priors: priors, method: method)
+        }
+
         public func predict(_ inputs: [PredictionInput], cancellation: () throws -> Void = {}) throws -> [Prediction] {
             let lengths = inputs.compactMap(\.dataCount)
             let count = lengths.first ?? 1
@@ -125,7 +132,7 @@ public enum DiscriminantAnalysis {
                   lengths.allSatisfy({ $0 == count }) else {
                 throw SigmaError.invalid("Укажите по одному числу или числовому столбцу одинаковой длины на предиктор.")
             }
-            let fitted = try classifier(metrics: metrics, means: distributions.map(\.mean), priors: priors, method: method)
+            let fitted = try savedClassifier()
             return try (0..<count).map { index in
                 try cancellation()
                 let values = inputs.compactMap { $0.value(at: index) }
@@ -154,6 +161,9 @@ public enum DiscriminantAnalysis {
             }
             func distribution(_ distribution: Distribution) -> Bool {
                 vector(distribution.mean, count: width) &&
+                    (distribution.meanResidual.map { residual in
+                        vector(residual, count: width) && zip(distribution.mean, residual).allSatisfy { abs($1) <= $0.ulp }
+                    } ?? true) &&
                     (distribution.covariance.map { matrix($0, rows: width, columns: width) } ?? true)
             }
             func score(_ score: Score) -> Bool {
@@ -196,20 +206,27 @@ public enum DiscriminantAnalysis {
                 predictionCount += batch.count
             }
             guard actual.count == count else { throw invalid }
-            _ = try classifier(metrics: metrics, means: distributions.map(\.mean), priors: priors, method: method)
+            _ = try savedClassifier()
         }
     }
 
     private struct Classifier {
         let inverses: [MixedMatrix]
         let means: [[Double]]
+        let residuals: [[Double]]
         let logDeterminants: [Double]
         let logPriors: [Double]
 
-        func score(_ values: [Double]) throws -> Score {
+        func difference(_ values: [Double], from group: Int, residual: [Double]? = nil) -> [Double] {
+            values.indices.map { i in
+                (values[i] - means[group][i]) + ((residual?[i] ?? 0) - residuals[group][i])
+            }
+        }
+
+        func score(_ values: [Double], residual: [Double]? = nil) throws -> Score {
             let distances = means.indices.map { group in
                 let index = inverses.count == 1 ? 0 : group
-                let delta = zip(values, means[group]).map(-)
+                let delta = difference(values, from: group, residual: residual)
                 let squared = inverses[index].quadratic(delta)
                 return squared.isFinite ? max(0, squared) + logDeterminants[index] : squared
             }
@@ -224,13 +241,14 @@ public enum DiscriminantAnalysis {
         }
     }
 
-    private static func classifier(metrics: [Metric], means: [[Double]], priors: [Double], method: Method) throws -> Classifier {
+    private static func classifier(metrics: [Metric], means: [[Double]], residuals: [[Double]],
+                                   priors: [Double], method: Method) throws -> Classifier {
         let width = means[0].count
         let inverses = metrics.compactMap { MixedMatrix(rows: width, columns: width, packed: $0.inverse) }
         guard inverses.count == metrics.count else {
             throw SigmaError.invalid("Повреждена сохранённая ковариационная матрица.")
         }
-        return Classifier(inverses: inverses, means: means,
+        return Classifier(inverses: inverses, means: means, residuals: residuals,
                           logDeterminants: method == .linear ? [0] : metrics.map(\.logDeterminant),
                           logPriors: priors.map(log))
     }
@@ -275,17 +293,20 @@ public enum DiscriminantAnalysis {
         var grouped = Array(repeating: [[Double]](), count: count)
         for (_, group, values) in observations { grouped[group].append(values) }
 
-        let means = grouped.map { rows in (0..<width).map { column in
-            let origin = rows[0][column]
-            return origin + rows.reduce(0.0) { $0 + ($1[column] - origin) / Double(rows.count) }
-        } }
+        let centers = try grouped.map { rows in
+            try (0..<width).map { column in try Statistics.sampleCenter(rows.map { $0[column] }) }
+        }
+        let means = centers.map { $0.map(\.mean) }
+        let residuals = centers.map { $0.map(\.residual) }
         var scatters: [MixedMatrix] = []
         var pooledScatter = MixedMatrix(rows: width, columns: width)
         for (group, rows) in grouped.enumerated() {
             try cancellation()
             var centered = MixedMatrix(rows: rows.count, columns: width)
             for column in 0..<width {
-                for row in rows.indices { centered[row, column] = rows[row][column] - means[group][column] }
+                for row in rows.indices {
+                    centered[row, column] = (rows[row][column] - means[group][column]) - residuals[group][column]
+                }
             }
             let scatter = centered.multiply(centered, transpose: true)
             for column in 0..<width {
@@ -300,7 +321,7 @@ public enum DiscriminantAnalysis {
         } else {
             metrics = try grouped.indices.map { try Metric(scatter: scatters[$0], degrees: grouped[$0].count - 1) }
         }
-        let fitted = try classifier(metrics: metrics, means: means, priors: priors, method: method)
+        let fitted = try classifier(metrics: metrics, means: means, residuals: residuals, priors: priors, method: method)
         let classified = try observations.map { id, group, values in
             try cancellation()
             let score = try fitted.score(values)
@@ -311,9 +332,14 @@ public enum DiscriminantAnalysis {
                 guard n > 1, remainingDegrees >= width else {
                     throw SigmaError.invalid("В строке \(id) недостаточно данных для перекрёстной проверки.")
                 }
-                let delta = zip(values, means[group]).map(-)
-                var omittedMeans = means
-                omittedMeans[group] = zip(means[group], delta).map { $0 - $1 / Double(n - 1) }
+                let delta = fitted.difference(values, from: group)
+                var omittedMeans = means, omittedResiduals = residuals
+                for i in delta.indices {
+                    let change = residuals[group][i] - delta[i] / Double(n - 1)
+                    let updated = means[group][i] + change
+                    omittedMeans[group][i] = updated
+                    omittedResiduals[group][i] = (means[group][i] - updated) + change
+                }
                 var scatter = method == .linear ? pooledScatter : scatters[group]
                 let scale = Double(n) / Double(n - 1)
                 for column in 0..<width {
@@ -327,25 +353,23 @@ public enum DiscriminantAnalysis {
                 }
                 updated[index] = metric.matrix
                 if method == .quadratic { logDeterminants[index] = metric.logDeterminant }
-                validated = try Classifier(inverses: updated, means: omittedMeans, logDeterminants: logDeterminants,
-                                           logPriors: fitted.logPriors).score(values)
+                validated = try Classifier(inverses: updated, means: omittedMeans, residuals: omittedResiduals,
+                                           logDeterminants: logDeterminants, logPriors: fitted.logPriors).score(values)
             } else {
                 validated = nil
             }
             return Observation(id: id, actual: group, fitted: score, validated: validated)
         }
-        let groupDistances = try means.map { try fitted.score($0).distances }
+        let groupDistances = try means.indices.map { try fitted.score(means[$0], residual: residuals[$0]).distances }
         let coefficients = method == .linear ? means.enumerated().map { group, mean in
             let slopes = fitted.inverses[0].multiply(MixedMatrix(column: mean)).values
             let priorAdjustment = priors.allSatisfy { $0 == priors[0] } ? 0 : log(priors[group])
             return [-0.5 * LinearRegression.dot(mean, slopes) + priorAdjustment] + slopes
         } : nil
         let summaries = grouped.indices.map { group in
-            distribution(mean: means[group], scatter: scatters[group], degrees: grouped[group].count - 1)
+            distribution(mean: means[group], residual: residuals[group], scatter: scatters[group], degrees: grouped[group].count - 1)
         }
-        let pooledMean = (0..<width).map { column in grouped.indices.reduce(0.0) {
-            $0 + means[$1][column] * (Double(grouped[$1].count) / Double(observations.count))
-        } }
+        let pooledMean = try (0..<width).map { column in try Statistics.sampleCenter(observations.map { $0.2[column] }).mean }
         let result = Result(method: method, grouping: grouping.name, groupingKind: grouping.kind,
                             groupingDateDisplay: grouping.dateDisplay, predictors: predictors.map(\.name), groups: groups, priors: priors,
                             distributions: summaries, pooled: distribution(mean: pooledMean, scatter: pooledScatter, degrees: degrees),
@@ -380,10 +404,104 @@ public enum DiscriminantAnalysis {
         return fit
     }
 
-    private static func distribution(mean: [Double], scatter: MixedMatrix, degrees: Int) -> Distribution {
+    private static func distribution(mean: [Double], residual: [Double]? = nil, scatter: MixedMatrix, degrees: Int) -> Distribution {
         let matrix = degrees > 0 ? mean.indices.map { row in
             mean.indices.map { column in scatter[row, column] / Double(degrees) }
         } : nil
-        return Distribution(mean: mean, covariance: matrix)
+        return Distribution(mean: mean, covariance: matrix, meanResidual: residual)
+    }
+}
+
+extension DiscriminantAnalysis.Result {
+    func checkExportSize() throws {
+        let n = groups.count, p = predictors.count
+        let repetitions = crossValidation ? 2 : 1
+        var cells = 2 * (4 + repetitions) + repetitions * (n + 3) * (n + 1)
+        if detail >= 2 {
+            cells += n + n * (n + 1) + (coefficients == nil ? 0 : (p + 1) * (n + 1))
+            for row in observations {
+                if detail == 4 || row.fitted.group != row.actual { cells += 3 + 2 * n }
+                if crossValidation && (detail == 4 || row.validated?.group != row.actual) { cells += 3 + 2 * n }
+            }
+        }
+        if detail >= 3 {
+            for sample in [pooled] + distributions {
+                cells += 3 * p + (sample.covariance == nil ? 0 : p * (p + 1))
+            }
+        }
+        for batch in predictions { cells += batch.count * (2 + 2 * n) }
+        guard cells <= WorkbookReading.maxCells else {
+            throw SigmaError.invalid("Таблицы дискриминантного анализа превышают 1 000 000 ячеек. Сократите детализацию или сохраните проект .sigmatab.")
+        }
+    }
+
+    var exportTables: [MinitabProjectTable] {
+        let labels = groupLabels
+        let function = method == .linear ? "Линейная" : "Квадратичная"
+        var settings: [[Cell]] = [
+            [.text("Функция"), .text(function)], [.text("Столбец групп"), .text(grouping)],
+            [.text("Наблюдения"), .number(Double(observations.count))],
+            [.text("Строки с пропусками"), .number(Double(rowCount - observations.count))]
+        ]
+        var tables: [MinitabProjectTable] = []
+        func table(_ title: String, _ headers: [String], _ rows: [[Cell]]) {
+            tables.append(.init(section: nil, title: title, headers: headers, rows: rows))
+        }
+        let scoreHeaders = labels.map { "d² · \($0)" } + labels.map { "P · \($0)" }
+        func values(_ score: DiscriminantAnalysis.Score?) -> [Cell] {
+            guard let score else { return Array(repeating: .missing, count: 1 + scoreHeaders.count) }
+            return [.text(labels[score.group])] + score.distances.map(Cell.number) + score.probabilities.map(Cell.number)
+        }
+        for validated in [false, true] where !validated || crossValidation {
+            let counts = confusion(validated: validated)
+            let totals = counts.indices.map { column in counts.reduce(0) { $0 + $1[column] } }
+            let correct = counts.indices.map { counts[$0][$0] }
+            let title = validated ? "Перекрёстная проверка" : "Классификация обучающей выборки"
+            settings.append([.text(title + " · доля верных"), .number(Double(correct.reduce(0, +)) / Double(observations.count))])
+            var rows = counts.indices.map { i in [Cell.text(labels[i])] + counts[i].map { Cell.number(Double($0)) } }
+            rows.append([.text("Наблюдения")] + totals.map { .number(Double($0)) })
+            rows.append([.text("Верно")] + correct.map { .number(Double($0)) })
+            rows.append([.text("Доля верных")] + zip(correct, totals).map { .number(Double($0) / Double($1)) })
+            table(title, ["Прогноз ↓ / факт →"] + labels, rows)
+            guard detail >= 2 else { continue }
+            let details: [[Cell]] = observations.compactMap { row in
+                let score = validated ? row.validated : row.fitted
+                guard detail == 4 || score?.group != row.actual else { return nil }
+                return [.number(Double(row.id)), .text(labels[row.actual])] + values(score)
+            }
+            if !details.isEmpty {
+                table(title + (detail == 4 ? " · наблюдения" : " · ошибки"), ["Строка", "Факт", "Прогноз"] + scoreHeaders, details)
+            }
+        }
+        tables.insert(.init(section: nil, title: "Условия классификации", headers: ["Показатель", "Значение"], rows: settings), at: 0)
+        if detail >= 2 {
+            table("Априорные вероятности", labels, [priors.map(Cell.number)])
+            table(method == .linear ? "Квадраты расстояний между центрами" : "Обобщённые квадраты расстояний",
+                  ["Группа"] + labels, distances.indices.map { [.text(labels[$0])] + distances[$0].map(Cell.number) })
+            if let coefficients {
+                let names = ["Константа"] + predictors
+                table("Линейная дискриминантная функция", ["Коэффициент"] + labels, names.indices.map { i in
+                    [Cell.text(names[i])] + coefficients.map { Cell.number($0[i]) }
+                })
+            }
+        }
+        if detail >= 3 {
+            for (name, sample) in zip(["Объединённая"] + labels, [pooled] + distributions) {
+                let sd = sample.deviations
+                table("Характеристики · " + name, ["Предиктор", "Среднее", "Ст. отклонение"], predictors.indices.map {
+                    [.text(predictors[$0]), .number(sample.mean[$0]), (sd?[$0]).map(Cell.number) ?? .missing]
+                })
+                if let covariance = sample.covariance {
+                    table("Ковариационная матрица · " + name, ["Предиктор"] + predictors, predictors.indices.map {
+                        [.text(predictors[$0])] + covariance[$0].map(Cell.number)
+                    })
+                }
+            }
+        }
+        for (index, batch) in predictions.enumerated() where !batch.isEmpty {
+            table("Прогноз · набор \(index + 1)", ["Строка", "Прогноз"] + scoreHeaders,
+                  batch.map { [.number(Double($0.id))] + values($0.score) })
+        }
+        return tables
     }
 }

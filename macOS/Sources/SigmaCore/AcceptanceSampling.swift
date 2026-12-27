@@ -104,7 +104,7 @@ public enum AcceptanceSampling {
 
         public func report(in sheet: Worksheet) -> AnalysisRun {
             AnalysisRun(title: AcceptanceSampling.title, worksheet: sheet.name, worksheetID: sheet.id,
-                        inputs: [], metrics: [], acceptanceSampling: self)
+                        worksheetRevision: sheet.dataRevision, inputs: [], metrics: [], acceptanceSampling: self)
         }
 
         func validate() throws {
@@ -361,5 +361,86 @@ public enum AcceptanceSampling {
         let end = try point(scale)
         if options.model != .poisson, (end.outgoingQuality ?? 0) > (peak.outgoingQuality ?? 0) { return end }
         return peak
+    }
+}
+
+extension AcceptanceSampling {
+    struct Tables {
+        var conditions: [[Cell]]
+        let hasLot: Bool
+        let hasMaximum: Bool
+        private var plans = [[Cell]]()
+        private var points = [[Cell]]()
+
+        init(conditions: [[Cell]], lot: Int?, aql: Double?, rql: Double?, hasMaximum: Bool = false) {
+            self.conditions = conditions
+            self.hasMaximum = hasMaximum
+            hasLot = lot != nil
+            if let lot { self.conditions.append([.text("Объём партии"), .number(Double(lot))]) }
+            if let aql { self.conditions.append([.text("AQL"), .number(aql)]) }
+            if let rql { self.conditions.append([.text("RQL"), .number(rql)]) }
+        }
+
+        private func percent(_ value: Double?) -> Cell { value.map { .number($0 * 100) } ?? .missing }
+
+        mutating func risks(alpha: Double, beta: Double, upperAlpha: Double? = nil, upperBeta: Double? = nil) {
+            conditions.append([.text("Заданный риск поставщика, %"), percent(alpha)])
+            conditions.append([.text("Заданный риск потребителя, %"), percent(beta)])
+            if let upperAlpha { conditions.append([.text("Верхний предел риска поставщика, %"), percent(upperAlpha)]) }
+            if let upperBeta { conditions.append([.text("Верхний предел риска потребителя, %"), percent(upperBeta)]) }
+        }
+
+        mutating func plan(n: Int, criterion: Double, producer: Double?, consumer: Double?,
+                           maximum: Double? = nil, aoql: Double?, quality: Double?) {
+            var row: [Cell] = [.number(Double(plans.count + 1)), .number(Double(n)), .number(criterion),
+                               percent(producer), percent(consumer)]
+            if hasMaximum { row.append(maximum.map(Cell.number) ?? .missing) }
+            if hasLot { row += [aoql.map(Cell.number) ?? .missing, quality.map(Cell.number) ?? .missing] }
+            plans.append(row)
+        }
+
+        mutating func point(quality: Double, accepting: Double?, aoq: Double?, ati: Double?) {
+            var row: [Cell] = [.number(Double(plans.count)), .number(quality), percent(accepting), percent(accepting.map { 1 - $0 })]
+            if hasLot { row += [aoq.map(Cell.number) ?? .missing, ati.map(Cell.number) ?? .missing] }
+            points.append(row)
+        }
+
+        func result(created: Bool, criterion: String) -> [MinitabProjectTable] {
+            var headers = ["План", "Объём выборки", criterion, "Риск поставщика, %", "Риск потребителя, %"]
+            if hasMaximum { headers.append("Макс. отклонение") }
+            if hasLot { headers += ["AOQL", "Входное качество при AOQL"] }
+            var tables = [
+                MinitabProjectTable(section: nil, title: "Условия контроля", headers: ["Показатель", "Значение"], rows: conditions),
+                MinitabProjectTable(section: nil, title: created ? "Рассчитанный план" : "Сравнение планов",
+                                     headers: headers, rows: plans)
+            ]
+            if !points.isEmpty {
+                let columns = ["План", "Входное качество", "Приёмка, %", "Отклонение, %"] + (hasLot ? ["AOQ", "ATI"] : [])
+                tables.append(.init(section: nil, title: "Вероятности приёмки и отклонения", headers: columns, rows: points))
+            }
+            return tables
+        }
+    }
+}
+
+extension AcceptanceSampling.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        let conditions: [[Cell]] = [
+            [.text("Распределение"), .text(options.model.title)],
+            [.text("Единица качества"), .text(options.unit.title(for: options.model))]
+        ]
+        var tables = AcceptanceSampling.Tables(conditions: conditions, lot: options.lotSize, aql: options.aql, rql: options.rql)
+        if created {
+            tables.risks(alpha: options.alpha, beta: options.beta, upperAlpha: options.upperAlpha, upperBeta: options.upperBeta)
+        }
+        for item in evaluations {
+            tables.plan(n: item.plan.sampleSize, criterion: Double(item.plan.acceptanceNumber),
+                        producer: item.producerRisk, consumer: item.consumerRisk,
+                        aoql: item.maximumOutgoingQuality?.outgoingQuality, quality: item.maximumOutgoingQuality?.quality)
+            for point in item.points {
+                tables.point(quality: point.quality, accepting: point.accepting, aoq: point.outgoingQuality, ati: point.totalInspection)
+            }
+        }
+        return tables.result(created: created, criterion: "Приёмочное число")
     }
 }

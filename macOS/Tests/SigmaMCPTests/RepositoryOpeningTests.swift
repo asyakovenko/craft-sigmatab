@@ -6,6 +6,79 @@ import ZIPFoundation
 
 @MainActor
 final class RepositoryOpeningTests: XCTestCase {
+    func testSaveDoesNotOverwriteExternalChangeDuringEncodingOrOnRetry() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).sigmatab")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try XCTUnwrap(workspace.project)
+        try original.encode().write(to: url, options: .withoutOverwriting)
+        workspace.open(url)
+        try await waitForOpen(workspace)
+        guard workspace.projectURL == url else { return XCTFail("Project did not open") }
+        workspace.newWorksheet()
+        XCTAssertTrue(workspace.save())
+        let lastSave = try Data(contentsOf: url)
+        workspace.newWorksheet()
+        let local = workspace.project
+        workspace.beginSave()
+        XCTAssertTrue(workspace.loading)
+        let external = try original.encode()
+        try external.write(to: url, options: .atomic)
+        try await waitForOpen(workspace)
+        XCTAssertTrue(workspace.error?.contains("Сохранить как") == true)
+        XCTAssertTrue(workspace.dirty)
+        XCTAssertEqual(workspace.project, local)
+        XCTAssertEqual(try Data(contentsOf: url), external)
+        XCTAssertFalse(workspace.save())
+        XCTAssertEqual(try Data(contentsOf: url), external)
+
+        // A new inode or a different modification date alone is not a content conflict.
+        try lastSave.write(to: url, options: .atomic)
+        workspace.error = nil
+        workspace.beginSave()
+        try await waitForOpen(workspace)
+        XCTAssertNil(workspace.error)
+        XCTAssertFalse(workspace.dirty)
+        XCTAssertEqual(try WorkbookReading.openProject(url), local)
+        workspace.newWorksheet()
+        XCTAssertTrue(workspace.save())
+        XCTAssertEqual(try WorkbookReading.openProject(url), workspace.project)
+    }
+
+    func testProtectedProjectChangedWhileAwaitingPasswordIsNotReplaced() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).sigmatab")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let password = String(UUID().uuidString.prefix(12))
+        let protection = try ProjectFileProtection(password: password)
+        let source = try XCTUnwrap(workspace.project)
+        try protection.encode(source).write(to: url, options: .withoutOverwriting)
+        workspace.open(url)
+        try await waitForOpen(workspace)
+        let locked = try XCTUnwrap(workspace.lockedProject)
+        var newer = source
+        newer.reports = [.init(title: "External report")]
+        let external = try protection.encode(newer)
+        try external.write(to: url, options: .atomic)
+        try await workspace.unlock(locked, password: password)
+        guard workspace.projectURL == url else { return XCTFail("Protected project did not open") }
+        workspace.newWorksheet()
+        XCTAssertFalse(workspace.save())
+        XCTAssertTrue(workspace.dirty)
+        XCTAssertTrue(workspace.error?.contains("Сохранить как") == true)
+        XCTAssertEqual(try Data(contentsOf: url), external)
+        try locked.data.write(to: url, options: .atomic)
+        workspace.error = nil
+        XCTAssertTrue(workspace.save())
+        let saved = try Data(contentsOf: url)
+        XCTAssertTrue(ProjectFileProtection.isProtected(saved))
+        XCTAssertEqual(try ProjectFileProtection.open(saved, password: password).project, workspace.project)
+    }
+
     func testOpensProtectedCopyAndAppendsWorksheetWithoutReplacingExistingProject() async throws {
         _ = NSApplication.shared
         let workspace = Workspace()
@@ -26,25 +99,26 @@ final class RepositoryOpeningTests: XCTestCase {
         XCTAssertNotNil(workspace.fileProtection)
         let project = workspace.projectID
 
-        let worksheet = directory.appendingPathComponent("Import.mwx")
-        let incoming = try DelimitedWorkbook.read(Data("Torque,Setting\n8,1\n16,2\n25,3\n31,4\n".utf8), name: "Incoming")
-        let sheet = incoming.sheets[0]
-        let fit = try LinearRegression.fit(response: sheet.columns[0], predictors: [sheet.columns[1]])
-        let run = AnalysisRun(title: "Fit", worksheet: sheet.name, worksheetID: sheet.id,
-                              worksheetRevision: sheet.dataRevision, inputs: ["C2"], metrics: [], regression: fit)
-        try MinitabWorksheetWriting.encode(sheet, runs: [run]).write(to: worksheet)
+        guard let directoryName = ProcessInfo.processInfo.environment["MINITAB_REGRESSION_SAMPLES"] else {
+            throw XCTSkip("MINITAB_REGRESSION_SAMPLES is not set")
+        }
+        let worksheet = URL(fileURLWithPath: directoryName).appendingPathComponent("ThermalEnergyTest.MWX")
+        let incoming = try WorkbookReading.read(worksheet)
+        let sheet = try XCTUnwrap(incoming.sheets.first)
         workspace.open(worksheet, from: .worksheet)
         try await waitForOpen(workspace)
 
         let imported = try XCTUnwrap(workspace.project?.workbook.sheets)
         XCTAssertEqual(imported.count, 2)
         XCTAssertEqual(imported.first, original.sheets.first)
-        XCTAssertEqual(imported.last?.columns.first?.values, [.number(8), .number(16), .number(25), .number(31)])
+        XCTAssertEqual(imported.last?.columns.map(\.values), sheet.columns.map(\.values))
         XCTAssertEqual(workspace.activeSheetID, imported.last?.id)
         let merged = try XCTUnwrap(workspace.project)
-        let stored = try XCTUnwrap(merged.runs.first { $0.storedLinearRegression != nil })
-        XCTAssertEqual(stored.worksheetID, imported.last?.id)
-        XCTAssertFalse(merged.isOutdated(stored))
+        XCTAssertEqual(merged.runs.compactMap { $0.storedLinearRegression?.response }, ["Heat Flux", "Insolation"])
+        for stored in merged.runs where stored.storedLinearRegression != nil {
+            XCTAssertEqual(stored.worksheetID, imported.last?.id)
+            XCTAssertFalse(merged.isOutdated(stored))
+        }
         XCTAssertEqual(workspace.projectID, project)
         XCTAssertNotNil(workspace.fileProtection)
         XCTAssertEqual(try Data(contentsOf: native), encrypted)

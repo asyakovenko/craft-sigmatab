@@ -27,6 +27,37 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
     }
 
+    func testNativeScatterPrefixRequiresAllCompletePairs() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let file = URL(fileURLWithPath: root).appendingPathComponent(
+            "releases/20261218_D54_D58_ACCEPTANCE/D54-D58-Graph-1218.MPX")
+        let project = try WorkbookReading.openProject(file)
+        var sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let raw = try XCTUnwrap(project.runs.compactMap(\.minitabGraphCommand)
+            .compactMap { $0.members["commands/7/figures/8/figure.json"] }.first)
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        var figure = try XCTUnwrap(document["Figure"] as? [String: Any])
+        var models = try XCTUnwrap(figure["GraphModels"] as? [[String: Any]])
+        var rows = try XCTUnwrap(models[0]["Rows"] as? [String: Any])
+        rows["RowCt"] = 22
+        models[0]["Rows"] = rows
+        figure["GraphModels"] = models
+        document["Figure"] = figure
+        let plot = try JSONDecoder().decode(MinitabScatterDocument.self,
+                                            from: JSONSerialization.data(withJSONObject: document))
+        XCTAssertNil(plot.tables(source: sheet), "Two complete pairs would disappear")
+        let x = try XCTUnwrap(sheet.columns.firstIndex { $0.id == "C2" })
+        sheet.columns[x].storedRowCount = 24
+        sheet.columns[x].values[22] = .missing
+        sheet.columns[x].values[23] = .missing
+        let tables = try XCTUnwrap(plot.tables(source: sheet))
+        XCTAssertEqual(MarginalPlot(tables: tables)?.observationRows, Array(1...22))
+        sheet.columns[x].values[10] = .missing
+        XCTAssertNil(plot.tables(source: sheet), "A missing point inside the prefix needs its own row selection")
+    }
+
     func testNativeScatterDoesNotUseRecreatedColumn() throws {
         guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
             throw XCTSkip("MINITAB_SAMPLES is not set")
@@ -62,7 +93,7 @@ final class MatrixCommandTests: XCTestCase {
         XCTAssertEqual(indices.count, 3)
         var current = project
         for i in indices {
-            current.runs[i].minitabGraphCommand?.previewVersion = 63
+            current.runs[i].minitabGraphCommand?.previewVersion = 66
             current.runs[i].minitabGraphs = project.runs[i].minitabGraphs?.map { .init(title: $0.title) }
         }
         XCTAssertTrue(try SigmaProject.decode(current.encode()) == project)

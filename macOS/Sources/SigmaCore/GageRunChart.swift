@@ -151,6 +151,7 @@ public enum GageRunChart {
         }
         let names = operatorIDs.sorted(by: Cell.levelPrecedes)
         var means: [Double] = []
+        var trialLabels: Set<Double>?
         let panels = try partIDs.sorted(by: Cell.levelPrecedes).map { part in
             try cancellation()
             let series = try names.enumerated().map { index, operatorID in
@@ -159,17 +160,19 @@ public enum GageRunChart {
                     throw SigmaError.invalid("На графике отсутствуют измерения пары «\(part.text) — \(operatorID.text)».")
                 }
                 if trials != nil {
-                    guard points.count == maxTrials, Set(points.map(\.trial)).count == points.count else {
-                        throw SigmaError.invalid("При заданных повторах каждой паре нужны уникальные метки и одинаковое число измерений.")
+                    let labels = Set(points.map(\.trial))
+                    guard points.count == maxTrials, labels.count == points.count, trialLabels == nil || trialLabels == labels else {
+                        throw SigmaError.invalid("Для каждой пары «деталь — оператор» укажите один и тот же набор номеров повторов. Внутри пары каждый номер должен встречаться один раз.")
                     }
+                    trialLabels = labels
                     points.sort { $0.trial < $1.trial }
                 }
-                means.append(try Statistics.center(points.map(\.value)))
+                means.append(try Statistics.sampleCenter(points.map(\.value)).mean)
                 return Series(id: index, points: points)
             }
             return Panel(id: part, series: series)
         }
-        let center = try options.historicalMean ?? Statistics.center(means)
+        let center = try options.historicalMean ?? Statistics.sampleCenter(means).mean
         let result = Result(options: options, inputs: columns.map(\.name), operators: names, panels: panels,
                             count: count, omittedRows: rowCount - count, maxTrials: maxTrials,
                             center: center, minimum: minimum, maximum: maximum, explicitTrials: trials != nil)

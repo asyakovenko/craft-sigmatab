@@ -3,6 +3,60 @@ import XCTest
 @testable import SigmaCore
 
 final class OneSampleNonparametricsTests: XCTestCase {
+    func testMPXRetainsTestsIntervalsAndRunsWithoutRerunningThem() throws {
+        let book = try workbook("StainlessSteelComposition")
+        let commands = "STEST 18 C1\nSINT 95 C1\nWTEST 18 C1\nWINT 95 C1\nRUNS C1\nRUNS 18 C1"
+        let outcome = try SessionCommands.execute(commands, workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(outcome.issue)
+        XCTAssertEqual(outcome.reports.count, 6)
+        var project = SigmaProject(workbook: book, runs: outcome.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            try MinitabProjectWriting.encode(project).write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, outcome.reports.count)
+            for (saved, original) in zip(project.runs, outcome.reports) {
+                XCTAssertEqual(saved.oneSampleNonparametric, original.oneSampleNonparametric)
+                XCTAssertEqual(saved.inputs, original.inputs)
+                XCTAssertEqual(saved.parameters, original.parameters)
+                XCTAssertEqual(saved.minitabCommandLines, original.minitabCommandLines)
+                XCTAssertEqual(project.isOutdated(saved), stale)
+                XCTAssertTrue(saved.minitabTables?.isEmpty != false)
+                XCTAssertEqual(try ResultOutputExport.plainText(saved), try ResultOutputExport.plainText(original))
+            }
+        }
+    }
+
+    func testInvalidCountsInSavedSignReportFailBeforeRendering() throws {
+        let book = try workbook("StainlessSteelComposition")
+        let outcome = OneSampleNonparametrics.SignResult(below: Int.max, equal: 1, above: 1, p: 0.5)
+        let report = OneSampleNonparametrics.MedianResult(method: .sign, count: 12, missing: 0,
+                                                          estimate: 17.7, outcome: .sign(outcome))
+        let run = AnalysisRun(title: "Sign", worksheet: book.sheets[0].name, inputs: [], metrics: [],
+                              oneSampleNonparametric: .median(report))
+        let project = SigmaProject(workbook: book, runs: [run])
+        XCTAssertThrowsError(try SigmaProject.decode(project.encode()))
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(project))
+        XCTAssertThrowsError(try ResultOutputExport.plainText(run))
+    }
+
+    func testRunsCompareWithUnroundedMeanAndExportSmallSampleCaution() throws {
+        let shift = 1e16
+        let data = [0.0, 2, 2, 2].map { $0 + shift }
+        let result = try OneSampleNonparametrics.runs(data)
+        XCTAssertEqual(result.above, 3)
+        XCTAssertEqual(result.observed, 2)
+        XCTAssertEqual(try OneSampleNonparametrics.runs(data, cutoff: shift + 2).above, 0)
+        let report = OneSampleNonparametrics.Report.runs(result)
+        let run = AnalysisRun(title: "Runs", worksheet: "Sheet", inputs: [], metrics: [], oneSampleNonparametric: report)
+        let caution = "не менее 11 наблюдений"
+        XCTAssertTrue(try ResultOutputExport.plainText(run).contains(caution))
+        let snapshot = MinitabProjectOutput.TableSnapshot(report: report, inputs: [], parameters: [])
+        XCTAssertTrue(snapshot.tables.flatMap(\.rows).joined().contains { $0.text.contains(caution) })
+    }
+
     func testPublishedOneSampleReportsRoundTrip() throws {
         let steel = try workbook("StainlessSteelComposition")
         let chromium = steel.sheets[0].columns[0].numbers

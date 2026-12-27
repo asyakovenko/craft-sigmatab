@@ -40,12 +40,51 @@ public enum MinitabWorksheetWriting {
     }
 
     public static func encode(_ sheet: Worksheet, runs: [AnalysisRun] = [], manualFormulas: Bool = false) throws -> Data {
+        try WorkbookReading.withMinitabStack { try archiveContents(sheet, runs: runs, manualFormulas: manualFormulas) }
+    }
+
+    private static func archiveContents(_ sheet: Worksheet, runs: [AnalysisRun], manualFormulas: Bool) throws -> Data {
         try Workbook.checkDimensions([sheet])
         let metadata: [String: Any] = ["Version": version, "Worksheet": metadataLink(sheet, uri: sheetID)]
         let worksheet = try document(sheet, identifier: sheet.minitabIdentity?.id ?? UUID().uuidString.lowercased(),
                                      runs: runs, columnIDs: sheet.minitabIdentity?.columns ?? [:],
                                      manualFormulas: manualFormulas)
         return try archive([("/sheet_metadata_20.json", metadata), (sheetID + ".json", worksheet)])
+    }
+
+    package static func fileContents(_ sheet: Worksheet, runs: [AnalysisRun],
+                                     manualFormulas: Bool) throws -> (data: Data, compatibilityWarning: String?) {
+        (try encode(sheet, runs: runs, manualFormulas: manualFormulas), emptyTextWarning(for: [sheet]))
+    }
+
+    static func emptyTextWarning(for sheets: [Worksheet]) -> String? {
+        let hasEmptyText = sheets.contains { sheet in
+            sheet.columns.contains { $0.kind == .text && $0.values.contains(.text("")) }
+        }
+        return hasEmptyText
+            ? "Пустые текстовые значения в копии станут пропусками. Чтобы сохранить различие, выберите .sigmatab."
+            : nil
+    }
+
+    package struct LinearModelExportError: LocalizedError {
+        package var errorDescription: String? {
+            "Экспорт MWX и MPX с сохранённой линейной регрессией временно отключён. В Minitab 22.6 при прогнозе (Predict) возможен аварийный выход. Сохраните проект в .sigmatab или выгрузите данные в XLSX либо CSV и заново постройте модель в Minitab."
+        }
+    }
+
+    package static func validateExport(_ sheet: Worksheet, runs: [AnalysisRun]) throws {
+        try validateExport(sheet)
+        try validateModels(sheet, runs: runs)
+    }
+
+    static func validateModels(_ sheet: Worksheet, runs: [AnalysisRun]) throws {
+        guard runs.contains(where: {
+            $0.worksheetID == sheet.id && $0.worksheetRevision == sheet.dataRevision &&
+                ($0.regression != nil || $0.storedLinearRegression != nil || $0.minitabLinearRegressionRecord != nil)
+        }) else { return }
+        try Workbook.checkDimensions([sheet])
+        let models = try MinitabModelWriting.graph(runs, sheet: sheet, uri: sheetID)
+        guard models.regressions.isEmpty else { throw LinearModelExportError() }
     }
 
     public static func validateExport(_ sheet: Worksheet) throws {
@@ -113,6 +152,8 @@ public enum MinitabWorksheetWriting {
                                 matrixWidth: columns.count)
         }
         let models = try MinitabModelWriting.graph(runs, sheet: sheet, uri: uri, onStoredModel: onStoredModel)
+        // Gate the selected model records even when no save panel is used (WSAVE, MCP).
+        guard models.regressions.isEmpty else { throw LinearModelExportError() }
         let design = try MinitabFactorialDesignFormat.encode(sheet, screeningResponses: models.screeningResponses)
         var payload: [String: Any] = [
             "ClassId": 1, "Type_DEP": 1263685463, "IOtype_DEP": 1, "Name": "", "PrivateTitle": sheet.name,
@@ -164,14 +205,22 @@ public enum MinitabWorksheetWriting {
             }
         }
         for (path, document) in documents {
-            var order = path == "/project_metadata_20.json" ? projectFieldOrder
-                : (path.hasPrefix("/sheets/") && path.hasSuffix("/sheet.json") ? worksheetFieldOrder : [:])
+            var order: [String: [String]]
+            switch path {
+            case "/project_metadata_20.json": order = projectFieldOrder
+            case "/sheet_metadata_20.json":
+                // Standalone WOPEN reads worksheet metadata in sequence, unlike our JSON decoder.
+                order = ["": ["Version", "Worksheet"],
+                         "/Worksheet": ["Name", "Uri", "Comments", "Creator", "Date", "ExtraInformation"]]
+            default:
+                order = path.hasPrefix("/sheets/") && path.hasSuffix("/sheet.json") ? worksheetFieldOrder : [:]
+            }
             if !order.isEmpty, let data = document["Data"] as? [String: Any],
-               let design = data["DOE"] as? [String: Any], design["OADesign"] != nil,
+               let design = data["DOE"] as? [String: Any], design["OADesign"] != nil || design["Design"] != nil,
                var fields = order["/Data"], let index = fields.firstIndex(of: "HasDOE") {
                 fields.insert("DOE", at: index + 1)
                 order["/Data"] = fields
-                order.merge(taguchiFieldOrder) { _, taguchi in taguchi }
+                order.merge(design["OADesign"] != nil ? taguchiFieldOrder : factorialFieldOrder) { _, native in native }
             }
             let group = path.hasSuffix("/group.json") && isRecognizedTableGroup(document)
             try add(path, orderedJSON(document, fieldOrder: order, group: group))
@@ -210,7 +259,7 @@ public enum MinitabWorksheetWriting {
             let body = root + "/WorksheetVarBody"
             order[body] = ["ClassId", "Name", "Desc", "Format", "VarData", "Ordering", "FormatType", "GeneralVarFmt", "Available", "Compressed", "HasChanged", "FormatDirty", "Class_Version"]
             order[body + "/Format"] = ["Key", "Value"]
-            order[body + "/Format/Value"] = ["ClassId", "AutoFormat", "MissingValueLabel", "PrevMissingValueLabel", "StrToStr", "DataToStr", "CharCt", "Numeric", "NumDecPlaces", "PlacesToLeft", "MinValue", "MaxValue", "Subtype", "NumericFmtSubtype", "ShowFullPrecision", "Class_Version"]
+            order[body + "/Format/Value"] = ["ClassId", "AutoFormat", "MissingValueLabel", "PrevMissingValueLabel", "StrToStr", "DataToStr", "CharCt", "Numeric", "NumDecPlaces", "PlacesToLeft", "MinValue", "MaxValue", "Subtype", "NumericFmtSubtype", "ShowFullPrecision", "TimeFmt14_DEP", "TimeFmt17_DEP", "TimeFmt", "Class_Version"]
             order[body + "/VarData"] = ["ClassId", "VariableType", "Data", "VarDataBody", "Locked", "Class_Version"]
             order[body + "/VarData/VarDataBody"] = ["ClassId", "CellCt", "ColCt", "CharCt", "HasNumericData", "NumericData", "HasTextData", "TextData"]
             order[body + "/Ordering"] = ["ClassId", "DefinedSortOrder", "NumericOrder", "TextOrder"]
@@ -220,6 +269,15 @@ public enum MinitabWorksheetWriting {
     }()
 
     // Ordering observed in Minitab 22 worksheets; keys and values are otherwise unchanged.
+    private static let factorialFieldOrder: [String: [String]] = [
+        "/Data/DOE": ["ClassId", "HasDesign", "HasAnalysis", "HasPlotMain", "HasPlotCube", "HasPlotInteract", "HasPlotContour", "HasPlotSurface", "HasPlotOptimize", "HasPlotMixSimplex", "HasPlotMixTrace", "HasPlotMixContour", "HasPlotMixSurface", "HasPlotMixOverlaid", "HasFactPlotContour", "HasFactPlotSurface", "HasCustomDesign", "HasCustomAnalysis", "HasInnerOuterDesign", "HasInnerOuterAnalysis", "HasFFModels", "HasMixtureModels", "HasResponseModels", "HasOADesign", "HasOAAnalysis", "HasOAPredict", "HasVariabilityData", "HasVariabilityAnalysis", "HasPreprocessData", "Design", "Analysis", "FFModels", "HasCustomTerms", "CustomTermsLegacy_DEP", "VariabilityAnalysis", "HasMROptimize", "HasCDLCustomDesign", "CustomTerms", "Class_Version"],
+        "/Data/DOE/Design": ["ClassId", "Alias", "DisplayOrder", "DisplayUnit", "DOEDesign", "FoldType", "FractionType", "Results", "RandomizeRuns", "StoreDesign", "UseCustomLabels", "UseCustomLevels", "UseCustomCntrPts", "UseCustomAlpha", "UseCustomBase", "HalfDesign", "HasDesign", "AugmentDesign", "FactorCt", "Runs", "NRuns", "CenterPoints", "CenterAxialPoints", "Replicates", "Blocks", "BlocksSelection", "DesignSelection", "RunsSelection", "FoldFactor", "Fraction", "RandomBase", "InteractionOrder", "AddFactors", "BlocksAdded", "Degree", "NumberOfTerms", "Terms", "Alpha", "MixTotal", "AddBlocks", "DisplayUnitProcVar", "StoreParameters", "AugmentCenter", "UseSelectedReps", "ProcVar", "TypeOfDesign", "IdOfFraction", "NumMixTotals", "NumConstraints", "PointTypes", "RepValues", "MixTotals", "LinearConstraint", "AmountColumnName", "Filler_DEP", "Replicate", "BlockReps", "QuarterDesign", "Factors", "ProcVars", "HTCFactorCt", "WPCt", "WPSize", "SPRepCt", "Filler", "CFactors", "Assistant", "Goal", "Target", "Class_Version"],
+        "/Data/DOE/Design/Factors/*": ["ClassId", "Type", "LevelCt", "LowLevelDouble", "HighLevelDouble", "LowLevelString", "HighLevelString", "Name", "Generator", "IsRSCatFactor", "FullName", "Class_Version"],
+        "/Data/DOE/Design/ProcVars/*": ["ClassId", "Type", "LevelCt", "LowLevelDouble", "HighLevelDouble", "LowLevelString", "HighLevelString", "Name", "Generator", "IsRSCatFactor", "FullName", "Class_Version"],
+        "/Data/DOE/Analysis": ["ClassId", "AliasDisplay", "ResultsDisplay", "DisplayUnitCopy", "AnalysisDisplayUnit", "DisplayOrderCopy", "ResidualType", "MixtureModel", "ResponsesString", "Covariates", "Residuals", "Display", "FitTermOrder", "DisplayTermOrder", "NumberOfResponses", "NumberOfTermsIncluded", "NumberOfMeansIncluded", "ResponsesColumns", "ConfLevel", "EffNormalPlt", "EffParetoPlt", "ResHistPlt", "ResNormalPlt", "ResResVsFitsPlt", "ResResVsOrderPlt", "ResResVsVarPlt", "StoreFits", "StoreResids", "StoreStdResids", "StoreDelResids", "StoreEff", "StoreCoeff", "StoreDsgnMat", "StoreHi", "StoreCooks", "StoreDFITS", "StoreQuad", "IncludeBlocks", "IncludeCPoints", "IncludedTerms", "ResultTerms", "MixtureModelType", "DisplayUnitProcVarCopy", "SelectionMethod", "Pseudo", "StoreModel", "IncludeInverseTerms", "NumForcedTerms", "NumBeginTerms", "NumAlternatives", "ProcessVarOrder", "AmountVarOrder", "ForcedTerms", "BeginTerms", "AlphaEnter", "AlphaRemove", "ModelExists", "ResFourPack", "Prediction", "PredFits", "PredSEFits", "PredCLimits", "PredPLimits", "StoreWeights", "StoreAdjWeights", "PredConfLevel", "PredFactors", "PredCovariates", "PredProcVars", "PredMixTotals", "PredBlocks", "AdjMeans", "AdjCovariates", "Weights", "HasCustomTerms", "CustomTermsLegacy_DEP", "MLE", "StoreREff", "EffHalfPlt", "CustomTerms", "WholePlotEffects", "StoreWholePlotResiduals", "DisplayModelSelectionTable", "DisplayModelSelectionDetails", "ConfidenceIntervalType", "BoxCox", "Lambda", "DisplayExpandedTables", "DisplayMethod", "DisplayANOVA", "DisplayModelSummary", "DisplayFactorInfo", "ShouldDisplayRegressionEquation", "DisplayRegressionEquation", "ShouldDisplayCoefficients", "DisplayCoefficients", "ShouldDisplayFits", "DisplayFits", "StoreBoxCox", "StoreFitsOrigResp", "StoreLogResp", "StoreMeans", "StoreOrigRespMeans", "StepwiseBlock", "StepwiseCtPt", "StepwiseCovariates", "MeansTable", "DisplayMeansTable", "ShouldShowAllEffects", "ShowAllEffects", "NumEnterTerms", "EnterTerms", "StepwiseHierarchy", "HierarchyCatTerms", "HierarchyOneTerm", "StoreRatioResids", "NonHierarchicalAction", "ScreeningTerms", "MeanScreeningTerms", "ForcedScreeningTerms", "EnterScreeningTerms", "ForwardInformationSelection", "EnhancedSelectionMethod", "Class_Version"],
+        "/Data/DOE/FFModels": ["ClassId", "DOEObjects_Size_DEP", "DOEObjects", "Weights", "MLE"],
+    ]
+
     private static let taguchiFieldOrder: [String: [String]] = [
         "/Data/DOE": ["ClassId", "HasDesign", "HasAnalysis", "HasPlotMain", "HasPlotCube", "HasPlotInteract", "HasPlotContour", "HasPlotSurface", "HasPlotOptimize", "HasPlotMixSimplex", "HasPlotMixTrace", "HasPlotMixContour", "HasPlotMixSurface", "HasPlotMixOverlaid", "HasFactPlotContour", "HasFactPlotSurface", "HasCustomDesign", "HasCustomAnalysis", "HasInnerOuterDesign", "HasInnerOuterAnalysis", "HasFFModels", "HasMixtureModels", "HasResponseModels", "HasOADesign", "HasOAAnalysis", "HasOAPredict", "HasVariabilityData", "HasVariabilityAnalysis", "HasPreprocessData", "HasCustomTerms", "OADesign", "OAAnalysis", "HasMROptimize", "HasCDLCustomDesign", "Class_Version"],
         "/Data/DOE/OADesign": ["ClassId", "DisplayCoded", "HasDesign", "CustomDesign", "StoreDesign", "HasSignalFactor", "UseSignalFactor", "SignalValidated", "UseInteractions", "UseLevels", "InteractionsValidated", "Runs", "Levels0", "Levels1", "Factors0", "Factors1", "FullFactors0", "FullFactors1", "NumberOfFactors", "DesignSelection", "FactorColumns", "OADesignType", "OADesignTypeLevel", "OASignalFactor", "OAFactors", "SelectedInteractions"],
@@ -248,6 +306,19 @@ public enum MinitabWorksheetWriting {
         1365: ["ClassId", "NewGroup", "Important", "IgnoreBriefZero", "UniqueId", "DecPt", "Tag", "Name", "GUID", "LiveLinkingId", "Title", "Class_Version"],
     ]
 
+    // Inline bar charts use a different schema from opaque, imported graph documents.
+    private static let barClassFieldOrder: [Int: [String]] = [
+        1384: ["ClassId", "NewGroup", "Important", "IgnoreBriefZero", "UniqueId", "DecPt", "Tag", "Name", "GUID", "LiveLinkingId", "Type", "Title", "DisplayLegend", "ExtraInfo", "Series", "YAxis", "XAxis", "Legend", "Subtitle", "Footnote", "BuiltIn", "Version", "ColorAxis", "ZAxis", "Class_Version"],
+        1387: ["ClassId", "Title", "Range", "Type", "DecimalPlace", "ThousandsSep", "CurrencySymbol", "UseParenthesesForNegCurrency", "CurrencySymbolAtEnd", "ExtraSpaceWithCurrency", "TickPositions", "WriteZeroSpanRange", "Class_Version"],
+        1389: ["ClassId", "Title", "CategoricalLevels", "Opposite", "Class_Version"],
+        1391: ["ClassId", "Title", "Type", "DecimalPlace", "ThousandsSep", "CurrencySymbol", "UseParenthesesForNegCurrency", "CurrencySymbolAtEnd", "ExtraSpaceWithCurrency", "Class_Version"],
+        1393: ["ClassId", "data", "Labels", "Class_Version"]
+    ]
+
+    static func orderedBarChartGroup(_ group: [String: Any]) throws -> Data {
+        try orderedJSON(group, fieldOrder: ["/Outputs/*/Data/YAxis/Range": ["Min", "Max"]], group: true)
+    }
+
     // Rewrite only sorted, fully understood table groups; opaque native data stays byte-for-byte intact.
     static func orderedRecognizedTableGroup(_ bytes: Data) throws -> Data? {
         guard bytes.starts(with: Data(#"{"ErrorPosition":"#.utf8)),
@@ -274,22 +345,35 @@ public enum MinitabWorksheetWriting {
             } else if !keys.isSubset(of: ["Key", "Value"]) { return false }
             return object.values.allSatisfy(known)
         }
-        return root.values.allSatisfy(known)
+        // Craft snapshots are opaque strings. Minitab still needs the surrounding table in native field order.
+        return root.allSatisfy { key, value in
+            guard key == "ExtraInformation" else { return known(value) }
+            guard let snapshots = value as? [String: String] else { return false }
+            return snapshots.keys.allSatisfy { MinitabProjectOutput.ExtraKey(rawValue: $0) != nil }
+        }
     }
 
     private static func orderedJSON(_ object: Any, fieldOrder: [String: [String]], group: Bool = false) throws -> Data {
         let options: JSONSerialization.WritingOptions = [.sortedKeys, .withoutEscapingSlashes, .fragmentsAllowed]
         func encode(_ value: Any, path: String) throws -> Data {
-            guard group || fieldOrder[path] != nil || fieldOrder.keys.contains(where: { $0.hasPrefix(path + "/") }) else {
+            let node = path.hasPrefix("/Data/FormulaManager/SetNodes")
+            guard group || node || fieldOrder[path] != nil || fieldOrder.keys.contains(where: { $0.hasPrefix(path + "/") }) else {
                 return try JSONSerialization.data(withJSONObject: value, options: options)
             }
             if let object = value as? [String: Any] {
                 let known: [String]
                 if group, path.isEmpty { known = groupRootFieldOrder }
                 else if group, path.hasSuffix("/Outputs/*") { known = groupOutputFieldOrder }
-                else if group, let classID = object["ClassId"] as? Int { known = groupClassFieldOrder[classID] ?? [] }
+                else if group, let classID = object["ClassId"] as? Int {
+                    known = groupClassFieldOrder[classID] ?? barClassFieldOrder[classID] ?? []
+                }
                 else { known = fieldOrder[path] ?? [] }
-                let keys = known.filter { object[$0] != nil } + object.keys.filter { !known.contains($0) }.sorted()
+                // The native reader expects the class before the payload and its version last.
+                var keys = known.filter { object[$0] != nil } + object.keys.filter { !known.contains($0) }.sorted()
+                if node, object["ClassId"] != nil {
+                    keys = ["ClassId"] + keys.filter { $0 != "ClassId" && $0 != "Class_Version" }
+                    if object["Class_Version"] != nil { keys.append("Class_Version") }
+                }
                 var data = Data("{".utf8)
                 for (index, key) in keys.enumerated() {
                     if index > 0 { data.append(contentsOf: ",".utf8) }
@@ -301,6 +385,10 @@ public enum MinitabWorksheetWriting {
                 return data
             }
             if let array = value as? [Any] {
+                // Keep numeric matrices and row masks on the bulk serializer.
+                if node, !array.contains(where: { $0 is [String: Any] }) {
+                    return try JSONSerialization.data(withJSONObject: array, options: options)
+                }
                 var data = Data("[".utf8)
                 for (index, item) in array.enumerated() {
                     if index > 0 { data.append(contentsOf: ",".utf8) }

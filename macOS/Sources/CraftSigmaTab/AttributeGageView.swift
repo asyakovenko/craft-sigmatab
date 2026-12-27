@@ -161,20 +161,9 @@ private struct AttributeGageReport: View {
     let accent: Color
     var forExport = false
 
-    private struct CurvePoint: Identifiable {
-        let id: Int
-        let reference: Double
-    }
-
     private var limit: Double { result.options.limit ?? 0 }
     private var referenceMin: Double { min(result.parts.first?.reference ?? limit, limit) }
     private var referenceMax: Double { max(result.parts.last?.reference ?? limit, limit) }
-    private var curve: [CurvePoint] {
-        (0...90).map { step in
-            let fraction = Double(step) / 90
-            return CurvePoint(id: step, reference: referenceMin * (1 - fraction) + referenceMax * fraction)
-        }
-    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -231,9 +220,9 @@ private struct AttributeGageReport: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text("Приёмка на вероятностной шкале").font(.headline)
             Chart {
-                ForEach(curve) { point in
-                    LineMark(x: .value("Эталон", point.reference),
-                             y: .value("Пробит", result.intercept + result.slope * point.reference))
+                ForEach([referenceMin, referenceMax], id: \.self) { reference in
+                    LineMark(x: .value("Эталон", reference),
+                             y: .value("Пробит", result.fittedProbit(at: reference)))
                         .foregroundStyle(accent.opacity(0.65))
                 }
                 ForEach(result.parts) { part in

@@ -2,6 +2,31 @@ import XCTest
 @testable import SigmaCore
 
 final class OverlaidContourTests: XCTestCase {
+    func testMixedFixedValuesKeepNumericPrecisionAndTextTypeInMPX() throws {
+        let workbook = try DelimitedWorkbook.read(Data("X,Y\n1,4\n2,5\n3,6\n".utf8), name: "Hold")
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        func project(_ number: Double) -> SigmaProject {
+            var run = AnalysisRun(title: "Наложенная контурная диаграмма", worksheet: sheet.name,
+                                  worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: [], metrics: [])
+            run.minitabTables = [MinitabProjectTable(section: OverlaidContour.holdSection,
+                title: "Фиксированные значения", headers: ["Предиктор", "Значение"],
+                rows: [[.text("A"), .number(number)], [.text("B"), .text("17")], [.text("C"), .missing]])]
+            return SigmaProject(workbook: workbook, runs: [run])
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = project(16.70206896551724)
+        var copy = original
+        for _ in 1...2 {
+            try MinitabProjectWriting.encode(copy).write(to: url)
+            copy = try WorkbookReading.openProject(url)
+            XCTAssertEqual(copy.runs.first?.minitabTables, original.runs.first?.minitabTables)
+        }
+        for sentinel in [WorkbookReading.minitabMissingNumber, -WorkbookReading.minitabMissingNumber] {
+            XCTAssertThrowsError(try MinitabProjectWriting.encode(project(sentinel)))
+        }
+    }
+
     func testScreeningOverlayCombinesResponsesAndRestoresFeasibleRegion() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_DSD_SAMPLES"] else {
             throw XCTSkip("MINITAB_DSD_SAMPLES")
@@ -361,6 +386,7 @@ final class OverlaidContourTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: url) }
         try MinitabProjectWriting.encode(.init(workbook: workbook, runs: two.reports)).write(to: url)
         let copy = try WorkbookReading.openProject(url)
+        XCTAssertEqual(copy.runs.first?.minitabTables, two.reports.first?.minitabTables)
         let restored = try XCTUnwrap(OverlaidContour(tables: copy.runs.first?.minitabTables ?? []))
         XCTAssertEqual(restored.fixed, result.fixed)
         XCTAssertEqual(restored.layers.map { $0.mesh.values }, result.layers.map { $0.mesh.values })
@@ -406,8 +432,15 @@ final class OverlaidContourTests: XCTestCase {
         }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".mpx")
         defer { try? FileManager.default.removeItem(at:url) }
-        try MinitabProjectWriting.encode(.init(workbook:project.workbook,runs:project.runs+[run])).write(to:url)
+        let complete = SigmaProject(workbook: project.workbook, runs: project.runs + [run])
+        XCTAssertEqual(try SigmaProject.decode(complete.encode()), complete)
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(complete)) {
+            XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+        }
+        let reportOnly = SigmaProject(workbook: project.workbook, runs: [run])
+        try MinitabProjectWriting.encode(reportOnly).write(to: url)
         let reopened = try WorkbookReading.openProject(url)
+        XCTAssertTrue(reopened.runs.compactMap(\.storedLinearRegression).isEmpty)
         let copy = try XCTUnwrap(reopened.runs.first { $0.title == run.title })
         XCTAssertEqual(copy.inputs,run.inputs)
         let restored = try XCTUnwrap(OverlaidContour(tables:copy.minitabTables ?? []))

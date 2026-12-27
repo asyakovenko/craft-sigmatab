@@ -63,8 +63,8 @@ public struct GeneralizedPredictionBatch: Codable, Equatable, Sendable {
     public let fitLabel: String
     public let link: String
     public let confidence: Double
-    public let worksheetID: Int
-    public let worksheetRevision: UUID?
+    public internal(set) var worksheetID: Int
+    public internal(set) var worksheetRevision: UUID?
     public let inputs: [String]
     public let rows: [Row]
     public let constantInputs: [[Cell]]?
@@ -98,22 +98,34 @@ public struct GeneralizedPredictionBatch: Codable, Equatable, Sendable {
             inputs: inputs, parameters: parameters, metrics: [], generalizedPrediction: self)
         if model.fixedBatchStabilityModel == true, let predictors = model.storedLinearRegression?.predictors {
             let settings = constantInputs == nil ? ["Строка листа"] : predictors.map(\.name)
-            let headers = settings + ["Прогноз", "SE", "Нижняя ДГ", "Верхняя ДГ", "Нижняя ПГ", "Верхняя ПГ", "Примечание"]
-            let values = rows.enumerated().map { index, row -> [Cell] in
-                let inputs = constantInputs?[index] ?? [.number(Double(index + 1))]
-                switch row {
-                case .fitted(let estimate):
-                    let bounds = [estimate.lower, estimate.upper, estimate.predictionLower, estimate.predictionUpper]
-                    return inputs + [.number(estimate.fit), .number(estimate.standardError)]
-                        + bounds.map { $0.map(Cell.number) ?? .missing } + [.missing]
-                case .skipped(let issue):
-                    return inputs + Array(repeating: .missing, count: 6) + [.text(issue.rawValue)]
-                }
-            }
-            run.minitabTables = [.init(section: nil, title: "Прогноз · " + confidence.formatted(.percent),
-                                       headers: headers, rows: values)]
+            run.minitabTables = [stabilityTable(settings: settings)]
         }
         return run
+    }
+
+    func matchesStabilityTable(_ table: MinitabProjectTable) -> Bool {
+        guard constantWeights == nil, table.title?.hasPrefix("Прогноз · ") == true,
+              table.rows.count == rows.count, table.headers.count >= 7 else { return false }
+        let settings = Array(table.headers.dropLast(7))
+        let expected = stabilityTable(settings: settings)
+        return table.headers == expected.headers && table.rows == expected.rows
+    }
+
+    private func stabilityTable(settings: [String]) -> MinitabProjectTable {
+        let headers = settings + ["Прогноз", "SE", "Нижняя ДГ", "Верхняя ДГ", "Нижняя ПГ", "Верхняя ПГ", "Примечание"]
+        let values = rows.enumerated().map { index, row -> [Cell] in
+            let inputs = constantInputs?[index] ?? [.number(Double(index + 1))]
+            switch row {
+            case .fitted(let estimate):
+                let bounds = [estimate.lower, estimate.upper, estimate.predictionLower, estimate.predictionUpper]
+                return inputs + [.number(estimate.fit), .number(estimate.standardError)]
+                    + bounds.map { $0.map(Cell.number) ?? .missing } + [.missing]
+            case .skipped(let issue):
+                return inputs + Array(repeating: .missing, count: 6) + [.text(issue.rawValue)]
+            }
+        }
+        return MinitabProjectTable(section: nil, title: "Прогноз · " + confidence.formatted(.percent),
+                                   headers: headers, rows: values)
     }
 
     func columns(for statistics: Set<Statistic>, usedNames: Set<String>, includeMissingSide: Bool = false) -> [Column] {
@@ -152,6 +164,66 @@ public struct GeneralizedPredictionBatch: Codable, Equatable, Sendable {
             addLimits("BPLIM", lower: { $0.predictionLower }, upper: { $0.predictionUpper })
         }
         return columns
+    }
+}
+
+extension GeneralizedPredictionBatch: TabularReport {
+    func validate() throws {
+        let weightCount = constantWeights == nil ? 0 : 1
+        let width = inputs.count - (rows.count == 1 ? weightCount : 0)
+        guard confidence > 0, confidence < 1, !rows.isEmpty,
+              rows.count <= WorkbookReading.maxCells / (fields.count + 2),
+              constantWeights.map({ weights in
+                  constantInputs != nil && weights.count == rows.count && weights.allSatisfy { $0.isFinite && $0 > 0 }
+              }) ?? true,
+              constantInputs.map({ values in
+                  width >= 0 && width + weightCount < 2_048 && values.count == rows.count
+                      && values.count <= WorkbookReading.maxCells / (width + weightCount + 1)
+                      && values.allSatisfy { $0.count == width }
+              }) ?? true,
+              rows.allSatisfy({ row in
+                  guard let value = row.estimate else { return true }
+                  return value.standardError >= 0 && (value.modelScale != nil) == isResponseTransformed
+                      && (intervalKind.includesLower || (value.lower == nil && value.predictionLower == nil))
+                      && (intervalKind.includesUpper || (value.upper == nil && value.predictionUpper == nil))
+                      && (hasPredictionIntervals || (value.predictionLower == nil && value.predictionUpper == nil))
+              }) else { throw WorkbookReading.archiveError }
+    }
+
+    private var fields: [(String, (Estimate) -> Double?)] {
+        var result: [(String, (Estimate) -> Double?)] = [
+            (fitLabel, { $0.fit }), (isResponseTransformed ? "SE на шкале модели" : "SE", { $0.standardError })
+        ]
+        if intervalKind.includesLower { result.append(("Нижняя ДГ", { $0.lower })) }
+        if intervalKind.includesUpper { result.append(("Верхняя ДГ", { $0.upper })) }
+        if hasPredictionIntervals {
+            if intervalKind.includesLower { result.append(("Нижняя ПГ", { $0.predictionLower })) }
+            if intervalKind.includesUpper { result.append(("Верхняя ПГ", { $0.predictionUpper })) }
+        }
+        return result
+    }
+
+    var exportTables: [MinitabProjectTable] {
+        let stats = fields
+        let values = rows.enumerated().map { index, row -> [Cell] in
+            var cells = [Cell.number(Double(index + 1))]
+            cells += stats.map { row.estimate.flatMap($0.1).map(Cell.number) ?? .missing }
+            if case .skipped(let issue) = row { cells.append(.text(issue.rawValue)) }
+            else { cells.append(.missing) }
+            return cells
+        }
+        var tables = [MinitabProjectTable(section: nil, title: title,
+                                         headers: ["Строка"] + stats.map(\.0) + ["Состояние"], rows: values)]
+        if let constantInputs, constantInputs.count > 1 {
+            let headers = ["Строка"] + inputs + (constantWeights == nil ? [] : ["Вес"])
+            let settings = constantInputs.enumerated().map { index, inputs -> [Cell] in
+                var row = [Cell.number(Double(index + 1))] + inputs
+                if let constantWeights { row.append(.number(constantWeights[index])) }
+                return row
+            }
+            tables.append(MinitabProjectTable(section: nil, title: "Введённые условия", headers: headers, rows: settings))
+        }
+        return tables
     }
 }
 

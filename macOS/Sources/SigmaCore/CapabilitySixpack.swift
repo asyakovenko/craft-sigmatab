@@ -164,19 +164,21 @@ public enum CapabilitySixpack {
         let withinSigma = try capability.historicalSigma ?? NormalCapabilityDispersion.estimate(
             layout, transform: transform, method: withinMethod, options: capability, cancellation: cancellation
         ).sigma
-        let means = try groups.map { $0.isEmpty ? nil : try Statistics.center($0) }
-        let center = try capability.historicalMean ?? Statistics.center(Statistics.observations(means))
+        let means = try groups.map { $0.isEmpty ? nil : try Statistics.sampleCenter($0) }
+        let anchor = means.lazy.compactMap { $0?.mean }.first ?? 0
+        let offsets = means.map { $0.map { ($0.mean - anchor) + $0.residual } }
+        let center = try capability.historicalMean ?? (anchor + Statistics.sampleCenter(Statistics.observations(offsets)).mean)
         let meanSigma: Double
         if let historical = capability.betweenWithin?.historicalBetween {
             meanSigma = hypot(historical, withinSigma / sqrt(Double(chartSize)))
         } else {
-            let selected = zip(sizes, means).compactMap { $0.0 == chartSize ? $0.1 : nil }
+            let selected = zip(sizes, offsets).compactMap { $0.0 == chartSize ? $0.1 : nil }
             meanSigma = try NormalCapabilityDispersion.movingEstimate(selected.map(Optional.some), method: options.movingRange,
                                                                       span: capability.span, correction: true,
                                                                       cancellation: cancellation).sigma
         }
         let individuals = try means.indices.map { index -> Sample in
-            guard let value = means[index] else { return Sample(label: layout.labels[index], size: 0) }
+            guard let value = means[index]?.mean else { return Sample(label: layout.labels[index], size: 0) }
             let n = sizes[index]
             let extra = withinSigma * withinSigma * (1 / Double(n) - 1 / Double(chartSize))
             let scale = sqrt(max(0, meanSigma * meanSigma + extra))
@@ -184,7 +186,7 @@ public enum CapabilitySixpack {
                           limits: try ControlCharts.limits(center, scale, 3), sd: scale)
         }
         let tests = Set(options.tests)
-        let moving = try movingSeries(means, layout: layout, span: capability.span, sigma: meanSigma,
+        let moving = try movingSeries(offsets, layout: layout, span: capability.span, sigma: meanSigma,
                                       tests: tests, cancellation: cancellation)
         let spread = try subgroupSpread(groups, labels: layout.labels, useRange: useRange, sigma: withinSigma,
                                         tests: tests, cancellation: cancellation)
@@ -219,7 +221,7 @@ public enum CapabilitySixpack {
                 value = high - low
                 (correction, scale) = NormalCapabilityDispersion.rangeConstants(size)
             } else {
-                value = sqrt(try Statistics.sampleVariance(values, center: Statistics.center(values)))
+                value = sqrt(try Statistics.sampleMoments(values).summary.variance)
                 correction = Statistics.c4(degreesOfFreedom: Double(size - 1))
                 scale = sqrt(1 - correction * correction)
             }

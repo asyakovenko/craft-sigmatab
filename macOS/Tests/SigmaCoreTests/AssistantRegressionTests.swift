@@ -76,12 +76,12 @@ final class AssistantRegressionTests: XCTestCase {
         let project = SigmaProject(workbook: workbook, runs: result.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
         let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID()).MPX")
-        try MinitabProjectWriting.encode(project).write(to: file)
+        try writeHistoricalReport(project, to: file)
         defer { try? FileManager.default.removeItem(at: file) }
         let restored = try WorkbookReading.openProject(file)
         XCTAssertEqual(restored.runs.compactMap(\.fittedLine).first { $0.options.degree == .quadratic }, simple)
-        let model = try XCTUnwrap(restored.runs.compactMap(\.storedLinearRegression).first { $0.response == "Multiple" },
-                                  "Restored reports: \(restored.runs.map(\.title))")
+        let records = try roundTripLinearRecords(project.runs, in: sheet)
+        let model = try XCTUnwrap(records.compactMap(\.storedLinearRegression).first { $0.response == "Multiple" })
         let predicted = try model.predict([.number(3), .number(1)])
         let expected = try multiple.model.predict([.number(3), .number(1)])
         XCTAssertEqual(predicted.value, expected.value, accuracy: 1e-9)

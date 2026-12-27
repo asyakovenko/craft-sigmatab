@@ -2,6 +2,33 @@ import XCTest
 @testable import SigmaCore
 
 final class TimeSeriesBoxCoxTests: XCTestCase {
+    func testEqualBlockSpreadsKeepIdentityAtDifferentLevels() throws {
+        for exponent in [-900, 0, 900] {
+            let base = Double(sign: .plus, exponent: exponent, significand: 1)
+            let other = 1.25 * base
+            let values = [base, base.nextUp, other, other.nextUp]
+            let column = Column(id: "C1", name: "Time", kind: .numeric, values: values.map(Cell.number))
+            let result = try TimeSeriesBoxCox.fit(column, options: .init(period: 2, showPlots: false))
+            XCTAssertEqual(try XCTUnwrap(result.optimal), 1, accuracy: 1e-7)
+            XCTAssertEqual(result.lambda, 1)
+            XCTAssertNil(result.transformed)
+        }
+    }
+
+    func testTwoBlocksResolveLambdaBeforeRoundingAndRespectCancellation() throws {
+        let step = 100 * Double.ulpOfOne
+        let pairs: [Double?] = [1.0, 1 + step, 4, 4 + 8 * step]
+        // The spread ratio is exactly 8, but the ratio of means is slightly greater than 4.
+        let result = try TimeSeriesBoxCox.optimal(pairs, period: 2, lower: -1, upper: 2, cancellation: {})
+        XCTAssertGreaterThan(result.estimate, -0.5)
+        XCTAssertEqual(TimeSeriesBoxCox.rounded(result.estimate), 0)
+        var calls = 0
+        XCTAssertThrowsError(try TimeSeriesBoxCox.optimal(pairs, period: 2, lower: -1, upper: 2) {
+            calls += 1
+            if calls == 2 { throw CancellationError() }
+        }) { XCTAssertTrue($0 is CancellationError) }
+    }
+
     func testPublishedAirPassengersInSessionAndProject() throws {
         let root = ProcessInfo.processInfo.environment["MINITAB_AUTO_ARIMA_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/automatic-arima"

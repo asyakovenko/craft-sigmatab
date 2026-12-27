@@ -2,6 +2,95 @@ import XCTest
 @testable import SigmaCore
 
 final class ExpandedGageTests: XCTestCase {
+    func testShiftKeepsExpandedANOVAToleranceAndRisk() throws {
+        let readings = [8.0, 10, 10, 14, 22, 24, 16, 6, 20, 10, 22, 28]
+        let factors = [
+            Column(id: "C1", name: "Part", kind: .numeric, values: readings.indices.map { .number(Double($0 / 2 % 3)) }),
+            Column(id: "C2", name: "Operator", kind: .numeric, values: readings.indices.map { .number(Double($0 / 6)) })
+        ]
+        let model = ExpandedGage.Model(terms: [RegressionTerm(["C1"]), RegressionTerm(["C2"]), RegressionTerm(["C1", "C2"])])
+        func study(_ shift: Double) throws -> ExpandedGage.Result {
+            let response = Column(id: "C3", name: "Measurement", kind: .numeric, values: readings.map { .number($0 + shift) })
+            var options = ExpandedGage.Options()
+            options.sections.insert(.risk)
+            options.gage.upperSpec = shift + 24
+            return try ExpandedGage.fit(response: response, factors: factors, partID: "C1", operatorID: "C2",
+                                        model: model, options: options)
+        }
+        let baseline = try study(0)
+        for shift in [1e16, -1e16] {
+            let report = try study(shift)
+            XCTAssertEqual(try XCTUnwrap(report.full.last?.sequentialSS), 1715.0 / 3, accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(report.components.first?.percentTolerance),
+                           try XCTUnwrap(baseline.components.first?.percentTolerance), accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(report.risk?.jointFalseAccept),
+                           try XCTUnwrap(baseline.risk?.jointFalseAccept), accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(report.risk?.jointFalseReject),
+                           try XCTUnwrap(baseline.risk?.jointFalseReject), accuracy: 1e-12)
+            XCTAssertEqual(report.observations.map(\.value), readings.map { $0 + shift })
+        }
+    }
+
+    func testMPXRetainsAttributeAndExpandedStudies() throws {
+        let study = [8.0, 10, 10, 14, 22, 24, 16, 6, 20, 10, 22, 28]
+        let counts = [0.0, 2, 4, 7, 10, 14, 18, 20]
+        let padding = Array(repeating: Cell.missing, count: study.count - counts.count)
+        let sheet = Worksheet(id: 1, name: "Studies", rowCount: study.count, columns: [
+            Column(id: "C1", name: "Part", kind: .numeric, values: study.indices.map { .number(Double($0 / 2 % 3)) }),
+            Column(id: "C2", name: "Operator", kind: .numeric, values: study.indices.map { .number(Double($0 / 6)) }),
+            Column(id: "C3", name: "Measurement", kind: .numeric, values: study.map(Cell.number)),
+            Column(id: "C4", name: "Item", kind: .numeric, values: counts.indices.map { .number(Double($0 + 1)) } + padding),
+            Column(id: "C5", name: "Standard", kind: .numeric, values: counts.indices.map { .number(Double(2 * $0)) } + padding),
+            Column(id: "C6", name: "Accepted", kind: .numeric, values: counts.map(Cell.number) + padding)
+        ])
+        let result = try SessionCommands.execute("""
+            LONGMETHOD;
+              PARTS C4;
+              REFERENCE C5;
+              RESPONSE C6 20;
+              USELOW;
+              TOLERANCE 6.
+            MGAGE C3=C1|C2;
+              PARTS C1;
+              OPERATORS C2;
+              LSL 4;
+              USL 25;
+              TANOVA;
+              TSTUDYVAR;
+              TRISK.
+            """, workbook: Workbook(name: "Studies", sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 2)
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let warning = MinitabProjectWriting.graphSummaryWarning(for: project)
+            XCTAssertTrue(warning?.contains("LONGMETHOD") == true && warning?.contains("MGAGE") == true)
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 2)
+            for (saved, original) in zip(project.runs, result.reports) {
+                XCTAssertEqual(saved.attributeGage, original.attributeGage)
+                XCTAssertEqual(saved.expandedGage, original.expandedGage)
+                XCTAssertEqual(saved.inputs, original.inputs)
+                XCTAssertNil(saved.minitabTables)
+                XCTAssertEqual(project.isOutdated(saved), stale)
+                let text = try ResultOutputExport.plainText(saved)
+                if original.attributeGage != nil {
+                    XCTAssertTrue(text.contains("Смещение") && text.contains("AIAG"))
+                } else {
+                    XCTAssertTrue(text.contains("ANOVA") && text.contains("Принять негодную деталь"))
+                    XCTAssertTrue(text.contains("% допуска"))
+                    XCTAssertFalse(text.contains("Компоненты дисперсии"))
+                }
+            }
+        }
+    }
+
     func testPublishedStationStudyViaMGAGE() throws {
         let directory = ProcessInfo.processInfo.environment["MINITAB_EXPANDED_GAGE_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/expanded-gage-rr"

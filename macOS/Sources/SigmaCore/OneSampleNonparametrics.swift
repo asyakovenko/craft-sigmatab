@@ -58,6 +58,98 @@ public enum OneSampleNonparametrics {
     public enum Report: Codable, Equatable, Sendable {
         case median(MedianResult)
         case runs(RunsResult)
+
+        func validate() throws {
+            let error = WorkbookReading.archiveError
+            let limit = WorkbookReading.maxCells
+            let probability = 0.0...1.0
+            switch self {
+            case .runs(let r):
+                guard (0...limit).contains(r.above), (0...limit).contains(r.atOrBelow),
+                      (1...limit).contains(r.above + r.atOrBelow), r.cutoff.isFinite,
+                      (1...(r.above + r.atOrBelow)).contains(r.observed),
+                      (1...Double(r.above + r.atOrBelow)).contains(r.expected),
+                      r.p.map(probability.contains) != false else { throw error }
+            case .median(let r):
+                guard (1...limit).contains(r.count), (0...(limit - r.count)).contains(r.missing),
+                      r.estimate.isFinite else { throw error }
+                switch r.outcome {
+                case .sign(let test):
+                    guard r.method == .sign, [test.above, test.below, test.equal].allSatisfy((0...r.count).contains),
+                          test.above + test.below + test.equal == r.count, probability.contains(test.p) else { throw error }
+                case .signedRanks(let test):
+                    guard r.method == .wilcoxon, (0...r.count).contains(test.count),
+                          (0...Double(test.count * (test.count + 1) / 2)).contains(test.statistic),
+                          (test.p == nil) == (test.count == 0), test.p.map(probability.contains) != false else { throw error }
+                case .intervals(let rows):
+                    guard (1...(r.method == .sign ? 3 : 1)).contains(rows.count) else { throw error }
+                    for row in rows {
+                        let b = row.bounds
+                        guard b.lower.isFinite, b.upper.isFinite, b.lower <= b.upper,
+                              probability.contains(b.confidence) else { throw error }
+                        if row.lowerRank != nil || row.upperRank != nil {
+                            guard r.method == .sign, let low = row.lowerRank, let high = row.upperRank,
+                                  low > 0, low <= high, high <= r.count else { throw error }
+                        }
+                    }
+                }
+            }
+        }
+
+        package var cautions: [String] {
+            var notes: [String] = []
+            switch self {
+            case .runs(let r):
+                if r.smallGroups {
+                    notes.append("Для нормального приближения нужно не менее 11 наблюдений с каждой стороны порога.")
+                }
+                if r.p == nil { notes.append("Разброс числа серий равен нулю.") }
+            case .median(let r):
+                if case .signedRanks(let test) = r.outcome, test.p == nil {
+                    notes.append("Все наблюдения равны проверяемой медиане.")
+                }
+            }
+            return notes
+        }
+
+        var exportTables: [MinitabProjectTable] {
+            let notes = cautions
+            guard !notes.isEmpty else { return dataTables }
+            return dataTables + [.init(section: nil, title: nil, headers: ["Примечание"], rows: notes.map { [.text($0)] })]
+        }
+
+        private var dataTables: [MinitabProjectTable] {
+            func count(_ n: Int) -> Cell { .number(Double(n)) }
+            func probability(_ p: Double?) -> Cell { p.map(Cell.number) ?? .missing }
+            switch self {
+            case .runs(let r):
+                return [.init(section: "Критерий серий", title: r.usesMean ? "Порог по среднему" : "Заданный порог",
+                              headers: ["Порог K", "N ≤ K", "N > K", "Наблюдаемые серии", "Ожидаемые серии", "p-value"],
+                              rows: [[.number(r.cutoff), count(r.atOrBelow), count(r.above), count(r.observed),
+                                      .number(r.expected), probability(r.p)]])]
+            case .median(let r):
+                let section = r.method == .sign ? "Критерий знаков" : "Критерий знаковых рангов Уилкоксона"
+                let sample = MinitabProjectTable(section: section, title: "Выборка",
+                    headers: ["N", "Пропущено", r.method == .sign ? "Медиана" : "Оценка медианы Уолша"],
+                    rows: [[count(r.count), count(r.missing), .number(r.estimate)]])
+                let result: MinitabProjectTable
+                switch r.outcome {
+                case .sign(let test):
+                    result = .init(section: section, title: test.exact ? "Точный биномиальный тест" : "Нормальное приближение с поправкой на непрерывность",
+                                   headers: ["Ниже H₀", "Равно H₀", "Выше H₀", "p-value"],
+                                   rows: [[count(test.below), count(test.equal), count(test.above), .number(test.p)]])
+                case .signedRanks(let test):
+                    result = .init(section: section, title: "Проверка гипотезы", headers: ["N для теста", "W", "p-value"],
+                                   rows: [[count(test.count), .number(test.statistic), probability(test.p)]])
+                case .intervals(let rows):
+                    result = .init(section: section, title: "Доверительные интервалы",
+                                   headers: ["Нижняя граница", "Верхняя граница", "Доверие", "Нижний ранг", "Верхний ранг"],
+                                   rows: rows.map { [.number($0.bounds.lower), .number($0.bounds.upper), .number($0.bounds.confidence),
+                                                     $0.lowerRank.map(count) ?? .missing, $0.upperRank.map(count) ?? .missing] })
+                }
+                return [sample, result]
+            }
+        }
     }
 
     public static func median(_ data: [Double?], method: MedianMethod, mode: MedianMode,
@@ -138,13 +230,13 @@ public enum OneSampleNonparametrics {
         guard values.count == last - first + 1 else {
             throw SigmaError.invalid("Между первым и последним наблюдениями есть пропуски.")
         }
-        let threshold = try cutoff ?? Statistics.center(values)
+        let (threshold, residual) = try cutoff.map { ($0, 0.0) } ?? Statistics.sampleCenter(values)
         guard threshold.isFinite else { throw Statistics.rangeError }
         var above = 0, observed = 0
         var previous: Bool?
         for (index, value) in values.enumerated() {
             if index.isMultiple(of: 256) { try cancellation() }
-            let exceeds = value > threshold
+            let exceeds = value - threshold > residual
             if exceeds { above += 1 }
             if previous != exceeds { observed += 1 }
             previous = exceeds

@@ -115,7 +115,7 @@ public enum EstimationTestPlan {
 
         public func report(in sheet: Worksheet) -> AnalysisRun {
             AnalysisRun(title: EstimationTestPlan.title, worksheet: sheet.name, worksheetID: sheet.id,
-                        worksheetRevision: inputColumns.isEmpty ? nil : sheet.dataRevision, inputs: inputColumns,
+                        worksheetRevision: sheet.dataRevision, inputs: inputColumns,
                         metrics: [], estimationTestPlan: self)
         }
 
@@ -511,5 +511,74 @@ public enum EstimationTestPlan {
             matrix.add(location: end.density / denominator, scale: end.weightedDensity / denominator, mass: 1)
         }
         return matrix
+    }
+}
+
+extension EstimationTestPlan.Target {
+    var isReliability: Bool {
+        if case .reliability = self { return true }
+        return false
+    }
+
+    func planningRows(estimate: Double) -> [[Cell]] {
+        switch self {
+        case .percentile(let p):
+            return [[.text("Процентиль, %"), .number(100 * p)], [.text("Оценка времени"), .number(estimate)]]
+        case .reliability(let time):
+            return [[.text("Время"), .number(time)], [.text("Надёжность, %"), .number(100 * estimate)]]
+        }
+    }
+}
+
+extension EstimationTestPlan.Censoring {
+    func tables(section: String, inspections: [EstimationTestPlan.Inspection]) -> [MinitabProjectTable] {
+        let groups: [EstimationTestPlan.Group]
+        let time: Bool
+        switch self {
+        case .rightTime(let items): groups = items; time = true
+        case .rightFailures(let items): groups = items; time = false
+        default:
+            guard !inspections.isEmpty else { return [] }
+            return [.init(section: section, title: title, headers: ["Инспекция", "Время", "Накопленная доля отказов, %"],
+                          rows: inspections.enumerated().map { index, step in
+                [.number(Double(index + 1)), step.time.map(Cell.number) ?? .missing, .number(step.cumulativeFailures * 100)]
+            })]
+        }
+        return [.init(section: section, title: title,
+                      headers: ["Группа", time ? "Время" : "Доля отказов, %", "Доля изделий, %"],
+                      rows: groups.enumerated().map { index, group in
+            [.number(Double(index + 1)), .number(time ? group.value : group.value * 100), .number(group.fraction * 100)]
+        })]
+    }
+}
+
+extension EstimationTestPlan.Result {
+    var exportTables: [MinitabProjectTable] {
+        var settings: [[Cell]] = [
+            [.text("Распределение"), .text(options.distribution.title)],
+            [.text(options.distribution.parameterTitle), .number(planningLocation)],
+            [.text("Целевое доверие, %"), .number(100 * options.confidence)],
+            [.text("Интервал"), .text(options.twoSided ? "Двусторонний" : options.bound.title)]
+        ]
+        if let shape = planningShapeOrScale {
+            settings.append([.text(options.distribution == .weibull ? "Форма" : "Масштаб"), .number(shape)])
+            settings.append([.text("Параметр известен"), .text(options.planning.knownShapeOrScale ? "Да" : "Нет")])
+        }
+        settings += target.planningRows(estimate: planningEstimate)
+        var tables = [MinitabProjectTable(section: nil, title: "Условия испытаний", headers: ["Показатель", "Значение"], rows: settings)]
+        let percent = target.isReliability
+        for (index, scenario) in scenarios.enumerated() {
+            let section = "Сценарий \(index + 1)"
+            let headers = [percent ? "Точность, %" : "Точность", "Объём выборки", "Достигнутое доверие, %",
+                           "Ожидается отказов, %", "Примечание"]
+            let rows = scenario.rows.map { row -> [Cell] in
+                [.number(percent ? row.precision * 100 : row.precision), row.sampleSize.map { .number(Double($0)) } ?? .missing,
+                 row.actualConfidence.map { .number(100 * $0) } ?? .missing, .number(100 * scenario.expectedFailures),
+                 row.unavailable.map { .text($0.title) } ?? .missing]
+            }
+            tables.append(.init(section: section, title: scenario.censoring.title, headers: headers, rows: rows))
+            tables += scenario.censoring.tables(section: section, inspections: scenario.inspections)
+        }
+        return tables
     }
 }

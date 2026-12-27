@@ -4,6 +4,48 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class CategoryPlotTests: XCTestCase {
+    func testLinkedBoxplotUsesOnlyVerifiedOutliersFromOriginalColumn() throws {
+        let values = [-10, 1, 10, 0, 1, 5, 1, 1, 2, 1, -3, 1, 10, 1, -10].map { Cell.number(Double($0)) }
+        var sheet = Worksheet(id: 1, name: "Trial", rowCount: values.count, columns: [
+            Column(id: "C1", name: "Response", kind: .numeric, values: values),
+            Column(id: "C2", name: "Other", kind: .numeric, values: [.number(0)])
+        ])
+        sheet.minitabIdentity = .init(uri: "/sheets/6/sheet", id: "sheet", columns: [:], columnOrder: ["C1", "C2"])
+        let result = try SessionCommands.execute("BOXPLOT C1.", workbook: Workbook(name: "Trial", sheets: [sheet]), sheetID: 1)
+        let plot = try XCTUnwrap(result.reports.first?.minitabGraphs?.first?.boxplots?.first)
+        let doc = try MinitabCategoryPlotWriting.document(plot, title: "Box", base: "/commands/1", index: 0,
+                                                         worksheetID: "", worksheetName: "Trial")
+        var figure = try XCTUnwrap(doc.figure["Figure"] as? [String: Any])
+        var models = try XCTUnwrap(figure["GraphModels"] as? [[String: Any]])
+        var response = try XCTUnwrap(models[0]["NewModifiedYCol"] as? [String: Any])
+        let link = "/sheets/6/sheet/Data/Columns/0"
+        response["WorksheetVar"] = link
+        response["WorksheetVarBody"] = link + "/WorksheetVarBody"
+        let graphBytes = try JSONSerialization.data(withJSONObject: doc.graph)
+        func group(_ source: Worksheet?) throws -> MinitabProjectGraph.Boxplot.Group? {
+            models[0]["NewModifiedYCol"] = response
+            figure["GraphModels"] = models
+            var root = doc.figure
+            root["Figure"] = figure
+            let bytes = try JSONSerialization.data(withJSONObject: root)
+            let graph = try XCTUnwrap(MinitabProjectOutput.linkedGraph(doc.graphPath, in: "commands/1", source: source) {
+                $0.hasSuffix("/graph.json") ? graphBytes : bytes
+            })
+            return graph.boxplots?.first?.panels.first?.groups.first
+        }
+        XCTAssertNil(try group(nil))
+        sheet.columns.swapAt(0, 1)
+        let restored = try XCTUnwrap(group(sheet))
+        XCTAssertEqual(restored.summary?.outliers, [-10, 10, 10, -10])
+        XCTAssertEqual(restored.summary?.low, -3)
+        XCTAssertEqual(restored.summary?.high, 5)
+        sheet.columns[1].values[0] = .number(-11)
+        XCTAssertNil(try group(sheet))
+        sheet.columns[1].values[0] = .number(-10)
+        response["WorksheetVarBody"] = "/sheets/7/sheet/Data/Columns/0/WorksheetVarBody"
+        XCTAssertNil(try group(sheet))
+    }
+
     func testBoxplotKeepsSummaryWhenSavedObservationsDisagree() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1\n2\n3\n4\n".utf8), name: "Box")
         let result = try SessionCommands.execute("BOXPLOT C1.", workbook: book, sheetID: 0)
@@ -90,7 +132,8 @@ final class CategoryPlotTests: XCTestCase {
         let group = try XCTUnwrap(restored.runs.first?.minitabGraphs?.first?.boxplots?.first?.panels.first?.groups.first)
         XCTAssertEqual(group.observations, original.observations)
         XCTAssertEqual(group.observations?.count, 71)
-        XCTAssertEqual(group.summary?.outliers, [100, 100, -80])
+        XCTAssertEqual(group.summary?.outliers, original.summary?.outliers)
+        XCTAssertEqual(group.summary?.outliers.sorted(), [-80, 100, 100])
         try MinitabProjectWriting.encode(restored).write(to: file)
         let twice = try WorkbookReading.openProject(file)
         XCTAssertEqual(twice.reports, project.reports)

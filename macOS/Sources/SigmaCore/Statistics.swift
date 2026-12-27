@@ -129,8 +129,8 @@ public enum Statistics {
         guard let first = sorted.first, let last = sorted.last else {
             throw SigmaError.invalid("В столбце нет числовых наблюдений.")
         }
-        let average = try center(valid)
-        let deviation = n > 1 ? sqrt(try sampleVariance(valid, center: average)) : nil
+        let (average, residual) = try sampleCenter(valid)
+        let deviation = n > 1 ? sqrt(try sampleVariance(valid, center: average, residual: residual)) : nil
         let midpoint = sorted[(n - 1) / 2] / 2 + sorted[n / 2] / 2
         return Summary(count: n, missing: data.count - n, mean: average, stdev: deviation,
                        lowerQuartile: empiricalPercentile(0.25, in: sorted), median: midpoint,
@@ -140,11 +140,11 @@ public enum Statistics {
     public static func oneSample(_ data: [Double?], null: Double, confidence: Double = 0.95,
                                  alternative: Alternative = .twoSided) throws -> TTestResult {
         let valid = try observations(data)
-        let average = try center(valid)
-        let varEstimate = try sampleVariance(valid, center: average)
+        let (average, residual) = try sampleCenter(valid)
+        let varEstimate = try sampleVariance(valid, center: average, residual: residual)
         return try inference(average, se: sqrt(varEstimate / Double(valid.count)), deviation: sqrt(varEstimate),
                              df: Double(valid.count - 1), count: valid.count, missing: data.count - valid.count,
-                             null: null, confidence: confidence, alternative: alternative)
+                             null: null, confidence: confidence, alternative: alternative, residual: residual)
     }
 
     static func oneSample(_ summary: (count: Int, mean: Double, stdev: Double), null: Double,
@@ -167,14 +167,16 @@ public enum Statistics {
         var result = try oneSample(differences, null: null, confidence: confidence, alternative: alternative)
         result.sampleSummaries = try [first, second].map { column in
             let values = zip(column, differences).compactMap { value, difference in difference == nil ? nil : value }
-            return try sampleMoments(values)
+            return try sampleMoments(values).summary
         }
         return (result, differences)
     }
 
-    private static func sampleMoments(_ values: [Double]) throws -> (count: Int, mean: Double, variance: Double) {
-        let mean = try center(values)
-        return (values.count, mean, try sampleVariance(values, center: mean))
+    static func sampleMoments(_ values: [Double]) throws
+        -> (summary: (count: Int, mean: Double, variance: Double), residual: Double) {
+        let (mean, residual) = try sampleCenter(values)
+        let variance = try sampleVariance(values, center: mean, residual: residual)
+        return ((values.count, mean, variance), residual)
     }
 
     public static func pairedDifferences(_ first: [Double?], _ second: [Double?]) throws -> [Double?] {
@@ -190,7 +192,8 @@ public enum Statistics {
                                  alternative: Alternative = .twoSided) throws -> TTestResult {
         let a = try observations(first)
         let b = try observations(second)
-        return try twoSample(sampleMoments(a), sampleMoments(b),
+        let x = try sampleMoments(a), y = try sampleMoments(b)
+        return try twoSample(x.summary, y.summary, correction: x.residual - y.residual,
                              missing: first.count + second.count - a.count - b.count,
                              null: null, equalVariance: equalVariance, confidence: confidence, alternative: alternative)
     }
@@ -204,7 +207,8 @@ public enum Statistics {
     }
 
     private static func twoSample(_ first: (count: Int, mean: Double, variance: Double),
-                                  _ second: (count: Int, mean: Double, variance: Double), missing: Int,
+                                  _ second: (count: Int, mean: Double, variance: Double),
+                                  correction: Double = 0, missing: Int,
                                   null: Double, equalVariance: Bool, confidence: Double,
                                   alternative: Alternative) throws -> TTestResult {
         let (count, overflow) = first.count.addingReportingOverflow(second.count)
@@ -224,8 +228,11 @@ public enum Statistics {
             se = sqrt(total)
             df = 1 / (pow(wA / total, 2) / (nA - 1) + pow(wB / total, 2) / (nB - 1))
         }
-        var result = try inference(first.mean - second.mean, se: se, df: df, count: count, missing: missing,
-                                   null: null, confidence: confidence, alternative: alternative)
+        let difference = first.mean - second.mean
+        let estimate = difference + correction
+        var result = try inference(estimate, se: se, df: df, count: count, missing: missing,
+                                   null: null, confidence: confidence, alternative: alternative,
+                                   residual: (difference - estimate) + correction)
         result.sampleSummaries = [first, second]
         return result
     }
@@ -238,22 +245,23 @@ public enum Statistics {
             throw SigmaError.invalid("Нижняя граница спецификации должна быть меньше верхней.")
         }
         let valid = try observations(data)
-        let average = try center(valid)
-        let overall = sqrt(try sampleVariance(valid, center: average))
+        let (sample, residual) = try sampleMoments(valid)
+        let average = sample.mean
+        let overall = sqrt(sample.variance)
         var sumSquares = 0.0
         var df = 0.0
         for start in stride(from: 0, to: data.count, by: subgroup) {
             let values = data[start..<start + subgroup].compactMap { $0 }
             guard values.count > 1 else { continue }
             let groupDF = Double(values.count - 1)
-            sumSquares += try sampleVariance(values, center: center(values)) * groupDF
+            sumSquares += try sampleMoments(values).summary.variance * groupDF
             df += groupDF
         }
         guard df > 0 else { throw variationError }
         let within = sqrt(sumSquares / df) / c4(degreesOfFreedom: df)
         guard overall > 0, within > 0, within.isFinite else { throw variationError }
         let spread = (upper - lower) / 6
-        let edge = min(average - lower, upper - average) / 3
+        let edge = min((average - lower) + residual, (upper - average) - residual) / 3
         let cp = spread / within, cpk = edge / within, pp = spread / overall, ppk = edge / overall
         guard [cp, cpk, pp, ppk].allSatisfy(\.isFinite) else { throw rangeError }
         return CapabilityResult(count: valid.count, missing: data.count - valid.count, mean: average,
@@ -328,8 +336,7 @@ public enum Statistics {
 
     private static let variationError = SigmaError.invalid("Для расчёта требуется ненулевая выборочная вариация.")
     static func fSurvival(_ statistic: Double, numeratorDF: Double, denominatorDF: Double) throws -> Double {
-        let tail = 1 / (1 + (numeratorDF / denominatorDF) * statistic)
-        return try StudentT.regularizedBeta(tail, a: denominatorDF / 2, b: numeratorDF / 2)
+        try ContinuousDistribution.fisher.calculate("SF", x: statistic, first: numeratorDF, second: denominatorDF, third: 0)
     }
 
     public static func normalQuantile(_ probability: Double) -> Double {
@@ -352,6 +359,13 @@ public enum Statistics {
         return actual
     }
 
+    // Keep an exact common origin only when all observations are within a factor of two.
+    static func origin(minimum: Double, maximum: Double) -> Double {
+        if minimum > 0, maximum / 2 <= minimum { return minimum }
+        if maximum < 0, minimum / 2 >= maximum { return maximum }
+        return 0
+    }
+
     static func center(_ values: [Double]) throws -> Double {
         guard let anchor = values.first else { throw SigmaError.invalid("Нет числовых наблюдений.") }
         let n = Double(values.count)
@@ -360,10 +374,41 @@ public enum Statistics {
         return average
     }
 
-    static func sampleVariance(_ values: [Double], center average: Double) throws -> Double {
+    // Compensate before dividing. Centering first can erase a small observation
+    // between large readings of opposite signs.
+    private static func sumParts(_ values: [Double]) -> (Double, Double) {
+        var sum = 0.0, correction = 0.0
+        for value in values {
+            let next = sum + value
+            correction += abs(sum) >= abs(value) ? (sum - next) + value : (value - next) + sum
+            sum = next
+        }
+        return (sum, correction)
+    }
+
+    static func compensatedSum(_ values: [Double]) -> Double {
+        let (sum, correction) = sumParts(values)
+        return sum + correction
+    }
+
+    // At a large offset the mean can round to a sample value. Keep its low part
+    // separate until after subtracting the observation or the null hypothesis.
+    static func sampleCenter(_ values: [Double]) throws -> (mean: Double, residual: Double) {
+        guard !values.isEmpty else { throw SigmaError.invalid("Нет числовых наблюдений.") }
+        let (sum, correction) = sumParts(values)
+        guard (sum + correction).isFinite else { return (try center(values), 0) }
+        let n = Double(values.count)
+        let initial = sum / n
+        let delta = (sum.addingProduct(-initial, n) + correction) / n
+        let mean = initial + delta
+        guard mean.isFinite else { throw rangeError }
+        return (mean, (initial - mean) + delta)
+    }
+
+    static func sampleVariance(_ values: [Double], center average: Double, residual: Double = 0) throws -> Double {
         guard values.count >= 2 else { throw SigmaError.invalid("Нужно не менее двух наблюдений в выборке.") }
-        let df = Double(values.count - 1)
-        let result = values.reduce(0) { $0 + pow(($1 - average) / sqrt(df), 2) }
+        let scale = sqrt(Double(values.count - 1))
+        let result = values.reduce(0) { $0 + pow((($1 - average) - residual) / scale, 2) }
         guard result.isFinite else { throw rangeError }
         return result
     }
@@ -374,10 +419,10 @@ public enum Statistics {
     }
 
     private static func inference(_ estimate: Double, se: Double, deviation: Double? = nil, df: Double, count: Int, missing: Int,
-                                  null: Double, confidence: Double, alternative: Alternative) throws -> TTestResult {
+                                  null: Double, confidence: Double, alternative: Alternative, residual: Double = 0) throws -> TTestResult {
         guard confidence > 0, confidence < 1 else { throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.") }
         guard se.isFinite, se > 0 else { throw variationError }
-        let statistic = (estimate - null) / se
+        let statistic = ((estimate - null) + residual) / se
         guard statistic.isFinite, df.isFinite else { throw rangeError }
         let alpha = 1 - confidence
         let p: Double
@@ -386,15 +431,15 @@ public enum Statistics {
         switch alternative {
         case .twoSided:
             let margin = try StudentT.inverseSurvival(alpha / 2, df: df) * se
-            lower = estimate - margin
-            upper = estimate + margin
+            lower = estimate + (residual - margin)
+            upper = estimate + (residual + margin)
             p = 2 * (try StudentT.survival(abs(statistic), df: df))
         case .less:
             lower = nil
-            upper = estimate + (try StudentT.inverseSurvival(alpha, df: df)) * se
+            upper = estimate + (residual + (try StudentT.inverseSurvival(alpha, df: df)) * se)
             p = try StudentT.survival(-statistic, df: df)
         case .greater:
-            lower = estimate - (try StudentT.inverseSurvival(alpha, df: df)) * se
+            lower = estimate + (residual - (try StudentT.inverseSurvival(alpha, df: df)) * se)
             upper = nil
             p = try StudentT.survival(statistic, df: df)
         }

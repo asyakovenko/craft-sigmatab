@@ -2,6 +2,110 @@ import XCTest
 @testable import SigmaCore
 
 final class ResponseSurfaceTests: XCTestCase {
+    func testMPXRetainsSurfaceCoordinatesFixedFactorsAndHoles() throws {
+        let x = ResponseSurfaceGrid.Axis(id: "C1", name: "Температура", lower: 120, upper: 180)
+        let y = ResponseSurfaceGrid.Axis(id: "C2", name: "Давление", lower: 1, upper: 2)
+        let grid = ResponseSurfaceGrid(x: x, y: y, response: "Отклик", fixed: ["Время = 5"],
+                                       values: [[1, nil], [0, 7]])
+        let coordinates = try XCTUnwrap(grid.exportTables.last)
+        XCTAssertEqual(coordinates.headers, [x.name, y.name, grid.response])
+        XCTAssertEqual(coordinates.rows, [
+            [.number(120), .number(1), .number(1)], [.number(180), .number(1), .missing],
+            [.number(120), .number(2), .number(0)], [.number(180), .number(2), .number(7)]
+        ])
+        let sheet = Worksheet(id: 0, name: "План", rowCount: 2, columns: [
+            Column(id: x.id, name: x.name, kind: .numeric, values: [.number(120), .number(180)]),
+            Column(id: y.id, name: y.name, kind: .numeric, values: [.number(1), .number(2)])
+        ])
+        let workbook = Workbook(name: "План", sheets: [sheet])
+        let model = AnalysisRun(title: "Модель", worksheet: sheet.name, worksheetID: sheet.id,
+                                worksheetRevision: sheet.dataRevision, inputs: [], metrics: [])
+        var project = SigmaProject(workbook: workbook, runs: [grid.report(for: model)])
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: path) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: path)
+            project = try WorkbookReading.openProject(path)
+            XCTAssertEqual(project.runs.count, 1)
+            let report = try XCTUnwrap(project.runs.first)
+            XCTAssertEqual(report.surfacePlot, grid)
+            XCTAssertNil(report.minitabTables)
+            XCTAssertEqual(project.isOutdated(report), stale)
+            let text = try ResultOutputExport.plainText(report)
+            XCTAssertTrue(text.contains("Время = 5") && text.contains("Отклик"))
+        }
+    }
+
+    func testMPXRetainsSurfaceAndScreeningReportsAlongsideWorksheetModels() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let base = URL(fileURLWithPath: root).appendingPathComponent("20261125-analysis-components")
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: path) }
+        for (sample, count) in [
+            ("definitive-screening-creation/Ultrasonic-Generated", 2),
+            ("definitive-screening-mixed/Catalyst-Design", 1),
+            ("definitive-screening-selection/Ultrasonic-Selection", 3),
+            ("definitive-screening/Ultrasonic-CDSD-Craft", 1),
+            ("definitive-screening/Ultrasonic-MDESIGN-Craft", 1),
+            ("definitive-screening/Ultrasonic-MOVERCONT-Craft", 1),
+            ("definitive-screening/Ultrasonic-Screening", 2),
+            ("plackett-burman-analysis/PlackettBurman-Curvature", 2),
+            ("plackett-burman-analysis/PlackettBurman-SCREEN", 1),
+            ("response-surface-designs/SealStrength-Custom-Craft", 1),
+            ("response-surface-designs/SealStrength", 1),
+            ("response-surface-export/SealStrength-FACPLOT-Craft", 1),
+            ("screening-effects/Ultrasonic-Effects", 3)
+        ] {
+            var project = try WorkbookReading.openProject(base.appendingPathComponent(sample + ".sigmatab"))
+            let source = project.runs.filter { $0.regression != nil }
+            XCTAssertEqual(source.count, count, sample)
+            let message = MinitabProjectWriting.graphSummaryWarning(for: project) ?? ""
+            XCTAssertTrue(message.contains(sample.hasPrefix("response-surface") ? "RSREG" : "SCREEN"))
+            var nativeModels: [LinearRegressionModel]?
+            for stale in [false, false, true] {
+                if stale {
+                    for i in project.workbook.sheets.indices { project.workbook.sheets[i].dataRevision = UUID() }
+                }
+                let file = try MinitabProjectWriting.fileContents(project)
+                try file.data.write(to: path)
+                project = try WorkbookReading.openProject(path)
+                let reports = project.runs.filter { $0.regression != nil }
+                XCTAssertEqual(reports.count, count, sample)
+                guard reports.count == count else { break }
+                XCTAssertNil(file.compatibilityWarning, sample)
+                if !stale {
+                    let models = project.runs.filter { $0.regression == nil }.compactMap { $0.storedResponseSurface ?? $0.storedFactorialRegression }
+                    if let nativeModels { XCTAssertEqual(models, nativeModels, sample) }
+                    nativeModels = models
+                }
+                if sample.hasSuffix("Ultrasonic-Selection"), !stale {
+                    let point: [Cell] = [.number(0.55), .number(5.5)]
+                    let first = try XCTUnwrap(reports.first?.regression).model.predict(point)
+                    let last = try XCTUnwrap(reports.last?.regression).model.predict(point)
+                    XCTAssertEqual(first.value, 615.1, accuracy: 1e-8)
+                    XCTAssertEqual(last.value, 657.8058823529412, accuracy: 1e-8)
+                }
+                for (report, original) in zip(reports, source) {
+                    XCTAssertEqual(report.regression, original.regression)
+                    XCTAssertEqual(report.responseSurface, original.responseSurface)
+                    XCTAssertEqual(report.definitiveScreening, original.definitiveScreening)
+                    XCTAssertEqual(report.storedFactorialRegression, original.storedFactorialRegression)
+                    XCTAssertEqual(report.inputs, original.inputs)
+                    XCTAssertEqual(report.parameters, original.parameters)
+                    XCTAssertEqual(project.isOutdated(report), stale)
+                    XCTAssertNil(report.minitabTables)
+                    let text = try ResultOutputExport.plainText(report)
+                    XCTAssertTrue(text.contains("Коэффициенты") && text.contains("ANOVA"))
+                }
+            }
+        }
+    }
+
     func testScreeningEffectsMatchPublishedUltrasonicDesign() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_SCREEN_EFFECTS"] else {
             throw XCTSkip("MINITAB_SCREEN_EFFECTS is not set")

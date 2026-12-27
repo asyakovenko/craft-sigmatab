@@ -97,6 +97,25 @@ public enum RepairableGrowth {
                         inputs: inputs, metrics: [], repairableGrowth: self)
         }
 
+        var exportTables: [MinitabProjectTable] {
+            var tables = [MinitabProjectTable(section: title, title: "Системы",
+                                               headers: ["Выборка", "Систем", "Исключено строк"],
+                                               rows: curves.map { [.text($0.name), .number(Double($0.systems)), .number(Double($0.omittedRows))] })]
+            for curve in curves where !curve.points.isEmpty {
+                let name = curve.usesCost ? "Накопленные средние затраты" : "Среднее накопленное число отказов"
+                tables.append(.init(section: curve.name, title: name,
+                                    headers: ["Время", "Под риском", "Среднее", "SE", "Нижняя граница", "Верхняя граница"],
+                                    rows: curve.points.map { [.number($0.time), $0.atRisk.map(Cell.number) ?? .missing] + $0.estimate.estimateCells }))
+            }
+            for comparison in comparisons {
+                let label = curves[comparison.first].name + " − " + curves[comparison.second].name
+                tables.append(.init(section: label, title: "Разность накопленных средних",
+                                    headers: ["Время", "Разность", "SE", "Нижняя граница", "Верхняя граница"],
+                                    rows: comparison.points.map { [.number($0.time)] + $0.estimate.estimateCells }))
+            }
+            return tables
+        }
+
         func validate() throws {
             guard options.valid, !inputs.isEmpty, (1...50).contains(curves.count) else { throw invalidReport }
             func valid(_ points: [Point]) -> Bool {

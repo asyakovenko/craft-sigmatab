@@ -1,37 +1,15 @@
 import Darwin
 import Foundation
 import SigmaCore
+import SigmaMCP
 
-public struct MCPToolCall: Codable, Sendable {
-    public let name: String
-    public let arguments: Data
-
-    public init(name: String, arguments: Data) {
-        self.name = name
-        self.arguments = arguments
-    }
-}
-
-public struct MCPToolResult: Codable, Equatable, Sendable {
-    public let body: Data
-    public let isError: Bool
-
-    public init(body: Data, isError: Bool) {
-        self.body = body
-        self.isError = isError
-    }
-
+private extension MCPToolResult {
     static func success(_ object: [String: Any]) throws -> Self {
         let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         guard data.count <= 700_000 else {
             throw MCPToolFailure("response_too_large", "Request fewer rows or columns.")
         }
         return Self(body: data, isError: false)
-    }
-
-    static func failure(_ code: String, _ message: String) -> Self {
-        let data = try? JSONSerialization.data(withJSONObject: ["code": code, "message": message], options: [.sortedKeys])
-        return Self(body: data ?? Data(#"{"code":"internal_error"}"#.utf8), isError: true)
     }
 }
 
@@ -52,13 +30,19 @@ enum MCPAnalysisMethod: String, CaseIterable {
     case oneSampleT = "one_sample_t"
     case gageRunChart = "gage_run_chart"
 
+    case describe, histogram, boxplot, scatterplot
+
     var catalogEntry: [String: Any] {
         switch self {
+        case .describe, .histogram, .boxplot, .scatterplot:
+            let parameters = self == .scatterplot ? ["xColumn"] : []
+            return ["id": rawValue, "name": self == .describe ? "Descriptive statistics" : rawValue.capitalized,
+                    "parameters": parameters, "requiredParameters": parameters]
         case .oneSampleT:
-            ["id": rawValue, "name": "One-sample t-test",
+            return ["id": rawValue, "name": "One-sample t-test",
              "parameters": ["nullMean", "confidence", "alternative"], "requiredParameters": ["nullMean"]]
         case .gageRunChart:
-            ["id": rawValue, "name": "Gage Run Chart",
+            return ["id": rawValue, "name": "Gage Run Chart",
              "parameters": ["partColumn", "operatorColumn", "trialColumn", "historicalMean"],
              "requiredParameters": ["partColumn", "operatorColumn"]]
         }
@@ -82,11 +66,20 @@ public final class MCPProjectAccess {
     private var active = true
     private var running = false
     private var completed: [String: Completed] = [:]
-    private var resultRequests: [UUID: String] = [:]
+    private var reports: [UUID: MCPToolResult] = [:]
 
     private struct Scope: Decodable {
         let projectId: UUID?
         let sheetId: Int?
+    }
+
+    private struct Page: Decodable {
+        let columnOffset: Int?
+        let columnLimit: Int?
+    }
+
+    private struct Profile: Decodable {
+        let columns: [String]
     }
 
     private struct Range: Decodable {
@@ -96,6 +89,9 @@ public final class MCPProjectAccess {
     }
 
     private struct Analysis: Decodable, Equatable {
+        enum Mode: String, Decodable { case check, preview, summary, full }
+        let mode: Mode?
+        let xColumn: String?
         let method: String
         let column: String
         let nullMean: Double?
@@ -118,7 +114,12 @@ public final class MCPProjectAccess {
         let column: String
         let value: Value
 
-        private enum Key: String, CodingKey { case row, column, value }
+        private enum Key: String, CodingKey {
+            case row, column, value, unknown
+
+            // Keep unknown fields in allKeys so a supplied precondition cannot silently disappear.
+            init?(stringValue: String) { self = Key(rawValue: stringValue) ?? .unknown }
+        }
 
         enum Value: Equatable {
             case blank
@@ -136,6 +137,9 @@ public final class MCPProjectAccess {
 
         init(from decoder: Decoder) throws {
             let fields = try decoder.container(keyedBy: Key.self)
+            guard !fields.allKeys.contains(.unknown) else {
+                throw MCPToolFailure("invalid_arguments", "A cell edit accepts only row, column and value.")
+            }
             row = try fields.decode(Int.self, forKey: .row)
             column = try fields.decode(String.self, forKey: .column)
             if try fields.decodeNil(forKey: .value) { value = .blank }
@@ -169,7 +173,8 @@ public final class MCPProjectAccess {
         let result: MCPToolResult
     }
 
-    public init(projectID: UUID, sheetID: Int, canRun: Bool, canRunGage: Bool = false, canEdit: Bool = false,
+    public init(projectID: UUID, sheetID: Int, canRun: Bool, canRunGage: Bool = false,
+                canDescribe: Bool = false, canGraph: Bool = false, canEdit: Bool = false,
                 exportDirectory: URL? = nil,
                 fileProtection: ProjectFileProtection? = nil,
                 commit: ((Workbook?, SessionCommands.Record.AgentOrigin) -> Void)? = nil,
@@ -180,6 +185,8 @@ public final class MCPProjectAccess {
         var allowedAnalyses = Set<MCPAnalysisMethod>()
         if canRun { allowedAnalyses.insert(.oneSampleT) }
         if canRunGage { allowedAnalyses.insert(.gageRunChart) }
+        if canDescribe { allowedAnalyses.insert(.describe) }
+        if canGraph { allowedAnalyses.formUnion([.histogram, .boxplot, .scatterplot]) }
         self.allowedAnalyses = allowedAnalyses
         self.canEdit = canEdit
         self.exportDirectory = exportDirectory?.resolvingSymlinksInPath()
@@ -193,7 +200,7 @@ public final class MCPProjectAccess {
         active = false
         previous = nil
         completed.removeAll()
-        resultRequests.removeAll()
+        reports.removeAll()
     }
 
     public func call(_ request: MCPToolCall, progress: MCPProgressSink = { _ in }) async -> MCPToolResult {
@@ -211,23 +218,47 @@ public final class MCPProjectAccess {
                 return try .success(["projects": [["projectId": projectID.uuidString, "name": current.workbook.name]]])
             case "describe_project":
                 guard scope.projectId != nil else { throw missingScope() }
-                let columns = sheet.visibleColumns.map { column in
+                let page = try JSONDecoder().decode(Page.self, from: request.arguments)
+                let visible = sheet.visibleColumns
+                let start = page.columnOffset ?? 0
+                let paged = page.columnLimit != nil || page.columnOffset != nil
+                let limit = page.columnLimit ?? 10
+                guard (0...visible.count).contains(start), (1...50).contains(limit) else {
+                    throw MCPToolFailure("invalid_arguments", "Use a visible column offset and a limit of 1–50.")
+                }
+                let end = paged ? start + min(limit, visible.count - start) : visible.count
+                let columns = visible[start..<end].map { column in
                     var entry = ["id": column.id, "name": column.name, "kind": column.kind.rawValue]
                     if column.kind == .dateSerial {
                         entry["dateDisplay"] = (column.dateDisplay ?? .dateTime).rawValue
                     }
                     return entry
                 }
-                let summary: [String: Any] = ["id": sheetID, "name": sheet.name, "rowCount": sheet.rowCount,
+                var summary: [String: Any] = ["id": sheetID, "name": sheet.name, "rowCount": sheet.rowCount,
                                                "columns": columns]
+                if paged {
+                    summary["nextOffset"] = end < visible.count ? end as Any : NSNull()
+                }
                 return try .success(["projectId": projectID.uuidString, "name": current.workbook.name,
                                      "revision": revision.uuidString, "sheets": [summary],
                                      "canRunAnalysis": !allowedAnalyses.isEmpty, "canEditCells": canEdit && commit != nil,
                                      "canExport": exportDirectory != nil && commit != nil])
             case "list_analyses":
                 guard scope.projectId != nil else { throw missingScope() }
-                let methods = MCPAnalysisMethod.allCases.filter(allowedAnalyses.contains).map(\.catalogEntry)
+                struct Query: Decodable { let method: String? }
+                let query = try JSONDecoder().decode(Query.self, from: request.arguments)
+                let methods = MCPAnalysisMethod.allCases.filter {
+                    allowedAnalyses.contains($0) && (query.method == nil || query.method == $0.rawValue)
+                }.map(\.catalogEntry)
                 return try .success(["analyses": methods])
+            case "profile_columns":
+                guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
+                let ids = try JSONDecoder().decode(Profile.self, from: request.arguments).columns
+                let columns = try selectedColumns(ids, sheet: sheet)
+                let expected = revision
+                let result = try await Self.profile(columns, rows: sheet.rowCount, revision: expected)
+                try verifyRevision(expected)
+                return result
             case "read_range":
                 guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
                 let range = try JSONDecoder().decode(Range.self, from: request.arguments)
@@ -235,7 +266,7 @@ public final class MCPProjectAccess {
             case "run_analysis":
                 guard !allowedAnalyses.isEmpty else { throw MCPToolFailure.access }
                 guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
-                let arguments = try JSONDecoder().decode(Analysis.self, from: request.arguments)
+                let arguments = try decodeMutation(Analysis.self, from: request)
                 guard let method = MCPAnalysisMethod(rawValue: arguments.method) else {
                     throw MCPToolFailure("unsupported_analysis", "Use a method returned by list_analyses.")
                 }
@@ -244,21 +275,21 @@ public final class MCPProjectAccess {
             case "update_cells":
                 guard canEdit, let commit else { throw MCPToolFailure.access }
                 guard scope.projectId != nil, scope.sheetId != nil else { throw missingScope() }
-                let arguments = try JSONDecoder().decode(Update.self, from: request.arguments)
+                let arguments = try decodeMutation(Update.self, from: request)
                 return try await update(arguments, project: current, sheet: sheet, commit: commit, progress: progress)
             case "export_copy":
                 guard let exportDirectory, let commit else { throw MCPToolFailure.access }
                 guard scope.projectId != nil else { throw missingScope() }
-                let arguments = try JSONDecoder().decode(Export.self, from: request.arguments)
+                let arguments = try decodeMutation(Export.self, from: request)
                 return try await export(arguments, project: current, sheet: sheet, directory: exportDirectory,
                                         commit: commit, progress: progress)
             case "get_result":
                 guard scope.projectId != nil else { throw missingScope() }
                 let resultID = try JSONDecoder().decode(ResultID.self, from: request.arguments).resultId
-                guard let key = resultRequests[resultID], let prior = completed[key] else {
+                guard let report = reports[resultID] else {
                     throw MCPToolFailure("result_not_found", "The result is not available to this connection.")
                 }
-                return prior.result
+                return report
             default:
                 throw MCPToolFailure("unsupported_tool", "This tool is unavailable.")
             }
@@ -271,6 +302,16 @@ public final class MCPProjectAccess {
         } catch {
             return .failure("analysis_failed", error.localizedDescription)
         }
+    }
+
+    private func decodeMutation<T: Decodable>(_ type: T.Type, from request: MCPToolCall) throws -> T {
+        // Direct socket clients can skip stdio. Never let a misspelled preview flag select a write.
+        guard let keys = MCPStdioSession.argumentNames[request.name],
+              let args = try JSONSerialization.jsonObject(with: request.arguments) as? [String: Any],
+              args.keys.allSatisfy(keys.contains), !(args["mode"] is NSNull) else {
+            throw MCPToolFailure("invalid_arguments", "Check the argument names and mode before retrying.")
+        }
+        return try JSONDecoder().decode(type, from: request.arguments)
     }
 
     private func missingScope() -> MCPToolFailure {
@@ -287,17 +328,59 @@ public final class MCPProjectAccess {
         return (current, sheet)
     }
 
-    private func readRange(_ range: Range, sheet: Worksheet) throws -> MCPToolResult {
-        guard (1...20).contains(range.columns.count), Set(range.columns).count == range.columns.count,
-              (1...100).contains(range.rowCount), range.startRow > 0, range.startRow - 1 <= sheet.rowCount else {
-            throw MCPToolFailure("invalid_arguments", "Request 1–20 different columns and 1–100 rows within the worksheet.")
+    private func selectedColumns(_ ids: [String], sheet: Worksheet) throws -> [Column] {
+        guard (1...20).contains(ids.count), Set(ids).count == ids.count else {
+            throw MCPToolFailure("invalid_arguments", "Request 1–20 different columns.")
         }
-        let columns = try range.columns.map { id in
-            guard let column = sheet.visibleColumns.first(where: { $0.id == id }) else {
+        let visible = sheet.visibleColumns
+        return try ids.map { id in
+            guard let column = visible.first(where: { $0.id == id }) else {
                 throw MCPToolFailure("unknown_column", "A requested column is not visible on the worksheet.")
             }
             return column
         }
+    }
+
+    private nonisolated static func profile(_ columns: [Column], rows: Int, revision: UUID) async throws -> MCPToolResult {
+        let profiles = try columns.map { column -> [String: Any] in
+            var count = 0
+            var low = Double.infinity
+            var high = -Double.infinity
+            var occupied = 0
+            for index in 0..<min(rows, column.values.count) {
+                if index % 4096 == 0 { try Task.checkCancellation() }
+                switch column.values[index] {
+                case .number(let value) where value.isFinite:
+                    low = min(low, value)
+                    high = max(high, value)
+                case .text: break
+                default: continue
+                }
+                count += 1
+                occupied = index + 1
+            }
+            // Match Column.dataRowCount without scanning trailing blanks a second time.
+            var entry: [String: Any] = ["id": column.id, "kind": column.kind.rawValue,
+                                        "count": count, "missing": rows - count,
+                                        "dataRowCount": max(column.storedRowCount ?? 0, occupied)]
+            if column.kind == .numeric && low.isFinite {
+                entry["min"] = low
+                entry["max"] = high
+            }
+            return entry
+        }
+        return try .success(["revision": revision.uuidString, "rowCount": rows, "columns": profiles])
+    }
+
+    private nonisolated static func analysisLengths(_ columns: [Column]) async -> [Int] {
+        columns.map(\.dataRowCount)
+    }
+
+    private func readRange(_ range: Range, sheet: Worksheet) throws -> MCPToolResult {
+        guard (1...100).contains(range.rowCount), range.startRow > 0, range.startRow - 1 <= sheet.rowCount else {
+            throw MCPToolFailure("invalid_arguments", "Request 1–20 different columns and 1–100 rows within the worksheet.")
+        }
+        let columns = try selectedColumns(range.columns, sheet: sheet)
         let start = range.startRow - 1
         let end = start + min(range.rowCount, sheet.rowCount - start)
         var textBytes = 0
@@ -329,14 +412,14 @@ public final class MCPProjectAccess {
     }
 
     private func replay(_ id: String, operation: Operation, expected: UUID) throws -> MCPToolResult? {
+        guard (1...100).contains(id.utf8.count) else {
+            throw MCPToolFailure("invalid_arguments", "requestId must contain 1–100 UTF-8 bytes.")
+        }
         if let saved = completed[id] {
             guard saved.operation == operation else {
                 throw MCPToolFailure("request_id_conflict", "Use a different requestId for changed arguments.")
             }
             return saved.result
-        }
-        guard (1...100).contains(id.utf8.count) else {
-            throw MCPToolFailure("invalid_arguments", "requestId must contain 1–100 bytes.")
         }
         guard !running else { throw MCPToolFailure("busy", "Another operation is in progress.") }
         // shortcut: one in-memory replay history per grant, persist it before supporting replay across grants.
@@ -438,22 +521,34 @@ public final class MCPProjectAccess {
         running = true
         defer { running = false }
         try await checkpoint(1, "Encoding export copy", progress: progress)
-        let worker = Task.detached {
+        let worker = Task.detached { () throws -> String? in
             try Task.checkCancellation()
             let bytes: Data
+            var compatibilityWarning: String?
             do {
                 switch arguments.format {
                 case .sigmatab:
                     var copy = project
                     copy.agentOperations.append(origin)
-                    bytes = try protection?.encode(copy) ?? copy.encode()
+                    let file = try copy.fileContents(protection: protection)
+                    bytes = file.data
+                    compatibilityWarning = file.compatibilityWarning
                 case .mpx:
-                    bytes = try MinitabProjectWriting.encode(project)
+                    (bytes, compatibilityWarning) = try MinitabProjectWriting.fileContents(project)
                 case .mwx:
-                    bytes = try MinitabWorksheetWriting.encode(sheet, runs: project.runs,
-                                                              manualFormulas: project.workbook.usesManualFormulas)
+                    (bytes, compatibilityWarning) = try MinitabWorksheetWriting.fileContents(
+                        sheet, runs: project.runs, manualFormulas: project.workbook.usesManualFormulas)
                 }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as MinitabWorksheetWriting.LinearModelExportError {
+                throw MCPToolFailure("export_blocked", error.localizedDescription)
             } catch {
+                // Native export diagnostics can include private worksheet and report names.
+                if arguments.format != .sigmatab {
+                    let format = arguments.format.rawValue.uppercased()
+                    throw MCPToolFailure("export_blocked", "Экспорт \(format) остановлен. Проверьте причину в диалоге экспорта Craft SigmaTab. Для сохранения проекта выберите .sigmatab.")
+                }
                 throw MCPToolFailure("export_blocked", error.localizedDescription)
             }
             try Task.checkCancellation()
@@ -472,8 +567,9 @@ public final class MCPProjectAccess {
             } catch {
                 throw MCPToolFailure("export_failed", error.localizedDescription)
             }
+            return compatibilityWarning
         }
-        try await withTaskCancellationHandler {
+        let compatibilityWarning = try await withTaskCancellationHandler {
             try await worker.value
         } onCancel: {
             worker.cancel()
@@ -482,7 +578,19 @@ public final class MCPProjectAccess {
 
         try await checkpoint(2, "Export copy prepared", progress: progress)
         try verifyRevision(arguments.expectedRevision)
-        var warnings = project.workbook.unhandled
+        var warnings: [String] = []
+        let notices = project.workbook.unhandled.count
+        if notices > 0 {
+            warnings.append("Замечаний при импорте проекта — \(notices). Откройте «Объекты, пропущенные при импорте» на листе в Craft SigmaTab.")
+        }
+        if let compatibilityWarning { warnings.append(compatibilityWarning) }
+        if arguments.format == .mpx, let warning = MinitabProjectWriting.graphSummaryWarning(for: project) {
+            warnings.append(warning)
+        }
+        if arguments.format != .sigmatab,
+           let warning = TaguchiAnalysis.minitabExportWarning(for: arguments.format == .mwx ? [sheet] : project.workbook.sheets) {
+            warnings.append(warning)
+        }
         if arguments.format == .mwx {
             warnings.append("MWX contains the shared worksheet and its supported models. Project history and other worksheets belong in a project copy.")
         }
@@ -562,15 +670,48 @@ public final class MCPProjectAccess {
         if let prior = try replay(arguments.requestId, operation: operation, expected: arguments.expectedRevision) {
             return prior
         }
+        guard method == .scatterplot || arguments.xColumn == nil else {
+            throw MCPToolFailure("invalid_arguments", "Use xColumn only with scatterplot.")
+        }
         let command: String
         let progressMessage: String
         switch method {
+        case .describe, .histogram, .boxplot, .scatterplot:
+            guard visibleAnalysisColumn(arguments.column, in: sheet)?.kind == .numeric,
+                  arguments.nullMean == nil, arguments.confidence == nil, arguments.alternative == nil,
+                  arguments.partColumn == nil, arguments.operatorColumn == nil, arguments.trialColumn == nil,
+                  arguments.historicalMean == nil else {
+                throw MCPToolFailure("invalid_arguments", "Use a visible numeric column without unrelated options.")
+            }
+            if method == .scatterplot {
+                guard let x = arguments.xColumn, x != arguments.column,
+                      visibleAnalysisColumn(x, in: sheet)?.kind == .numeric else {
+                    throw MCPToolFailure("invalid_arguments", "Use distinct visible numeric column (Y) and xColumn (X).")
+                }
+                command = "PLOT \(arguments.column)*\(x)."
+            } else {
+                command = "\(method.rawValue.uppercased()) \(arguments.column)."
+            }
+            progressMessage = "Preparing \(method.rawValue)"
         case .oneSampleT:
             command = try oneSampleTCommand(arguments, sheet: sheet)
             progressMessage = "Computing one-sample t-test"
         case .gageRunChart:
             command = try gageRunChartCommand(arguments, sheet: sheet)
             progressMessage = "Preparing Gage Run Chart"
+        }
+        if arguments.mode == .check {
+            if method == .scatterplot || method == .gageRunChart {
+                let ids = [arguments.column, arguments.xColumn, arguments.partColumn,
+                           arguments.operatorColumn, arguments.trialColumn].compactMap { $0 }
+                let columns = try selectedColumns(ids, sheet: sheet)
+                let lengths = await Self.analysisLengths(columns)
+                try verifyRevision(arguments.expectedRevision)
+                guard Set(lengths).count == 1 else {
+                    throw MCPToolFailure("invalid_arguments", "Use columns of equal length. Check dataRowCount in profile_columns.")
+                }
+            }
+            return try .success(["parametersValid": true, "revision": revision.uuidString])
         }
         running = true
         defer { running = false }
@@ -585,7 +726,9 @@ public final class MCPProjectAccess {
         let resultRevision = UUID()
         let metrics = report.metrics.filter { $0.value.isFinite }
         let values = Dictionary(metrics.map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
-        let tables: [[String: Any]] = (report.minitabTables ?? []).map { table in
+        // PLOT stores the raw XY pairs and source row numbers in internal tables.
+        let exposedTables = method == .scatterplot || arguments.mode == .preview ? [] : report.minitabTables ?? []
+        let tables: [[String: Any]] = exposedTables.map { table in
             ["section": table.section.map { $0 as Any } ?? NSNull(),
              "title": table.title.map { $0 as Any } ?? NSNull(),
              "headers": table.headers, "rows": table.rows.map { $0.map(Self.jsonValue) }]
@@ -598,6 +741,38 @@ public final class MCPProjectAccess {
             "tables": tables, "warnings": [String]()
         ]
         switch method {
+        case .describe:
+            guard let table = report.minitabTables?.first, let row = table.rows.first else {
+                throw MCPToolFailure("analysis_failed", "Missing descriptive statistics.")
+            }
+            let keys = ["N": "count", "N*": "missing", "Mean": "mean", "SE Mean": "standardError",
+                        "StDev": "stdev", "Minimum": "minimum", "Q1": "q1", "Median": "median",
+                        "Q3": "q3", "Maximum": "maximum"]
+            for (header, value) in zip(table.headers, row) {
+                if let key = keys[header] { output[key] = Self.jsonValue(value) }
+            }
+        case .histogram:
+            guard !report.histogram.isEmpty else {
+                throw MCPToolFailure("analysis_failed", "Missing histogram bins.")
+            }
+            output["count"] = report.histogram.reduce(0) { $0 + $1.count }
+            output["binCount"] = report.histogram.count
+        case .boxplot:
+            guard let group = report.minitabGraphs?.first?.boxplots?.first?.panels.first?.groups.first,
+                  let box = group.summary else {
+                throw MCPToolFailure("analysis_failed", "Missing boxplot summary.")
+            }
+            output["count"] = group.count
+            output["median"] = box.median
+            output["q1"] = box.lowerQuartile
+            output["q3"] = box.upperQuartile
+            output["outlierCount"] = box.outliers.count
+        case .scatterplot:
+            guard let mapping = report.minitabTables?.first(where: { $0.section == "PLOT · Строки листа" }) else {
+                throw MCPToolFailure("analysis_failed", "Missing scatterplot.")
+            }
+            output["count"] = mapping.rows.count
+            output["xColumn"] = arguments.xColumn
         case .oneSampleT:
             output["count"] = values["Наблюдения (N)"].map { $0 as Any } ?? NSNull()
             output["mean"] = values["Оценка"].map { $0 as Any } ?? NSNull()
@@ -623,7 +798,17 @@ public final class MCPProjectAccess {
             output["minimum"] = chart.minimum
             output["maximum"] = chart.maximum
         }
-        let result = try MCPToolResult.success(output)
+        func compactResult() throws -> MCPToolResult {
+            try .success(output.filter { $0.key != "tables" && $0.key != "metrics" })
+        }
+        if arguments.mode == .preview {
+            output.removeValue(forKey: "resultId")
+            output["revision"] = revision.uuidString
+            output["preview"] = true
+            return try compactResult()
+        }
+        let full = try MCPToolResult.success(output)
+        let result = arguments.mode == .summary ? try compactResult() : full
         let origin = SessionCommands.Record.AgentOrigin(
             grantId: grantID, completedAt: Date(), method: arguments.method,
             inputRevision: arguments.expectedRevision, resultRevision: resultRevision, resultId: report.id
@@ -635,7 +820,7 @@ public final class MCPProjectAccess {
         }
         publish(report, history)
         complete(arguments.requestId, operation: operation, revision: resultRevision, result: result)
-        resultRequests[report.id] = arguments.requestId
+        reports[report.id] = full
         return result
     }
 }

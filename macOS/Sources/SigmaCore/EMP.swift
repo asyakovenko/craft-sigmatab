@@ -197,13 +197,13 @@ public enum EMP {
         guard options.valid, options.method == .anova || operators != nil else {
             throw SigmaError.invalid("Проверьте границы допуска, уровень значимости и положительные значения шага и σ. Для X̄ и R укажите операторов.")
         }
-        let study = try GageRR.fit(parts: parts, operators: operators, measurements: measurements, cancellation: cancellation)
+        let (study, origin, means) = try GageRR.calculate(parts: parts, operators: operators, measurements: measurements,
+                                                         options: .init(), cancellation: cancellation)
         let parts = study.partCount, operators = study.operatorCount ?? 1, repetitions = study.repetitions
         let groups = study.groups
-        let means = groups.map(\.mean)
-        let grandMean = try Statistics.center(means)
+        let grandMean = try Statistics.sampleCenter(means).mean
         let operatorMeans = try (0..<operators).map { index in
-            try Statistics.center(Array(means[(index * parts)..<((index + 1) * parts)]))
+            try Statistics.sampleCenter(Array(means[(index * parts)..<((index + 1) * parts)])).mean
         }
         let ranges = groups.map { ($0.measurements.max() ?? 0) - ($0.measurements.min() ?? 0) }
         let meanRange = try Statistics.center(ranges)
@@ -217,7 +217,7 @@ public enum EMP {
             df = (study.reduced ?? study.full).first { $0.source == .repeatability }.map { Double($0.df) }
         } else {
             let partMeans = try (0..<parts).map { index in
-                try Statistics.center(stride(from: index, to: means.count, by: parts).map { means[$0] })
+                try Statistics.sampleCenter(stride(from: index, to: means.count, by: parts).map { means[$0] }).mean
             }
             func rangeVariance(_ sample: [Double], adjustment: Double) throws -> Double {
                 let factor = EMPTables.rangeFactor(repetitions: sample.count, groups: 1)
@@ -245,7 +245,8 @@ public enum EMP {
             let historicalVariance = options.historicalSigma.map { $0 * $0 }
             let riskPart = historicalVariance.flatMap { $0.isFinite && $0 >= gageVariance ? $0 - gageVariance : nil }
             risk = GageMisclassification.estimate(mean: grandMean, partSigma: sqrt(riskPart ?? partVariance),
-                                                  gageSigma: sqrt(gageVariance), lower: options.lowerSpec, upper: options.upperSpec)
+                                                  gageSigma: sqrt(gageVariance), lower: options.lowerSpec.map { $0 - origin },
+                                                  upper: options.upperSpec.map { $0 - origin })
         } else { risk = nil }
 
         let probableError = sqrt(repeatability) * probableErrorFactor
@@ -280,10 +281,12 @@ public enum EMP {
             let dispersionLimits = ControlLimits(lower: dispersionCenter * factors.lower, center: dispersionCenter,
                                                  upper: dispersionCenter * factors.upper)
             func series(_ kind: ControlChartKind, values: [Double], limits: ControlLimits?) -> ControlChartSeries {
+                let offset = kind == .mean ? origin : 0
                 let points = values.enumerated().map { index, value in
                     let signal = limits.map { value < $0.lower || value > $0.upper } ?? false
                     return ControlChartPoint(index: index + 1, label: labels[index], size: parts * repetitions,
-                                             exposure: nil, value: value, limits: limits, tests: signal ? [1] : [], benneyan: nil)
+                                             exposure: nil, value: value + offset, limits: limits?.adding(offset),
+                                             tests: signal ? [1] : [], benneyan: nil)
                 }
                 return ControlChartSeries(kind: kind, points: points, unit: nil)
             }
@@ -309,5 +312,67 @@ public enum EMP {
             }
         }
         return max(pow(10, Double(power)), .leastNonzeroMagnitude)
+    }
+}
+
+extension EMP.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        func table(_ title: String, _ headers: [String], _ rows: [[Cell]]) -> MinitabProjectTable {
+            MinitabProjectTable(section: EMP.title, title: title, headers: headers, rows: rows)
+        }
+        var conditions: [[Cell]] = [
+            [.text("Метод"), .text(options.method.rawValue)],
+            [.text("Детали"), .number(Double(study.partCount))],
+            [.text("Повторения"), .number(Double(study.repetitions))],
+            [.text("Строки с пропусками"), .number(Double(study.omittedRows))]
+        ]
+        if let count = study.operatorCount {
+            conditions.append([.text("Операторы"), .number(Double(count))])
+            conditions.append([.text("Уровень значимости"), .number(options.decisionAlpha)])
+        }
+        for (name, value) in [("Нижняя граница", options.lowerSpec), ("Верхняя граница", options.upperSpec),
+                              ("Историческая σ", options.historicalSigma), ("Шаг измерений", options.increment)] {
+            if let value { conditions.append([.text(name), .number(value)]) }
+        }
+        var tables = [table("Условия исследования", ["Параметр", "Значение"], conditions)]
+        if sections.contains(.variation) {
+            tables.append(table(EMP.Section.variation.title, ["Источник", "Дисперсия", "% общей", "Ст. отклонение"],
+                                components.map { [.text($0.source.rawValue), .number($0.variance),
+                                                  number(contribution($0)), .number($0.sigma)] }))
+        }
+        if sections.contains(.statistics) {
+            func statistic(_ name: String, _ value: Double?, classify: Bool = false) -> [Cell] {
+                let label = classify ? value.map { Cell.text(EMP.Classification(icc: $0).title) } : nil
+                return [.text(name), number(value), label ?? .missing]
+            }
+            var rows = [statistic("Ошибка повторного измерения", testRetest), statistic("Степени свободы", degreesOfFreedom),
+                        statistic("Вероятная ошибка", probableError), statistic("ICC без смещения", iccWithoutBias, classify: true)]
+            if study.operatorCount != nil {
+                rows += [statistic("ICC со смещением", iccWithBias, classify: true), statistic("Влияние смещения", biasImpact)]
+            }
+            if components.contains(where: { $0.source == .interaction }) {
+                rows += [statistic("ICC со смещением и взаимодействием", iccWithInteraction, classify: true),
+                         statistic("Влияние смещения и взаимодействия", interactionImpact)]
+            }
+            tables.append(table("Статистики EMP", ["Статистика", "Значение", "Класс"], rows))
+        }
+        if sections.contains(.resolution) {
+            tables.append(table(EMP.Section.resolution.title, ["Показатель", "Значение"], [
+                [.text("Вероятная ошибка"), .number(probableError)],
+                [.text("Нижняя граница шага"), .number(resolution.lowerBound)],
+                [.text("Наименьший эффективный шаг"), .number(resolution.smallest)],
+                [.text("Текущий шаг измерений"), .number(resolution.current)],
+                [.text("Наибольший эффективный шаг"), .number(resolution.largest)],
+                [.text("Рекомендация"), .text(resolution.guidance)]
+            ]))
+        }
+        if sections.contains(.risk), let risk {
+            tables.append(table(EMP.Section.risk.title, ["Решение", "Совместная вероятность", "Условная вероятность"], [
+                [.text("Принять негодную деталь"), .number(risk.jointFalseAccept), number(risk.falseAcceptGivenBad)],
+                [.text("Отклонить годную деталь"), .number(risk.jointFalseReject), number(risk.falseRejectGivenGood)]
+            ]))
+        }
+        return tables
     }
 }

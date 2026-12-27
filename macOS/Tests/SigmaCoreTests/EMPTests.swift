@@ -51,6 +51,48 @@ final class EMPTests: XCTestCase {
         XCTAssertEqual(charts[1].points.filter { !$0.tests.isEmpty }.compactMap(\.label), ["B · 4"])
     }
 
+    func testMPXRetainsEMPSectionsAndTypeOneStudyWithoutDuplicateTables() throws {
+        let workbook = try gageData()
+        let sheet = workbook.sheets[0]
+        let cols = sheet.columns
+        var options = EMP.Options()
+        options.sections = [.risk]
+        options.lowerSpec = -1.2
+        options.upperSpec = 1.2
+        let risk = try EMP.fit(parts: cols[0], operators: cols[1], measurements: cols[2], options: options)
+        options = .init()
+        options.method = .ranges
+        let emp = try EMP.fit(parts: cols[0], operators: cols[1], measurements: cols[2], options: options)
+        var settings = TypeOneGage.Options(reference: 0.1, tolerance: .width(8))
+        settings.vda5 = .init()
+        settings.resolution = 0.25
+        let study = try TypeOneGage.fit(cols[2], options: settings)
+        XCTAssertEqual(risk.exportTables.compactMap(\.title), ["Условия исследования", EMP.Section.risk.title])
+        XCTAssertEqual(risk.exportTables.last?.rows.first?[1].number, try XCTUnwrap(risk.risk).jointFalseAccept)
+        let riskOnly = SigmaProject(workbook: workbook, runs: [risk.report(in: sheet)])
+        XCTAssertNil(MinitabProjectWriting.graphSummaryWarning(for: riskOnly))
+        XCTAssertEqual(study.exportTables.last?.rows.first?.first?.number, study.vda5?.processUncertainty)
+        let reports = [risk.report(in: sheet), emp.report(in: sheet), study.report(in: sheet)]
+        var project = SigmaProject(workbook: workbook, runs: reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let warning = MinitabProjectWriting.graphSummaryWarning(for: project)
+            XCTAssertTrue(warning?.contains("TOGAGE") == true)
+            XCTAssertTrue(warning?.contains("WHEELER") == true)
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.compactMap(\.emp), [risk, emp])
+            XCTAssertEqual(project.runs.compactMap(\.typeOneGage), [study])
+            XCTAssertEqual(project.runs.map(\.inputs), reports.map(\.inputs))
+            XCTAssertTrue(project.runs.allSatisfy { $0.minitabTables == nil && project.isOutdated($0) == stale })
+        }
+    }
+
     func testRangeFallbackAndConditionalRisk() throws {
         let workbook = try gageData()
         let session = try SessionCommands.execute("""

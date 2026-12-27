@@ -15,6 +15,45 @@ final class MixedEffectsModelTests: XCTestCase {
         XCTAssertEqual(classify(cappedExtreme.nextUp, 12, 24), .extremelyUnusual)
     }
 
+    func testMPXRetainsMixedForecastsAndNewGroupDiagnostics() throws {
+        let book = try sample("Alfalfa.MWX")
+        let sheet = book.sheets[0]
+        let columns = sheet.columns
+        let fit = try MixedEffectsModel.fit(response: columns[0], fixed: [columns[1]], categorical: [columns[1].id],
+                                            random: [.init(columns[2])])
+        let model = try XCTUnwrap(fit.predictionModel)
+        let report = try model.predict([
+            .init(values: [columns[1].id: .number(1), columns[2].id: .number(1)], sourceRow: 4),
+            .init(values: [columns[1].id: .number(1), columns[2].id: .number(9)], sourceRow: 6)
+        ], confidence: 0.95)
+        let plain = AnalysisRun(title: "Прогноз", worksheet: sheet.name, worksheetID: sheet.id,
+                                worksheetRevision: sheet.dataRevision, inputs: report.rows[0].settings,
+                                metrics: [], mixedPrediction: report)
+        let detailed = report.report(in: sheet, model: model, modelTable: true, commands: [])
+        var project = SigmaProject(workbook: book, runs: [plain, detailed])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.compactMap(\.mixedPrediction), [report, report])
+            XCTAssertEqual(project.runs.map(\.inputs), [plain.inputs, detailed.inputs])
+            XCTAssertEqual(project.runs.map { project.isOutdated($0) }, [stale, stale])
+            let first = try XCTUnwrap(project.runs.first)
+            XCTAssertNil(first.minitabTables)
+            XCTAssertEqual(project.runs.last?.minitabTables?.compactMap(\.title), ["Модель"])
+            let withModel = try ResultOutputExport.plainText(XCTUnwrap(project.runs.last))
+            XCTAssertTrue(withModel.contains("Предикторы"))
+            let text = try ResultOutputExport.plainText(first)
+            XCTAssertTrue(text.contains("Новые группы"))
+            XCTAssertTrue(text.contains("Field"))
+            XCTAssertTrue(text.contains("Маргинальный прогноз"))
+        }
+    }
+
     func testPublishedAlfalfaAndRoundTrip() throws {
         let workbook = try sample("Alfalfa.MWX")
         let columns = try XCTUnwrap(workbook.sheets.first).columns

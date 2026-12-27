@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Observation
 import SigmaCore
 import SwiftUI
@@ -225,12 +226,12 @@ struct CraftSigmaTabApp: App {
                 Button("Выполнить сценарий Exec…", action: workspace.chooseExec)
                     .disabled(workspace.activeSheet == nil || workspace.loading || workspace.sessionTask != nil)
                 Divider()
-                Button("Сохранить") { _ = workspace.save() }
+                Button("Сохранить") { workspace.beginSave() }
                     .keyboardShortcut("s")
-                    .disabled(workspace.project == nil || workspace.loading)
-                Button("Сохранить как…") { _ = workspace.save(asCopy: true) }
+                    .disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
+                Button("Сохранить как…") { workspace.beginSave(asCopy: true) }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
-                    .disabled(workspace.project == nil || workspace.loading)
+                    .disabled(workspace.project == nil || workspace.loading || workspace.sessionTask != nil)
                 Menu("Сохранить текущий результат") {
                     Button("RTF…") { workspace.exportCurrentOutput(.rtf) }
                     Button("HTML…") { workspace.exportCurrentOutput(.html) }
@@ -1897,6 +1898,7 @@ final class Workspace {
     private var sessionWorkingDirectory: URL?
     private var sessionOutputFile: URL?
     var loading = false
+    private(set) var savingProject = false
     var excelImport: ExcelWorkbook?
     private var excelImportSource: (url: URL, fromRepository: Bool, destinationID: UUID)?
     var showsFileSecurity = false
@@ -1912,7 +1914,7 @@ final class Workspace {
     }
 
     private enum ProjectRead: Sendable {
-        case opened(SigmaProject)
+        case opened(SigmaProject, digest: SHA256.Digest? = nil)
         case locked(Data)
         case excel(ExcelWorkbook)
     }
@@ -1922,6 +1924,7 @@ final class Workspace {
     private var randomState: MinitabRandomState?
     var error: String?
     private(set) var projectURL: URL?
+    private var projectFileDigest: SHA256.Digest?
     private let workbookUndo: UndoManager = {
         let manager = UndoManager()
         manager.levelsOfUndo = 12
@@ -2167,7 +2170,7 @@ final class Workspace {
                         case "sigmatab":
                             let data = try WorkbookReading.fileData(file)
                             if ProjectFileProtection.isProtected(data) { return .locked(data) }
-                            return .opened(try SigmaProject.decode(data))
+                            return .opened(try SigmaProject.decode(data), digest: SHA256.hash(data: data))
                         default:
                             return .opened(try WorkbookReading.openProject(file))
                         }
@@ -2179,11 +2182,11 @@ final class Workspace {
                 case .excel(let workbook):
                     excelImport = workbook
                     excelImportSource = (url, repository != nil, destination)
-                case .opened(let opened):
+                case .opened(let opened, let digest):
                     if repository == .worksheet {
                         try insertRepositoryWorksheets(opened)
                     } else {
-                        load(opened, url: repository == nil && extensionName == "sigmatab" ? url : nil)
+                        load(opened, url: repository == nil && extensionName == "sigmatab" ? url : nil, digest: digest)
                         if repository == nil { rememberRecentFile(url) }
                     }
                 }
@@ -2223,7 +2226,8 @@ final class Workspace {
             try ProjectFileProtection.open(data, password: password)
         }
         guard lockedProject?.id == opening.id, project == opening.baseline else { throw CancellationError() }
-        load(opened.project, url: opening.saveToSource ? opening.url : nil, protection: opened.protection)
+        load(opened.project, url: opening.saveToSource ? opening.url : nil,
+             protection: opened.protection, digest: SHA256.hash(data: data))
         if opening.saveToSource { rememberRecentFile(opening.url) }
     }
 
@@ -2319,10 +2323,17 @@ final class Workspace {
         }
     }
 
-    @discardableResult
-    func save(asCopy: Bool = false) -> Bool {
-        guard commitEditing() else { return false }
-        guard let name = project?.workbook.name else { return false }
+    private struct SaveRequest {
+        let projectID: UUID
+        let baseline: SigmaProject
+        let snapshot: SigmaProject
+        let target: URL
+        let expectedDigest: SHA256.Digest?
+        let protection: ProjectFileProtection?
+    }
+
+    private func prepareSave(asCopy: Bool) -> SaveRequest? {
+        guard !loading, commitEditing(), let name = project?.workbook.name else { return nil }
         let savingID = projectID
         let selected: URL
         if let projectURL, !asCopy {
@@ -2333,26 +2344,55 @@ final class Workspace {
             panel.directoryURL = configuredDirectory(preferences.fileDirectory)
             panel.allowedContentTypes = [Self.projectType]
             panel.nameFieldStringValue = name + ".sigmatab"
-            guard panel.runModal() == .OK, let url = panel.url else { return false }
+            guard panel.runModal() == .OK, let url = panel.url else { return nil }
             selected = url
         }
         let target = selected.pathExtension.isEmpty ? selected.appendingPathExtension("sigmatab") : selected
         guard target.pathExtension.lowercased() == "sigmatab" else {
             error = "Сохранять можно только в файл .sigmatab."
-            return false
+            return nil
         }
-        guard savingID == projectID, let snapshot = preparedForSaving() else { return false }
-        do {
-            let data = try fileProtection?.encode(snapshot) ?? snapshot.encode()
-            try Self.writeDocument(data, to: target, selected: selected)
-            if let current = project, snapshot.workbook != current.workbook {
-                let previousSelection = selection
-                applyWorkbook(snapshot.workbook, focus: activeSheetID, action: "Пересчитать формулы перед сохранением")
-                selection = previousSelection
+        let expected: SHA256.Digest?
+        if !asCopy, projectURL != nil {
+            expected = projectFileDigest
+        } else if target == selected, FileManager.default.fileExists(atPath: target.path) {
+            do {
+                expected = SHA256.hash(data: try WorkbookReading.fileData(target))
+            } catch {
+                self.error = "Не удалось проверить выбранный файл. Выберите другое имя. \(error.localizedDescription)"
+                return nil
             }
-            projectURL = target
-            dirty = false
-            rememberRecentFile(target)
+        } else {
+            expected = nil
+        }
+        guard savingID == projectID, let baseline = project, let snapshot = preparedForSaving(),
+              savingID == projectID, project == baseline else { return nil }
+        return SaveRequest(projectID: savingID, baseline: baseline, snapshot: snapshot, target: target,
+                           expectedDigest: expected, protection: fileProtection)
+    }
+
+    func beginSave(asCopy: Bool = false) {
+        guard sessionTask == nil, let request = prepareSave(asCopy: asCopy) else { return }
+        savingProject = true
+        loading = true
+        Task {
+            defer { savingProject = false; loading = false }
+            do {
+                let file = try await Self.readProjectInBackground {
+                    try request.snapshot.fileContents(protection: request.protection)
+                }
+                try commitSave(request, file: file)
+            } catch {
+                self.error = "Не удалось сохранить проект. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // Replacement and termination need the result before they can discard the current project.
+    func save() -> Bool {
+        guard let request = prepareSave(asCopy: false) else { return false }
+        do {
+            try commitSave(request, file: request.snapshot.fileContents(protection: request.protection))
             return true
         } catch {
             self.error = "Не удалось сохранить проект. \(error.localizedDescription)"
@@ -2360,8 +2400,38 @@ final class Workspace {
         }
     }
 
+    private func commitSave(_ request: SaveRequest, file: (data: Data, compatibilityWarning: String?)) throws {
+        guard projectID == request.projectID, project == request.baseline else {
+            throw SigmaError.invalid("Проект изменился во время подготовки файла. Повторите сохранение.")
+        }
+        if let expected = request.expectedDigest {
+            try Self.replaceDocument(file.data, at: request.target) { url in
+                guard let current = try? WorkbookReading.fileData(url), SHA256.hash(data: current) == expected else {
+                    throw SigmaError.invalid("Файл на диске изменился или недоступен. Выберите «Сохранить как…» и укажите другое имя.")
+                }
+            }
+        } else {
+            try Self.writeNewDocument(file.data, to: request.target)
+        }
+        if request.snapshot.workbook != request.baseline.workbook {
+            let previousSelection = selection
+            applyWorkbook(request.snapshot.workbook, focus: activeSheetID, action: "Пересчитать формулы перед сохранением")
+            selection = previousSelection
+        }
+        projectURL = request.target
+        projectFileDigest = SHA256.hash(data: file.data)
+        dirty = false
+        rememberRecentFile(request.target)
+        if let warning = file.compatibilityWarning {
+            let alert = NSAlert()
+            alert.messageText = "Проект сохранён"
+            alert.informativeText = warning
+            alert.runModal()
+        }
+    }
+
     func mayReplaceProject() -> Bool {
-        guard commitEditing() else { return false }
+        guard !savingProject, commitEditing() else { return false }
         guard dirty else { return true }
         let alert = NSAlert()
         alert.messageText = "Сохранить изменения в проекте?"
@@ -2382,7 +2452,7 @@ final class Workspace {
         let suffix = tabSeparated ? "tsv" : "csv"
         exportFile(name: sheet.name, suffix: suffix, title: "Экспорт листа в " + suffix.uppercased(),
                    details: ["В файл войдут заголовки и значения, включая результаты формул. Даты записываются как серийные числа."]) {
-            try DelimitedWorkbook.encode(sheet, tabSeparated: tabSeparated)
+            (try DelimitedWorkbook.encode(sheet, tabSeparated: tabSeparated), nil)
         }
     }
 
@@ -2390,16 +2460,41 @@ final class Workspace {
         guard !loading, sessionTask == nil, commitEditing(), let workbook = preparedForSaving()?.workbook, !workbook.sheets.isEmpty else { return }
         exportFile(name: workbook.name, suffix: "xlsx", title: "Экспорт книги Excel",
                    details: ["В книгу войдут все листы в порядке проекта, с заголовками и значениями формул."]) {
-            try ExcelWorksheetWriting.encode(workbook.sheets)
+            (try ExcelWorksheetWriting.encode(workbook.sheets), nil)
         }
     }
 
     func exportMinitabWorksheet() {
         guard !loading, commitEditing(), let id = activeSheet?.id,
-              let project = preparedForSaving(sheetID: id), let sheet = project.workbook.sheets.first else { return }
-        do { try MinitabWorksheetWriting.validateExport(sheet) }
+              let project = preparedForSaving(sheetID: id), let source = project.workbook.sheets.first else { return }
+        do { try MinitabWorksheetWriting.validateExport(source, runs: project.runs) }
         catch { self.error = error.localizedDescription; return }
         var details = ["В файл MWX войдут столбцы и константы активного листа."]
+        let sheet: Worksheet
+        if let warning = TaguchiAnalysis.minitabExportWarning(for: [source]) {
+            let current = self.project
+            let identity = projectID
+            let alert = NSAlert()
+            alert.messageText = "Какие данные Тагути записать в MWX?"
+            alert.informativeText = warning + "\n\n«Данные и план» сохранит лист и план эксперимента без настроек анализа Тагути. Исходный проект останется без изменений."
+            alert.addButton(withTitle: "Данные и план")
+            alert.addButton(withTitle: "С настройками анализа")
+            alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+            let answer = alert.runModal()
+            guard identity == projectID, current == self.project, activeSheet?.id == id else { return }
+            switch answer {
+            case .alertFirstButtonReturn:
+                guard let copy = TaguchiAnalysis.designOnlyCopy(of: source) else { return }
+                sheet = copy
+                details.insert("Настройки анализа Тагути не войдут в эту копию MWX.", at: 0)
+            case .alertSecondButtonReturn:
+                sheet = source
+                details.insert(warning, at: 0)
+            default: return
+            }
+        } else {
+            sheet = source
+        }
         if sheet.formulas?.isEmpty == false { details.append("В файл войдут назначенные формулы, их значения и режим пересчёта.") }
         if sheet.taguchiPlan != nil { details.append("В файл войдёт план Тагути.") }
         if sheet.mixturePlan != nil { details.append("В файл войдёт план смеси листа.") }
@@ -2415,7 +2510,7 @@ final class Workspace {
             details.append("В файл войдут поддерживаемые сохранённые модели.")
         }
         exportFile(name: sheet.name, suffix: "mwx", title: "Экспорт листа Minitab", details: details) {
-            try MinitabWorksheetWriting.encode(sheet, runs: project.runs, manualFormulas: project.workbook.usesManualFormulas)
+            try MinitabWorksheetWriting.fileContents(sheet, runs: project.runs, manualFormulas: project.workbook.usesManualFormulas)
         }
     }
 
@@ -2423,8 +2518,11 @@ final class Workspace {
         guard !loading, commitEditing(), let project = preparedForSaving() else { return }
         do { try MinitabProjectWriting.validateExport(project) }
         catch { self.error = error.localizedDescription; return }
-        var details = ["Часть ранее проверенных файлов MPX открывалась в Minitab 22.6, но полная совместимость ещё не подтверждена. Сохраните также проект в формате .sigmatab.",
-                       "MPX сохраняет листы, историю команд, таблицы результатов и поддерживаемые графики."]
+        let warning = TaguchiAnalysis.minitabExportWarning(for: project.workbook.sheets)
+            ?? "Часть ранее проверенных файлов MPX открывалась в Minitab 22.6, но полная совместимость ещё не подтверждена. Сохраните также проект в формате .sigmatab."
+        let contents = MinitabProjectWriting.graphSummaryWarning(for: project)
+            ?? "MPX сохраняет листы, историю команд, таблицы результатов и поддерживаемые графики."
+        var details = [warning, contents]
         if project.workbook.sheets.contains(where: { $0.formulas?.isEmpty == false }) {
             details.append("В файл войдут назначенные формулы, их значения и режим пересчёта.")
         }
@@ -2452,7 +2550,7 @@ final class Workspace {
         }
         details.append("Полное содержимое проекта можно сохранить в формате Craft SigmaTab.")
         exportFile(name: project.workbook.name, suffix: "mpx", title: "Экспорт проекта Minitab", details: details) {
-            try MinitabProjectWriting.encode(project)
+            try MinitabProjectWriting.fileContents(project)
         }
     }
 
@@ -2565,7 +2663,7 @@ final class Workspace {
             let blocks = try ResultDocumentExport.blocks(for: run, source: source, fittedHistogramBars: bars,
                                                          parallelHighlights: highlights, brushedRows: rows, timeSeriesCursors: cursors)
             exportFile(name: run.title, suffix: format.rawValue, title: "Сохранить текущий результат",
-                       details: []) { try format.encode(blocks) }
+                       details: []) { (try format.encode(blocks), nil) }
         } catch {
             self.error = error.localizedDescription
         }
@@ -2576,12 +2674,36 @@ final class Workspace {
         return ext == suffix || (suffix == "html" && ext == "htm") ? url : url.appendingPathExtension(suffix)
     }
 
-    nonisolated static func writeDocument(_ data: Data, to target: URL, selected: URL) throws {
-        guard target != selected else {
-            try data.write(to: target, options: .atomic)
-            return
+    static func replacementStamp(at target: URL, selected: URL) throws -> RegularFileStamp? {
+        // Only the exact path selected in the panel can be approved for replacement.
+        guard target == selected else { return nil }
+        do { return try RegularFileStamp(target) }
+        catch let error as POSIXError where error.code == .ENOENT { return nil }
+    }
+
+    nonisolated static func writeDocument(_ data: Data, to target: URL, replacing expected: RegularFileStamp?) throws {
+        guard let expected else { return try writeNewDocument(data, to: target) }
+        try replaceDocument(data, at: target) { url in
+            guard (try? RegularFileStamp(url)) == expected else {
+                throw SigmaError.invalid("Файл «\(target.lastPathComponent)» изменился или недоступен. Выберите его заново или укажите другое имя.")
+            }
         }
-        // The save panel did not confirm replacement at the suffixed path.
+    }
+
+    nonisolated private static func replaceDocument(_ data: Data, at target: URL, validate: (URL) throws -> Void) throws {
+        var failure: NSError?
+        var write: Result<Void, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: target, options: .forReplacing, error: &failure) { url in
+            write = Result {
+                try validate(url)
+                try data.write(to: url, options: .atomic)
+            }
+        }
+        guard let write else { throw failure ?? CocoaError(.fileWriteUnknown) }
+        try write.get()
+    }
+
+    nonisolated private static func writeNewDocument(_ data: Data, to target: URL) throws {
         let temporary = target.deletingLastPathComponent().appendingPathComponent(".sigmatab-\(UUID().uuidString).tmp")
         try data.write(to: temporary, options: .atomic)
         defer { try? FileManager.default.removeItem(at: temporary) }
@@ -2594,7 +2716,7 @@ final class Workspace {
     }
 
     private func exportFile(name: String, suffix: String, title: String, details: [String],
-                               encode: @escaping @Sendable () throws -> Data) {
+                            encode: @escaping @Sendable () throws -> (data: Data, compatibilityWarning: String?)) {
         let panel = NSSavePanel()
         panel.title = title
         panel.directoryURL = configuredDirectory(preferences.fileDirectory)
@@ -2605,12 +2727,31 @@ final class Workspace {
         panel.message = notices.joined(separator: " ")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let target = Self.exportTarget(url, suffix: suffix)
+        let expected: RegularFileStamp?
+        do { expected = try Self.replacementStamp(at: target, selected: url) }
+        catch {
+            self.error = "Не удалось проверить файл «\(target.lastPathComponent)». Выберите другое имя. \(error.localizedDescription)"
+            return
+        }
         loading = true
         Task {
             defer { loading = false }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    try Self.writeDocument(encode(), to: target, selected: url)
+                    let file = try encode()
+                    if let warning = file.compatibilityWarning {
+                        let confirmed = await MainActor.run {
+                            let alert = NSAlert()
+                            alert.alertStyle = .warning
+                            alert.messageText = "Ограничения экспорта в " + suffix.uppercased()
+                            alert.informativeText = warning
+                            alert.addButton(withTitle: "Экспортировать " + suffix.uppercased())
+                            alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+                            return alert.runModal() == .alertFirstButtonReturn
+                        }
+                        guard confirmed else { return }
+                    }
+                    try Self.writeDocument(file.data, to: target, replacing: expected)
                 }.value
             } catch {
                 self.error = "Не удалось создать файл \(suffix.uppercased()). \(error.localizedDescription)"
@@ -2963,17 +3104,19 @@ final class Workspace {
                     sessionSummary = [sessionSummary, "Графиков сохранено: \(exported)"].compactMap { $0 }.joined(separator: " · ")
                 }
                 var savedDataFiles = 0
+                var exportWarning: String?
                 for export in result.worksheetExports {
                     try Task.checkCancellation()
                     do {
                         try export.write()
                         savedDataFiles += 1
+                        if let warning = export.compatibilityWarning { exportWarning = warning }
                     } catch {
                         exportIssues.append("Не удалось сохранить «\(export.destination.lastPathComponent)». \(error.localizedDescription)")
                     }
                 }
                 if savedDataFiles > 0 {
-                    sessionSummary = [sessionSummary, "Файлов данных сохранено: \(savedDataFiles)"].compactMap { $0 }.joined(separator: " · ")
+                    sessionSummary = [sessionSummary, "Файлов данных сохранено: \(savedDataFiles)", exportWarning].compactMap { $0 }.joined(separator: " · ")
                 }
                 if !exportIssues.isEmpty {
                     sessionIssue = ([sessionIssue].compactMap { $0 } + exportIssues).joined(separator: "\n")
@@ -3057,7 +3200,8 @@ final class Workspace {
         selection = activeSheetID.map(Destination.sheet)
     }
 
-    private func load(_ project: SigmaProject, url: URL?, protection: ProjectFileProtection? = nil) {
+    private func load(_ project: SigmaProject, url: URL?, protection: ProjectFileProtection? = nil,
+                      digest: SHA256.Digest? = nil) {
         revokeMCPAccess()
         stopWorksheetLinks()
         workbookUndo.removeAllActions()
@@ -3077,6 +3221,7 @@ final class Workspace {
         self.project = project
         columnToReveal = nil
         projectURL = url
+        projectFileDigest = url == nil ? nil : digest
         fileProtection = protection
         activeSheetID = project.workbook.sheets.first?.id
         activeOutputID = nil

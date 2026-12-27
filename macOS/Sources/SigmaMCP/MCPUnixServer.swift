@@ -2,6 +2,31 @@ import Foundation
 import Network
 import os
 
+public struct MCPToolCall: Codable, Sendable {
+    public let name: String
+    public let arguments: Data
+
+    public init(name: String, arguments: Data) {
+        self.name = name
+        self.arguments = arguments
+    }
+}
+
+public struct MCPToolResult: Codable, Equatable, Sendable {
+    public let body: Data
+    public let isError: Bool
+
+    public init(body: Data, isError: Bool) {
+        self.body = body
+        self.isError = isError
+    }
+
+    package static func failure(_ code: String, _ message: String) -> Self {
+        let data = try? JSONSerialization.data(withJSONObject: ["code": code, "message": message], options: [.sortedKeys])
+        return Self(body: data ?? Data(#"{"code":"internal_error"}"#.utf8), isError: true)
+    }
+}
+
 private struct Envelope: Codable {
     let token: UUID
     let request: MCPToolCall

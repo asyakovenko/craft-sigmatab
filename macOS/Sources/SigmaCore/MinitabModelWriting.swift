@@ -628,8 +628,14 @@ enum MinitabModelWriting {
         var records: [Int: [String: Any]] = [:]
         var parents: [Int: [Int]] = [:]
         var responses: [Int] = []
-        for run in runs.reversed() where run.worksheetID == sheet.id && run.worksheetRevision == sheet.dataRevision {
-            // An imported command snapshot describes a report, and its active model is read from the worksheet graph.
+        // A saved report can carry an older fit for the same response. Use it only
+        // when neither a new calculation nor the worksheet supplies a model.
+        var active: [Int] = [], snapshots: [Int] = []
+        for i in runs.indices.reversed() where runs[i].worksheetID == sheet.id && runs[i].worksheetRevision == sheet.dataRevision {
+            if runs[i].minitabGraphCommand == nil { active.append(i) } else { snapshots.append(i) }
+        }
+        for index in active + snapshots {
+            let run = runs[index]
             if run.minitabGraphCommand != nil && run.factorialAnalysis?.isVariabilityAnalysis == true { continue }
             let saved = MinitabStoredModel.retainedRecord(run, sheet: sheet)
                 ?? randomStabilityRecord(run, sheet: sheet) ?? leastSquaresRecord(run, sheet: sheet) ?? generalizedRecord(run, sheet: sheet)

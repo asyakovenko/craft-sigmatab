@@ -74,6 +74,7 @@ struct BoostingTreeArchive: Codable, Equatable, Sendable {
 
     fileprivate static func encodePayload<T: Encodable>(_ wrappedValue: T, to encoder: any Encoder,
                                                          compress: @autoclosure () -> Bool) throws {
+        try Task.checkCancellation()
         var container = encoder.singleValueContainer()
         guard let budget = encoder.userInfo[Self.budgetKey] as? Budget, compress() else {
             try container.encode(wrappedValue)
@@ -82,6 +83,7 @@ struct BoostingTreeArchive: Codable, Equatable, Sendable {
         let payloadEncoder = JSONEncoder()
         payloadEncoder.outputFormatting = .sortedKeys
         let raw = try payloadEncoder.encode(wrappedValue)
+        try Task.checkCancellation()
         guard (256 * 1_024...WorkbookReading.maxInflated).contains(raw.count),
               raw.count <= budget.remaining else {
             try container.encode(wrappedValue)

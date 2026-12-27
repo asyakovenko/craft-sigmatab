@@ -2,6 +2,72 @@ import XCTest
 @testable import SigmaCore
 
 final class RankTestsTests: XCTestCase {
+    func testMPXRetainsRankTestsAndFriedmanWithTiesAndOneSidedLimits() throws {
+        let data: [[Double]] = [[0, 4, 8, 6, 8, 6, 2, 6, 12, 8, 6, 8], [1, 5, 6, 7, 8, 9, 3, 5, 8, 7, 6, 9],
+                                [1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3], [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]]
+        let columns = data.enumerated().map { index, values in
+            Column(id: "C\(index + 1)", name: "Sample \(index + 1)", kind: .numeric, values: values.map(Cell.number))
+        }
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: 12, columns: columns)
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        let reports = try ["MANN 0.95 C1 C2;\nALTERNATIVE -1\n.", "KRUS C1 C3.", "FRIEDMAN C1 C3 C4."].map { command in
+            let result = try SessionCommands.execute(command, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            return try XCTUnwrap(result.reports.first)
+        }
+        XCTAssertNil(reports[0].rankTest?.shift?.lower)
+        XCTAssertNotNil(reports[0].rankTest?.shift?.upper)
+        XCTAssertNotNil(reports[1].rankTest?.adjusted)
+        XCTAssertNotNil(reports[2].friedman?.adjusted)
+        var project = SigmaProject(workbook: workbook, runs: reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 3)
+            for (saved, original) in zip(project.runs, reports) {
+                XCTAssertEqual(saved.rankTest, original.rankTest)
+                XCTAssertEqual(saved.friedman, original.friedman)
+                XCTAssertEqual(saved.inputs, original.inputs)
+                XCTAssertEqual(saved.parameters, original.parameters)
+                XCTAssertEqual(project.isOutdated(saved), stale)
+                XCTAssertNil(saved.minitabTables)
+                let text = try ResultOutputExport.plainText(saved)
+                XCTAssertTrue(text.contains("С поправкой на совпадения"))
+                if saved.friedman != nil { XCTAssertTrue(text.contains("Сумма рангов")) }
+                if saved.rankTest?.df != nil { XCTAssertTrue(text.contains("меньше 5")) }
+                if saved.rankTest?.shift != nil { XCTAssertTrue(text.contains("Ходжеса")) }
+                var extra = saved
+                extra.minitabOutputText = ["Extra"]
+                XCTAssertThrowsError(try ResultOutputExport.plainText(extra))
+            }
+        }
+    }
+
+    func testInvalidRankCountsFailBeforeRenderingOrExport() throws {
+        let book = try sample("HighwayPaint")
+        let group = RankTests.Group(name: "A", count: Int.max, median: 1, averageRank: 1, z: 0)
+        let test = RankTests.Test(statistic: 1, p: 0.3)
+        let ranks = RankTests.Result(groups: [group, group], missing: 0, test: test, adjusted: nil, df: 1, shift: nil)
+        let treatment = FriedmanTest.Treatment(name: "A", count: Int.max, median: 1, effect: 0, rankSum: 1)
+        let fits = try NonparametricFits(response: [1], fitted: [1], origin: 0)
+        let friedman = FriedmanTest.Result(treatments: [treatment, treatment], blocks: Int.max, overallMedian: 1,
+                                           df: 1, test: test, adjusted: nil, diagnostics: fits)
+        let name = book.sheets[0].name
+        let reports = [AnalysisRun(title: "Ranks", worksheet: name, inputs: [], metrics: [], rankTest: ranks),
+                       AnalysisRun(title: "Friedman", worksheet: name, inputs: [], metrics: [], friedman: friedman)]
+        for run in reports {
+            let project = SigmaProject(workbook: book, runs: [run])
+            XCTAssertThrowsError(try SigmaProject.decode(project.encode()))
+            XCTAssertThrowsError(try MinitabProjectWriting.encode(project))
+            XCTAssertThrowsError(try ResultOutputExport.plainText(run))
+        }
+    }
+
     func testPublishedPaintAndHospitalSamplesRoundTrip() throws {
         let paint = try sample("HighwayPaint")
         let books = try XCTUnwrap(paint.sheets.first).columns

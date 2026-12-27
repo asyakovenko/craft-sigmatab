@@ -12,8 +12,21 @@ struct MinitabHistogramDocument: Decodable {
                 let name: String?
                 private let Format: DateFormat?
 
+                struct NumericLabel: Decodable { let Key: Double; let Value: String }
+                var numericLabels: [NumericLabel]? { Format?.Value.DataToStr }
+
                 private struct DateFormat: Decodable {
-                    struct Fields: Decodable { let TimeFmt: [UInt32]? }
+                    struct Fields: Decodable {
+                        let TimeFmt: [UInt32]?
+                        let DataToStr: [NumericLabel]?
+
+                        private enum CodingKeys: CodingKey { case TimeFmt, DataToStr }
+                        init(from decoder: any Decoder) throws {
+                            let fields = try decoder.container(keyedBy: CodingKeys.self)
+                            TimeFmt = try fields.decodeIfPresent([UInt32].self, forKey: .TimeFmt)
+                            DataToStr = try? fields.decode([NumericLabel].self, forKey: .DataToStr)
+                        }
+                    }
                     let Key: Int
                     let Value: Fields
                 }

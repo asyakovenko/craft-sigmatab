@@ -562,26 +562,32 @@ public enum WorkbookReading {
     }
 
     private static func parseMinitabSafely(_ data: Data, isProject: Bool, name: String, restoreModels: Bool) throws -> SigmaProject {
+        try withMinitabStack {
+            try parseMinitab(data, isProject: isProject, name: name, restoreModels: restoreModels)
+        }
+    }
+
+    static func withMinitabStack<T: Sendable>(_ operation: @escaping @Sendable () throws -> T) throws -> T {
         let thread = pthread_self()
         let top = UInt(bitPattern: pthread_get_stackaddr_np(thread))
         let size = UInt(pthread_get_stacksize_np(thread))
         var marker: UInt8 = 0
         let current = withUnsafePointer(to: &marker) { UInt(bitPattern: $0) }
         if top >= size, current >= top - size, current <= top, current - (top - size) >= 2 * 1024 * 1024 {
-            return try parseMinitab(data, isProject: isProject, name: name, restoreModels: restoreModels)
+            return try operation()
         }
-        let result = OSAllocatedUnfairLock<Result<SigmaProject, Error>?>(initialState: nil)
+        let result = OSAllocatedUnfairLock<Result<T, Error>?>(initialState: nil)
         let finished = DispatchSemaphore(value: 0)
         let worker = Thread {
             defer { finished.signal() }
-            let value = Result { try parseMinitab(data, isProject: isProject, name: name, restoreModels: restoreModels) }
+            let value = Result { try operation() }
             result.withLock { $0 = value }
         }
-        // MPX decoding keeps several large result structures on the stack in debug builds.
+        // Reading and writing native model records keeps several large result structures on the stack in debug builds.
         worker.stackSize = 8 * 1024 * 1024
         worker.start()
         finished.wait()
-        guard let value = result.withLock({ $0 }) else { throw SigmaError.invalid("Не удалось прочитать файл Minitab.") }
+        guard let value = result.withLock({ $0 }) else { throw SigmaError.invalid("Не удалось обработать файл Minitab.") }
         return try value.get()
     }
 
@@ -908,6 +914,7 @@ public enum WorkbookReading {
                     }
                     if content.damagedSnapshot { checkedLinks = false }
                     let hasReports = meta.Reports?.Items.isEmpty == false
+                    var nativeGage: GageRunChart.Result?
                     let selection = content.results(budget: &tableBudget, collectReportObjects: hasReports) { uri in
                         let graph = MinitabProjectOutput.linkedGraph(uri, in: base, source: source,
                             individualPlotRows: content.individualPlotRows?.result ?? [:],
@@ -917,7 +924,14 @@ public enum WorkbookReading {
                                       let values = decodeNumericBlob(data, count: count) else { return nil }
                                 graphBlobs[path] = data
                                 return values
-                            }) { try? contents(at: $0) }
+                            }) { key in
+                                let data = try? contents(at: key)
+                                if let data {
+                                    nativeGage = content.nativeGage(data, key: key, command: command, source: source,
+                                                                    columns: sourceColumns, lines: lines)
+                                }
+                                return data
+                            }
                         if graph == nil { checkedLinks = false }
                         return graph
                     }
@@ -929,7 +943,25 @@ public enum WorkbookReading {
                         let line = content.fittedLine?.result
                         let agreement = content.attributeAgreement?.result
                         let gage = content.gageLinearity?.result
+                        let gageRR = content.gageRR?.result
+                        let typeOne = content.typeOneGage?.result
+                        let emp = content.emp?.result
+                        let adf = content.adf?.result
+                        let boxCox = content.boxCoxTimeSeries?.result
+                        let attributeCapability = content.attributeCapability?.result
+                        let nonparametricCapability = content.nonparametricCapability?.result
+                        let nonnormalCapability = content.nonnormalCapability?.result
+                        let johnson = content.johnson?.result
+                        let distributionIdentification = content.distributionIdentification?.result
+                        let automatedCapability = content.automatedCapability?.result
+                        let attributeGage = content.attributeGage?.result
+                        let expandedGage = content.expandedGage?.result
+                        let tolerance = content.toleranceIntervals?.result
+                        let attributes = content.acceptanceSampling?.result
+                        let variables = content.variableAcceptanceSampling?.result
+                        let decision = content.acceptanceDecision?.result
                         let gageRun = content.gageRunChart?.result
+                            ?? (selection.complete && selection.graphs.count == 1 ? nativeGage : nil)
                         let series = content.timeSeriesMetadata
                         let seriesSource = series.flatMap { series -> String? in
                             guard let source else { return nil }
@@ -942,19 +974,32 @@ public enum WorkbookReading {
                                   column.values.prefix(series.actual.count).lazy.map(\.number).elementsEqual(series.actual) else { return nil }
                             return column.id
                         }
-                        let timeSeries = content.stratifiedTimeSeries?.result
+                        let summary = content.graphSummary?.result
+                        let timeSeries = summary?.series ?? content.stratifiedTimeSeries?.result
                         let capability = content.normalCapability?.result
                         let mood = content.moodMedian?.result
+                        let oneSample = content.oneSample?.result
+                        let rankTest = content.rankTest?.result
+                        let friedman = content.friedman?.result
+                        let batch = source == nil ? nil : content.batchPrediction?.result
+                        let mixedForecast = content.mixedPrediction?.result
+                        let kMeans = content.kMeans?.result
+                        let correlations = content.correlations?.result
                         let factorial = content.factorialAnalysis?.result
-                        let binaryDesign = content.binaryDesign?.result
+                        let grid = content.surfaceGrid?.result
+                        let surface = content.surfaceAnalysis?.result
+                        let binaryFactorial = content.binaryFactorial?.result
+                        let binaryDesign = content.binaryDesign?.result ?? binaryFactorial?.report
                         let anova = content.oneWayANOVA?.result
                         let optimization = content.responseOptimization?.result
                         let mixedModel = content.mixedEffectsModel?.result
+                        let multivariate = content.multivariate?.result
+                        let multi = multivariate?.report
                         let reliability = content.reliability?.result
                         let automatic = content.automaticRegression?.result
                         let classification = content.automaticClassification?.result
                         let linear: LinearRegressionResult?
-                        if case .linear(let fit)? = automatic?.payload { linear = fit } else { linear = nil }
+                        if case .linear(let fit)? = automatic?.payload { linear = fit } else { linear = surface?.report.fit }
                         let plotResult = TTestPlots.restore(tables: selection.tables)
                         let tTest = group.Title.flatMap {
                             TTestReport.restore(title: $0, tables: selection.tables, lines: lines,
@@ -972,18 +1017,36 @@ public enum WorkbookReading {
                         let historical = command.ExtraInformation?.historical == "true"
                             || content.fittedLine?.historical == true || content.attributeAgreement?.historical == true
                             || content.gageLinearity?.historical == true || content.gageRunChart?.historical == true
+                            || content.gageRR?.historical == true || content.typeOneGage?.historical == true
+                            || content.adf?.historical == true || content.boxCoxTimeSeries?.historical == true
+                            || content.attributeCapability?.historical == true
+                            || content.nonparametricCapability?.historical == true
+                            || content.nonnormalCapability?.historical == true
+                            || content.johnson?.historical == true
+                            || content.distributionIdentification?.historical == true
+                            || content.automatedCapability?.historical == true
+                            || content.attributeGage?.historical == true
+                            || content.expandedGage?.historical == true
+                            || content.toleranceIntervals?.historical == true
+                            || content.emp?.historical == true || content.acceptanceSampling?.historical == true
+                            || content.variableAcceptanceSampling?.historical == true || content.acceptanceDecision?.historical == true
                             || series?.historical == true
                             || content.marsRegression?.historical == true || content.nativeMARSAlternative?.historical == true
                             || content.automaticRegression?.historical == true || content.automaticClassification?.historical == true
                             || ((content.marsRegression != nil || content.nativeMARSAlternative != nil)
                                 && (source == nil || sourceColumns.count != dependencies.count))
                             || (series != nil && seriesSource == nil)
-                            || content.stratifiedTimeSeries?.historical == true
+                            || content.stratifiedTimeSeries?.historical == true || content.graphSummary?.historical == true
                             || content.normalCapability?.historical == true || content.moodMedian?.historical == true
+                            || content.oneSample?.historical == true || content.kMeans?.historical == true || content.correlations?.historical == true
+                            || content.batchPrediction?.historical == true || content.mixedPrediction?.historical == true
+                            || content.rankTest?.historical == true || content.friedman?.historical == true
                             || content.factorialAnalysis?.historical == true || content.oneWayANOVA?.historical == true
-                            || content.binaryDesign?.historical == true
+                            || content.binaryDesign?.historical == true || content.binaryFactorial?.historical == true
+                            || content.surfaceAnalysis?.historical == true || content.surfaceGrid?.historical == true
                             || content.responseOptimization?.historical == true || content.mixedEffectsModel?.historical == true
                             || content.predictiveModelDiagram?.historical == true || content.predictiveOptimization?.historical == true
+                            || content.multivariate?.historical == true
                             || content.reliability?.historical == true || content.cartClassification?.historical == true
                             || content.treeNetRegression?.historical == true || content.treeNetClassification?.historical == true
                             || content.randomForestRegression?.historical == true
@@ -1016,7 +1079,8 @@ public enum WorkbookReading {
                         let gageInputs = gage?.inputs ?? gageRun?.inputs
                         let snapshotInputs: [String]? = line.map { [$0.response, $0.predictor] } ?? agreement?.inputs ?? gageInputs
                             ?? timeSeries?.series.map(\.name) ?? capability?.inputs ?? factorial?.inputs
-                        let tableParameters = proportions?.parameters ?? single?.parameters
+                        let lagSettings = title == SeriesTransforms.lagTitle ? SeriesTransforms.savedLagSettings(in: selection.tables) : nil
+                        let tableParameters = proportions?.parameters ?? single?.parameters ?? lagSettings?.parameters
                         let parameters = line?.reportParameters ?? anova?.reportParameters ?? tableParameters
                             ?? tTest?.parameters ?? probabilityLabels?.parameters ?? series?.parameters
                         let controlCharts = ControlChartTables.restore(tables: selection.tables, lines: lines)
@@ -1033,18 +1097,66 @@ public enum WorkbookReading {
                         }
                         let optimizerInputs = optimization?.targets.map(\.response)
                         let mixedInputs = mixedModel.map { [$0.response] + $0.variables.map(\.name) }
-                        let statisticalInputs = proportions?.inputs ?? single?.inputs
+                        let statisticalInputs = proportions?.inputs ?? single?.inputs ?? lagSettings?.inputs
                         var inputs = (snapshotInputs ?? optimizerInputs) ?? statisticalInputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
                         if let series { inputs = [series.variable] }
                         if let mars = content.marsRegression?.result { inputs = [mars.response] + mars.inputs }
                         if let native = content.nativeMARSAlternative?.result.model {
                             inputs = [native.response] + native.inputs.map(\.name)
                         }
-                        if let binaryDesign {
+                        if let grid {
+                            inputs = grid.inputs
+                            reportParameters = grid.parameters
+                        } else if let surface {
+                            inputs = surface.inputs
+                            reportParameters = surface.parameters
+                        } else if let binaryFactorial {
+                            inputs = binaryFactorial.inputs
+                            reportParameters = binaryFactorial.parameters
+                        } else if let binaryDesign {
                             inputs = [binaryDesign.fit.model.response, binaryDesign.trialsColumn] + binaryDesign.factors.map(\.name)
                         }
                         if let mixedInputs { inputs = mixedInputs }
                         if let reliability { inputs = reliability.inputs }
+                        if let multivariate {
+                            inputs = multivariate.inputs
+                            reportParameters = multivariate.parameters
+                        }
+                        if let kMeans { inputs = kMeans.partition.variables }
+                        if let gageRR { inputs = gageRR.study.inputs }
+                        if let measurementInputs = typeOne?.inputs ?? emp?.inputs {
+                            inputs = measurementInputs
+                            reportParameters = typeOne?.parameters ?? emp?.parameters ?? []
+                        }
+                        if let seriesInputs = adf?.inputs ?? boxCox?.inputs {
+                            inputs = seriesInputs
+                            reportParameters = adf?.parameters ?? boxCox?.parameters ?? []
+                        }
+                        if let capabilityInputs = attributeCapability?.inputs ?? nonparametricCapability?.inputs ?? nonnormalCapability?.inputs {
+                            inputs = capabilityInputs
+                            reportParameters = attributeCapability?.parameters ?? nonparametricCapability?.parameters ?? nonnormalCapability?.parameters ?? []
+                        }
+                        if let fitInputs = johnson?.inputs ?? distributionIdentification?.inputs ?? automatedCapability?.inputs {
+                            inputs = fitInputs
+                            reportParameters = johnson?.parameters ?? distributionIdentification?.parameters ?? automatedCapability?.parameters ?? []
+                        }
+                        if let gageInputs = attributeGage?.inputs ?? expandedGage?.inputs {
+                            inputs = gageInputs
+                            reportParameters = attributeGage?.parameters ?? expandedGage?.parameters ?? []
+                        }
+                        if let tolerance {
+                            inputs = tolerance.inputs
+                            reportParameters = tolerance.parameters
+                        }
+                        if let lotInputs = attributes?.inputs ?? variables?.inputs ?? decision?.inputs {
+                            inputs = lotInputs
+                            reportParameters = attributes?.parameters ?? variables?.parameters ?? decision?.parameters ?? []
+                        }
+                        if let correlations { inputs = correlations.series }
+                        if let testInputs = oneSample?.inputs ?? rankTest?.inputs ?? friedman?.inputs {
+                            inputs = testInputs
+                            reportParameters = oneSample?.parameters ?? rankTest?.parameters ?? friedman?.parameters ?? []
+                        }
                         if inputs.isEmpty, let source, sourceColumns.count == dependencies.count,
                            (EmpiricalCDF(tables: selection.tables) != nil || !EmpiricalCDF.panels(in: selection.tables).isEmpty),
                            let restored = SessionCommands.archivedECDFInputs(lines, sheet: source, sourceColumns: sourceColumns) {
@@ -1056,26 +1168,74 @@ public enum WorkbookReading {
                            let column = source?.columns.first(where: { $0.id == response }) {
                             inputs = [column.name]
                         }
+                        let revision = historical ? UUID() : source?.dataRevision
+                        var prediction = batch?.report
+                        if let source {
+                            // MPX assigns fresh worksheet identities. Never store into the sender's sheet number.
+                            prediction?.worksheetID = source.id
+                            prediction?.worksheetRevision = revision
+                        }
+                        if let context = batch?.inputs ?? mixedForecast?.inputs {
+                            inputs = context
+                            reportParameters = batch?.parameters ?? mixedForecast?.parameters ?? []
+                        }
+                        if let summary {
+                            inputs = summary.inputs
+                            reportParameters = summary.parameters
+                        }
                         var run = AnalysisRun(title: title, worksheet: source?.name ?? name, worksheetID: source?.id,
-                                              worksheetRevision: historical ? UUID() : source?.dataRevision,
+                                              worksheetRevision: revision,
                                               inputs: inputs,
                                               parameters: content.marsRegression?.result.reportParameters
                                                 ?? content.nativeMARSAlternative?.result.parameters ?? content.predictiveModelDiagram?.result ?? reportParameters,
                                               metrics: content.marsRegression?.result.reportMetrics ?? content.nativeMARSAlternative?.result.metrics
-                                                  ?? series?.metrics ?? line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics ?? laneyMetrics,
-                                              regression: linear, oneWayANOVA: anova, moodMedian: mood,
+                                                  ?? series?.metrics ?? line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics
+                                                  ?? gageRR?.metrics ?? summary?.metrics ?? laneyMetrics,
+                                              histogram: summary?.bins ?? [],
+                                              regression: linear, oneWayANOVA: anova, mixedPrediction: mixedForecast?.report,
+                                              rankTest: rankTest?.report,
+                                              friedman: friedman?.report, moodMedian: mood,
+                                              oneSampleNonparametric: oneSample?.report, generalizedPrediction: prediction,
+                                              principalComponents: multi?.principalComponents,
+                                              principalComponentsPlot: multi?.principalComponentsPlot,
+                                              factorAnalysis: multi?.factorAnalysis, factorPlot: multi?.factorPlot,
+                                              factorDetail: multi?.factorDetail, factorSorted: multi?.factorSorted,
+                                              factorCutoff: multi?.factorCutoff, clustering: multi?.clustering,
+                                              kMeans: kMeans, discriminant: multi?.discriminant,
+                                              itemAnalysis: multi?.itemAnalysis,
+                                              correspondence: multi?.correspondence,
+                                              multipleCorrespondence: multi?.multipleCorrespondence,
+                                              seriesCorrelations: correlations,
                                               movingAverage: content.movingAverage?.result,
                                               timeSeriesPlot: timeSeries, trendAnalysis: content.trendAnalysis?.result,
                                               singleExponential: content.singleExponential?.result,
                                               doubleExponential: content.doubleExponential?.result,
                                               decomposition: content.seasonalDecomposition?.result, holtWinters: content.holtWinters?.result,
                                               arima: content.arima?.result.model, automaticARIMA: content.arima?.result.selection,
+                                              adf: adf?.report, boxCoxTimeSeries: boxCox?.report,
+                                              attributeCapability: attributeCapability?.report,
+                                              nonparametricCapability: nonparametricCapability?.report,
+                                              nonnormalCapability: nonnormalCapability?.report,
                                               normalCapability: capability,
-                                              gageLinearity: gage, gageRunChart: gageRun, attributeAgreement: agreement,
+                                              johnson: johnson?.report,
+                                              distributionIdentification: distributionIdentification?.report,
+                                              automatedCapability: automatedCapability?.report,
+                                              gageRR: gageRR?.study, typeOneGage: typeOne?.report, gageLinearity: gage,
+                                              gageRunChart: gageRun, attributeGage: attributeGage?.report,
+                                              attributeAgreement: agreement, emp: emp?.report, expandedGage: expandedGage?.report,
+                                              toleranceIntervals: tolerance?.report,
+                                              acceptanceSampling: attributes?.report, variableAcceptanceSampling: variables?.report,
+                                              acceptanceDecision: decision?.report,
+                                              demonstrationTestPlan: reliability?.demonstration,
+                                              estimationTestPlan: reliability?.estimation, acceleratedTestPlan: reliability?.accelerated,
                                               reliabilityDistributionID: reliability?.identification,
                                               reliabilityDistributionOverview: reliability?.overview,
-                                              reliabilityLifeTest: reliability?.lifeTest,
+                                              reliabilityLifeTest: reliability?.lifeTest, warrantyPrediction: reliability?.warranty,
+                                              repairableGrowth: reliability?.repairable, parametricGrowth: reliability?.parametric,
+                                              probit: reliability?.probit, lifeRegression: reliability?.life, coxRegression: reliability?.cox,
                                               factorialAnalysis: factorial, binaryFactorialAnalysis: binaryDesign)
+                        run.surfacePlot = grid?.report
+                        surface?.report.restoreDesign(in: &run)
                         if binaryDesign?.responseSurface == true { run.responseSurface = true }
                         run.fittedLine = line
                         run.fittedMARS = content.marsRegression?.result
@@ -1107,22 +1267,64 @@ public enum WorkbookReading {
                         } else if let seriesSource {
                             run.minitabSourceColumns = [seriesSource]
                         }
-                        let seriesMetricTable = series.map { series in
+                        let seriesMetricTable = (series?.metrics ?? summary?.metrics).map { metrics in
                             MinitabProjectTable(section: nil, title: nil, headers: ["Показатель", "Значение"],
-                                                rows: series.metrics.map { [.text($0.name), .number($0.value)] })
+                                                rows: metrics.map { [.text($0.name), .number($0.value)] })
                         }
-                        let arimaTables = content.arima?.result.exportTables ?? []
+                        var snapshotTables = (content.arima?.result.exportTables ?? []) + (oneSample?.tables ?? [])
+                        if let rankTest { snapshotTables += rankTest.tables }
+                        if let friedman { snapshotTables += friedman.tables }
+                        if let batch { snapshotTables += batch.tables }
+                        if let mixedForecast { snapshotTables += mixedForecast.tables }
+                        if let gageRR { snapshotTables += gageRR.study.exportTables }
+                        if let typeOne { snapshotTables += typeOne.tables }
+                        if let emp { snapshotTables += emp.tables }
+                        if let tolerance { snapshotTables += tolerance.tables }
+                        if let adf { snapshotTables += adf.tables }
+                        if let boxCox { snapshotTables += boxCox.tables }
+                        if let attributeCapability { snapshotTables += attributeCapability.tables }
+                        if let nonparametricCapability { snapshotTables += nonparametricCapability.tables }
+                        if let nonnormalCapability { snapshotTables += nonnormalCapability.tables }
+                        if let johnson { snapshotTables += johnson.tables }
+                        if let distributionIdentification { snapshotTables += distributionIdentification.tables }
+                        if let automatedCapability { snapshotTables += automatedCapability.tables }
+                        if let attributeGage { snapshotTables += attributeGage.tables }
+                        if let expandedGage { snapshotTables += expandedGage.tables }
+                        if let attributes { snapshotTables += attributes.tables }
+                        if let variables { snapshotTables += variables.tables }
+                        if let decision { snapshotTables += decision.tables }
+                        if let reliability, reliability.hasGeneratedTables { snapshotTables += reliability.exportTables }
+                        if let grid { snapshotTables += grid.tables }
+                        if let surface { snapshotTables += surface.tables }
+                        if let binaryFactorial { snapshotTables += binaryFactorial.tables }
+                        if let multivariate { snapshotTables += multivariate.tables }
+                        if let kMeans { snapshotTables += try kMeans.exportTables() }
+                        if let correlations { snapshotTables += try correlations.exportTables() }
+                        if let summary, summary.graphs?.contains(where: { $0.boxplots != nil }) != true {
+                            try summary.appendTables(to: &snapshotTables)
+                        }
                         let views = selection.tables.filter {
                             $0 != proportions?.settings && $0 != single?.settings && $0 != tTest?.settings && $0 != tTest?.metricTable && $0 != seriesMetricTable
-                                && !arimaTables.contains($0)
+                                && !snapshotTables.contains($0)
                         }
-                        if !selection.tables.isEmpty, !views.isEmpty || (tTest == nil && series == nil) { run.minitabTables = views }
+                        if !selection.tables.isEmpty, lagSettings == nil,
+                           !views.isEmpty || (summary == nil && tTest == nil && series == nil && oneSample == nil && rankTest == nil
+                                              && friedman == nil && gageRR == nil && kMeans == nil && correlations == nil
+                                              && batch == nil && mixedForecast == nil && typeOne == nil && emp == nil && reliability?.hasGeneratedTables != true
+                                              && adf == nil && boxCox == nil
+                                              && attributeCapability == nil && nonparametricCapability == nil && nonnormalCapability == nil
+                                              && johnson == nil && distributionIdentification == nil && automatedCapability == nil
+                                              && attributeGage == nil && expandedGage == nil && multivariate == nil
+                                              && binaryFactorial == nil && surface == nil && grid == nil
+                                              && tolerance == nil && attributes == nil && variables == nil && decision == nil) {
+                            run.minitabTables = views
+                        }
                         let actions = content.assistantActions
                         if actions.contains(.printForm) { run.offersCollectionForm = true }
                         if actions.contains(.checklist) { run.offersExperimentChecklist = true }
                         if actions.contains(.fitScreening) { run.offersScreeningModel = true }
                         if !selection.text.isEmpty { run.minitabOutputText = selection.text }
-                        if let graphs = content.nativeMARSAlternative?.result.graphs ?? content.treeNetGraphs?.result {
+                        if let graphs = content.nativeMARSAlternative?.result.graphs ?? content.treeNetGraphs?.result ?? summary?.graphs {
                             run.minitabGraphs = graphs
                         }
                         else if !selection.graphs.isEmpty { run.minitabGraphs = selection.graphs }
@@ -1224,11 +1426,12 @@ public enum WorkbookReading {
             guard isProject else { return [] }
             let links = meta.Reports?.Items ?? []
             let selections = meta.ExtraInformation?.reportSingleSelections ?? [:]
+            let graphs = meta.ExtraInformation?.reportGraphSelections ?? [:]
             if links.isEmpty {
-                if !selections.isEmpty { unhandled.append(Workbook.unsupportedReports) }
+                if !selections.isEmpty || !graphs.isEmpty { unhandled.append(Workbook.unsupportedReports) }
                 return []
             }
-            guard Set(selections.keys).isSubset(of: Set(links.compactMap(\.Id))) else {
+            guard Set(selections.keys).union(graphs.keys).isSubset(of: Set(links.compactMap(\.Id))) else {
                 unhandled.append(Workbook.unsupportedReports)
                 return []
             }
@@ -1241,7 +1444,8 @@ public enum WorkbookReading {
             var reports: [SigmaProject.Report] = []
             for link in links {
                 guard let report = try? MinitabReportArchive.read(link, outputs: outputs,
-                    singleSelections: link.Id.flatMap({ selections[$0] }) ?? [], read: { path in
+                    singleSelections: link.Id.flatMap({ selections[$0] }) ?? [],
+                    graphSelections: link.Id.flatMap({ graphs[$0] }) ?? [], read: { path in
                     guard !used.contains(path) else { throw archiveError }
                     return try contents(at: path)
                 }),
@@ -1456,6 +1660,7 @@ private struct Metadata: Decodable {
     struct ProjectProperties: Decodable {
         let relatedDocuments: [Workbook.RelatedDocument]?
         let reportSingleSelections: [UUID: Set<UUID>]?
+        let reportGraphSelections: [UUID: Set<UUID>]?
         let lastMARSModelID: Int?
         let lastAutomaticRegressionModelID: Int?
         let lastMultipleRegressionModelID: Int?
@@ -1465,7 +1670,8 @@ private struct Metadata: Decodable {
         init(from decoder: any Decoder) throws {
             let fields = try? decoder.container(keyedBy: CodingKeys.self)
             relatedDocuments = try? fields?.decode([Workbook.RelatedDocument].self, forKey: .relatedDocuments)
-            if let markers = try fields?.decodeIfPresent([String: [String]].self, forKey: .reportSingleSelections) {
+            func markers(for field: CodingKeys) throws -> [UUID: Set<UUID>]? {
+                guard let markers = try fields?.decodeIfPresent([String: [String]].self, forKey: field) else { return nil }
                 var selections: [UUID: Set<UUID>] = [:]
                 for (key, values) in markers {
                     guard let report = UUID(uuidString: key), selections[report] == nil else { throw WorkbookReading.archiveError }
@@ -1473,8 +1679,10 @@ private struct Metadata: Decodable {
                     guard !ids.isEmpty, ids.count == values.count, Set(ids).count == ids.count else { throw WorkbookReading.archiveError }
                     selections[report] = Set(ids)
                 }
-                reportSingleSelections = selections
-            } else { reportSingleSelections = nil }
+                return selections
+            }
+            reportSingleSelections = try markers(for: .reportSingleSelections)
+            reportGraphSelections = try markers(for: .reportGraphSelections)
             let identifier = try? fields?.decode(Int.self, forKey: .lastMARSModelID)
             lastMARSModelID = identifier.flatMap { (1...Int(Int32.max)).contains($0) ? $0 : nil }
             let automaticID = try? fields?.decode(Int.self, forKey: .lastAutomaticRegressionModelID)
@@ -1490,6 +1698,7 @@ private struct Metadata: Decodable {
         private enum CodingKeys: String, CodingKey {
             case relatedDocuments = "related_documents"
             case reportSingleSelections = "CraftSigmaTab.ReportSingleSelections"
+            case reportGraphSelections = "CraftSigmaTab.ReportGraphSelections"
             case lastMARSModelID = "CraftSigmaTab.LastMARSModelID"
             case lastAutomaticRegressionModelID = "CraftSigmaTab.LastAutomaticRegressionModelID"
             case lastMultipleRegressionModelID = "CraftSigmaTab.LastMultipleRegressionModelID"

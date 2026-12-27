@@ -135,9 +135,23 @@ public enum Probit {
         public let stress: Double
         public let failure: Estimate
 
+        // Keep small tails directly. Older projects have only the failure estimate.
+        private let survivalValue: Double?
+        private let survivalLower: Double?
+        private let survivalUpper: Double?
+
+        fileprivate init(stress: Double, failure: Estimate, survival: Estimate) {
+            self.stress = stress
+            self.failure = failure
+            survivalValue = survival.value < 0.5 ? survival.value : nil
+            survivalLower = survival.lower.flatMap { $0 < 0.5 ? $0 : nil }
+            survivalUpper = survival.upper.flatMap { $0 < 0.5 ? $0 : nil }
+        }
+
         public var survival: Estimate {
-            Estimate(value: 1 - failure.value, standardError: failure.standardError,
-                     lower: failure.upper.map { 1 - $0 }, upper: failure.lower.map { 1 - $0 })
+            Estimate(value: survivalValue ?? (1 - failure.value), standardError: failure.standardError,
+                     lower: survivalLower ?? failure.upper.map { 1 - $0 },
+                     upper: survivalUpper ?? failure.lower.map { 1 - $0 })
         }
     }
 
@@ -231,11 +245,52 @@ public enum Probit {
             }
         }
 
+        var exportTables: [MinitabProjectTable] {
+            var tables = [
+                MinitabProjectTable(section: title, title: "Сводка", headers: ["События", "Испытания", "Исключено", "LogLikelihood"],
+                                    rows: [[.number(events), .number(trials), .number(Double(omitted)), .number(logLikelihood)]]),
+                MinitabProjectTable(section: title, title: "Коэффициенты", headers: ["Член", "Оценка", "SE", "Z", "p"],
+                                    rows: coefficients.map { [.text($0.term), .number($0.estimate), .number($0.standardError), .number($0.z), .number($0.p)] })
+            ]
+            if !tests.isEmpty { tables.append(.chiSquare(tests, section: title)) }
+            let headers = ["Оценка", "SE", "Нижняя граница", "Верхняя граница"]
+            for group in groups {
+                if !group.parameters.isEmpty {
+                    tables.append(.init(section: group.label, title: "Параметры распределения", headers: ["Параметр"] + headers,
+                                        rows: group.parameters.map { [.text($0.name)] + $0.estimate.estimateCells }))
+                }
+                if !group.percentiles.isEmpty {
+                    tables.append(.init(section: group.label, title: "Процентили", headers: ["Процент"] + headers,
+                                        rows: group.percentiles.map { [.number($0.percent)] + ($0.estimate?.estimateCells ?? Array(repeating: .missing, count: 4)) }))
+                }
+                if !group.probabilities.isEmpty {
+                    let failure = options.failureProbabilities
+                    tables.append(.init(section: group.label, title: failure ? "Вероятность события" : "Вероятность выживания",
+                                        headers: ["Нагрузка"] + headers, rows: group.probabilities.map {
+                        var cells = (failure ? $0.failure : $0.survival).estimateCells
+                        if options.side == .upper { cells[2] = .missing }
+                        if options.side == .lower { cells[3] = .missing }
+                        return [.number($0.stress)] + cells
+                    }))
+                }
+            }
+            return tables
+        }
+
         func validate() throws {
             func valid(_ probability: Estimate) -> Bool {
                 probability.valid && (0...1).contains(probability.value)
                     && (probability.lower.map { (0...1).contains($0) } ?? true)
                     && (probability.upper.map { (0...1).contains($0) } ?? true)
+            }
+            func complementary(_ p: Double?, _ q: Double?) -> Bool {
+                guard let p, let q else { return p == nil && q == nil }
+                return abs(p + q - 1) <= 8 * Double.ulpOfOne
+            }
+            func validPoint(_ point: Probability) -> Bool {
+                let p = point.failure, q = point.survival
+                return point.stress.isFinite && valid(p) && valid(q)
+                    && complementary(p.value, q.value) && complementary(p.lower, q.upper) && complementary(p.upper, q.lower)
             }
             guard options.valid, !inputs.isEmpty, (1...WorkbookReading.maxCells).contains(sourceRows),
                   (0...sourceRows).contains(omitted), valid(natural), logLikelihood.isFinite, steps.allSatisfy(\.isFinite),
@@ -258,7 +313,7 @@ public enum Probit {
             for group in groups {
                 guard group.parameters.allSatisfy({ $0.estimate.valid }), group.characteristics.allSatisfy({ $0.estimate.valid }),
                       group.percentiles.allSatisfy({ (0..<100).contains($0.percent) && ($0.estimate?.valid ?? true) }),
-                      (group.probabilities + group.graph).allSatisfy({ $0.stress.isFinite && valid($0.failure) }),
+                      group.probabilities.allSatisfy(validPoint), group.graph.allSatisfy(validPoint),
                       group.potency?.valid ?? true else { throw invalid }
             }
         }
@@ -744,16 +799,19 @@ extension Probit {
             var gradient = predictor(x)
             let eta = a + b * x
             let value = Evaluation(eta, link: options.distribution.link, natural: fit.natural)
+            let se: Double
             if fit.hasNaturalError {
                 gradient = gradient.map { $0 * value.density }
                 gradient[gradient.count - 1] = value.baseComplement
-                return Probability(stress: stress, failure: bounds(value.p, se: error(gradient), critical: critical,
-                                                                     side: .twoSided, constrainProbability: true))
+                se = error(gradient)
+            } else {
+                se = value.density * error(gradient)
             }
-            let se = value.density * error(gradient)
-            if options.normalApproximation {
-                return Probability(stress: stress, failure: bounds(value.p, se: se, critical: critical,
-                                                                   side: .twoSided, constrainProbability: true))
+            if fit.hasNaturalError || options.normalApproximation {
+                func interval(_ p: Double) -> Estimate {
+                    bounds(p, se: se, critical: critical, side: .twoSided, constrainProbability: true)
+                }
+                return Probability(stress: stress, failure: interval(value.p), survival: interval(value.q))
             }
             let width = design.scale / b
             let widthGradient = slope.map { -design.scale * $0 / (b * b) }
@@ -761,9 +819,11 @@ extension Probit {
             let residual = zip(locationGradient, widthGradient).map { -$0 - eta * $1 }
             let limits = ratioLimits(eta, denominator: width, residual: residual, divisor: widthGradient,
                                      covariance: cov, critical: critical)
-            let lower = limits.0.map { Evaluation($0, link: options.distribution.link, natural: fit.natural).p }
-            let upper = limits.1.map { Evaluation($0, link: options.distribution.link, natural: fit.natural).p }
-            return Probability(stress: stress, failure: Estimate(value: value.p, standardError: se, lower: lower, upper: upper))
+            let lower = limits.0.map { Evaluation($0, link: options.distribution.link, natural: fit.natural) }
+            let upper = limits.1.map { Evaluation($0, link: options.distribution.link, natural: fit.natural) }
+            return Probability(stress: stress,
+                failure: Estimate(value: value.p, standardError: se, lower: lower?.p, upper: upper?.p),
+                survival: Estimate(value: value.q, standardError: se, lower: upper?.q, upper: lower?.q))
         }
 
         let percentiles = try percents.enumerated().map { i, percent -> Percentile in

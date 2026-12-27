@@ -152,15 +152,75 @@ public enum BinaryFactorialAnalysis {
                         parameters: parameters, metrics: [], binaryFactorialAnalysis: self)
             if responseSurface == true {
                 run.responseSurface = true
-                run.minitabTables = surfaceTables
+                run.minitabTables = modelTables(section: BinaryFactorialAnalysis.surfaceTableSection)
                 run.minitabSourceColumns = sourceColumns
             }
             return run
         }
 
-        private var surfaceTables: [MinitabProjectTable] {
+        var tabularFactorial: Self? {
+            responseSurface == true || isDefinitiveScreening ? nil : self
+        }
+
+        var factorialCommand: String {
+            if plackettBurman == true { return "BSCREEN" }
+            return generalFactors == nil ? "BFFACTORIAL" : "BGFACTORIAL"
+        }
+
+        var exportTables: [MinitabProjectTable] {
             func value(_ number: Double?) -> Cell { number.map(Cell.number) ?? .missing }
-            let section = BinaryFactorialAnalysis.surfaceTableSection
+            let section = factorialCommand
+            var tables = modelTables(section: section)
+            if let generalFactors, !generalFactors.isEmpty {
+                tables.append(.init(section: section, title: "Кодирование факторов",
+                                    headers: ["Фактор", "Уровни в порядке кодирования"], rows: generalFactors.map {
+                    [.text($0.name), .text($0.levels.map(\.text).joined(separator: " · "))]
+                }))
+            }
+            if !excludedTerms.isEmpty {
+                tables.append(.init(section: section, title: "Исключённые члены", headers: ["Член"],
+                                    rows: excludedTerms.map { [.text($0)] }))
+            }
+            let interval = fit.model.intervalKind
+            tables.append(.init(section: section, title: "Проверка коэффициентов",
+                                headers: ["Член", "Z", "p", "Нижняя ДГ", "Верхняя ДГ"], rows: fit.coefficients.map {
+                [.text($0.term), .number($0.z), .number($0.p), value(interval.includesLower ? $0.interval.lower : nil),
+                 value(interval.includesUpper ? $0.interval.upper : nil)]
+            }))
+            if let groups = fit.factorial?.hosmerTable, !groups.isEmpty {
+                tables.append(.init(section: section, title: "Группы Хосмера — Лемешоу",
+                                    headers: ["Группа", "Комбинации", "Испытания", "События", "Ожидаемые события"],
+                                    rows: groups.enumerated().map { index, group in
+                    [.number(Double(index + 1)), .number(Double(group.count)), .number(group.trials),
+                     .number(group.observed), .number(group.expected)]
+                }))
+            }
+            let points = screeningEffects?.effects ?? effects
+            if !points.isEmpty {
+                tables.append(.init(section: section, title: "Эффекты", headers: ["Член", "Обозначение", "Эффект", "Статистика"],
+                                    rows: points.map { [.text($0.term), .text($0.label), .number($0.value), value($0.statistic)] }))
+            }
+            if !fit.goodnessOfFit.isEmpty {
+                tables.append(.init(section: section, title: "Качество подгонки", headers: ["Критерий", "DF", "χ²", "p"],
+                                    rows: fit.goodnessOfFit.map { [.text($0.name), .number(Double($0.df)), .number($0.statistic), .number($0.p)] }))
+            }
+            if let means, !means.isEmpty {
+                tables.append(.init(section: section, title: "Подогнанные средние",
+                                    headers: ["Член", "Уровни", "Среднее", "SE"], rows: means.map {
+                    [.text($0.term), .text($0.levels.map(\.text).joined(separator: " × ")), .number($0.value), value($0.standardError)]
+                }))
+            }
+            if !odds.isEmpty {
+                tables.append(.init(section: section, title: "Отношения шансов",
+                                    headers: ["Фактор", "Сравнение", "Отношение", "Нижняя граница", "Верхняя граница"], rows: odds.map {
+                    [.text($0.name), .text($0.unit), value($0.ratio), value($0.lower), value($0.upper)]
+                }))
+            }
+            return tables
+        }
+
+        private func modelTables(section: String) -> [MinitabProjectTable] {
+            func value(_ number: Double?) -> Cell { number.map(Cell.number) ?? .missing }
             let summary = MinitabProjectTable(section: section, title: "Сводка модели",
                 headers: ["События", "Испытания", "Девиансное R²", "Скорр. R²", "AIC", "AICc", "BIC"],
                 rows: [[.number(fit.events), .number(fit.trials), value(fit.devianceRSquared),

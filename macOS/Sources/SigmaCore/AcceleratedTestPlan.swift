@@ -125,7 +125,7 @@ public enum AcceleratedTestPlan {
 
         public func report(in sheet: Worksheet) -> AnalysisRun {
             AnalysisRun(title: AcceleratedTestPlan.title, worksheet: sheet.name, worksheetID: sheet.id,
-                        worksheetRevision: inputColumns.isEmpty ? nil : sheet.dataRevision, inputs: inputColumns,
+                        worksheetRevision: sheet.dataRevision, inputs: inputColumns,
                         metrics: [], acceleratedTestPlan: self)
         }
 
@@ -412,5 +412,64 @@ public enum AcceleratedTestPlan {
         let unallocated = size - units.reduce(0, +)
         for index in order.prefix(unallocated) { units[index] += 1 }
         return units
+    }
+}
+
+extension AcceleratedTestPlan.Result {
+    var exportTables: [MinitabProjectTable] {
+        var settings: [[Cell]] = [
+            [.text("Распределение"), .text(options.distribution.title)],
+            [.text("Модель"), .text(options.relationship.title)],
+            [.text("Константа"), .number(intercept)], [.text("Наклон"), .number(slope)],
+            [.text("Рабочая нагрузка"), .number(designStress)]
+        ]
+        if let shapeOrScale {
+            settings.append([.text(options.distribution == .weibull ? "Форма" : "Масштаб"), .number(shapeOrScale)])
+            settings.append([.text("Параметр известен"), .text(options.planning.knownShapeOrScale ? "Да" : "Нет")])
+        }
+        settings += target.planningRows(estimate: estimate)
+        if case .sampleSizes(_, let bound) = calculation {
+            settings.append([.text("Целевое доверие, %"), .number(100 * options.confidence)])
+            settings.append([.text("Интервал"), .text(options.twoSided ? "Двусторонний" : bound.title)])
+        }
+        var tables = [MinitabProjectTable(section: nil, title: "Условия испытаний", headers: ["Показатель", "Значение"], rows: settings)]
+        let percent = target.isReliability
+        let logError = !percent && options.distribution.usesRatio
+        for (index, plan) in plans.enumerated() {
+            let section = "План \(index + 1)" + (plan.optimized ? " · оптимизированный" : "")
+            var headers = ["Объём выборки", logError ? "Стандартная ошибка в лог. шкале" : "Стандартная ошибка"]
+            var summary = [plan.sampleSize.map { Cell.number(Double($0)) } ?? .missing,
+                           plan.standardError.map(Cell.number) ?? .missing]
+            if let precision = plan.precision {
+                headers += [percent ? "Точность, %" : "Точность", "Достигнутое доверие, %"]
+                summary += [.number(percent ? precision * 100 : precision), plan.actualConfidence.map { .number(100 * $0) } ?? .missing]
+            }
+            if let issue = plan.unavailable {
+                headers.append("Примечание")
+                summary.append(.text(issue.title))
+            }
+            tables.append(.init(section: section, title: "Оценка плана", headers: headers, rows: [summary]))
+            var levels = [[Cell]]()
+            var schedules = [MinitabProjectTable]()
+            for (i, level) in plan.levels.enumerated() {
+                let limit: Cell
+                switch level.censoring {
+                case .rightTime(let groups) where groups.count == 1: limit = .number(groups[0].value)
+                case .rightFailures(let groups) where groups.count == 1: limit = .number(groups[0].value * 100)
+                default:
+                    limit = .missing
+                    schedules += level.censoring.tables(section: section + " · уровень \(i + 1)", inspections: level.inspections)
+                }
+                levels.append([.number(Double(i + 1)), .number(level.stress), .text(level.censoring.title), limit,
+                               .number(level.failureProbability * 100), .number(level.allocation * 100),
+                               level.units.map { .number(Double($0)) } ?? .missing,
+                               level.expectedFailures.map { .number(Double($0)) } ?? .missing])
+            }
+            let columns = ["Уровень", "Нагрузка", "Цензурирование", "Время или % отказов",
+                           "Доля отказов, %", "Доля изделий, %", "Изделий", "Ожидается отказов"]
+            tables.append(.init(section: section, title: "Распределение изделий", headers: columns, rows: levels))
+            tables += schedules
+        }
+        return tables
     }
 }

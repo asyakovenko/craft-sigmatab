@@ -4,13 +4,13 @@ public struct NonparametricFits: Codable, Equatable, Sendable {
     public let fitted: [Double?]
     public let residuals: [Double?]
 
-    init(response: [Double?], fitted: [Double?]) throws {
-        self.fitted = fitted
+    init(response: [Double?], fitted: [Double?], origin: Double) throws {
+        self.fitted = fitted.map { $0.map { origin + $0 } }
         residuals = zip(response, fitted).map { observation, fit in
             guard let observation, let fit else { return nil }
-            return observation - fit
+            return (observation - origin) - fit
         }
-        guard fitted.compactMap({ $0 }).allSatisfy(\.isFinite),
+        guard self.fitted.compactMap({ $0 }).allSatisfy(\.isFinite),
               residuals.compactMap({ $0 }).allSatisfy(\.isFinite) else { throw Statistics.rangeError }
     }
 

@@ -8,6 +8,8 @@ public struct ClusterPartition: Codable, Equatable, Sendable {
         public let sumOfSquares: Double?
         public let averageDistance: Double?
         public let maximumDistance: Double?
+        // The visible centroid is rounded. Retain the low part for saved distances.
+        var centroidResidual: [Double]?
     }
 
     public let variables: [String]
@@ -26,18 +28,22 @@ public struct ClusterPartition: Codable, Equatable, Sendable {
     }
 
     public func centroidDistanceColumns() -> [Column] {
-        guard canStoreCentroidDistances, let coordinates else { return [] }
+        guard canStoreCentroidDistances, let coordinates,
+              coordinates.allSatisfy({ $0.count == variables.count }) else { return [] }
         return clusters.compactMap { group in
-            guard let center = group.centroid else { return nil }
+            guard let center = group.centroid, center.count == variables.count,
+                  group.centroidResidual?.count ?? center.count == center.count else { return nil }
             let name = "До кластера \(group.id)"
             return Column(id: name, name: name, kind: .numeric,
-                          values: coordinates.map { .number(Self.separation($0, center)) })
+                          values: coordinates.map { .number(Self.separation($0, center, right: group.centroidResidual)) })
         }
     }
 
     public func centroidDistance(_ left: Group, _ right: Group) -> Double? {
-        guard let a = left.centroid, let b = right.centroid else { return nil }
-        return Self.separation(a, b)
+        guard let a = left.centroid, let b = right.centroid, a.count == b.count,
+              left.centroidResidual?.count ?? a.count == a.count,
+              right.centroidResidual?.count ?? b.count == b.count else { return nil }
+        return Self.separation(a, b, left: left.centroidResidual, right: right.centroidResidual)
     }
 
     func validate() throws {
@@ -48,6 +54,10 @@ public struct ClusterPartition: Codable, Equatable, Sendable {
               clusters.enumerated().allSatisfy({ index, cluster in
                   cluster.id == index + 1 && !cluster.members.isEmpty
                       && cluster.centroid?.count == grandCentroid?.count
+                      && (cluster.centroidResidual.map { residual in
+                          guard let center = cluster.centroid, residual.count == width else { return false }
+                          return zip(center, residual).allSatisfy { $1.isFinite && abs($1) <= $0.ulp }
+                      } ?? true)
                       && cluster.members.allSatisfy { labels.indices.contains($0) && membership[$0] == cluster.id }
               }),
               Set(clusters.flatMap(\.members)).count == n, clusters.reduce(0, { $0 + $1.members.count }) == n else {
@@ -66,13 +76,17 @@ public struct ClusterPartition: Codable, Equatable, Sendable {
                 return Group(id: id, members: members, centroid: nil, sumOfSquares: nil,
                              averageDistance: nil, maximumDistance: nil)
             }
-            let center = try centroid(members, points: points)
-            let lengths = members.map { separation(points[$0], center) }
+            let parts = try points[0].indices.map { column in
+                try Statistics.sampleCenter(members.map { points[$0][column] })
+            }
+            let center = parts.map(\.mean)
+            let residual = parts.contains { $0.residual != 0 } ? parts.map(\.residual) : nil
+            let lengths = members.map { separation(points[$0], center, right: residual) }
             let sum = lengths.reduce(0) { $0 + $1 * $1 }
             let average = lengths.reduce(0) { $0 + $1 / Double(lengths.count) }
             guard sum.isFinite, average.isFinite else { throw Statistics.rangeError }
             return Group(id: id, members: members, centroid: center, sumOfSquares: sum,
-                         averageDistance: average, maximumDistance: lengths.max())
+                         averageDistance: average, maximumDistance: lengths.max(), centroidResidual: residual)
         }
         let grand = try points.map { observations in
             if standardized { return Array(repeating: 0.0, count: variables.count) }
@@ -103,21 +117,61 @@ public struct ClusterPartition: Codable, Equatable, Sendable {
     }
 
     static func unitScale(_ values: [Double], norm: Double) throws -> [Double] {
-        let center = try Statistics.center(values)
-        let centered = values.map { $0 - center }
-        guard let maximum = centered.map(abs).max(), maximum.isFinite, maximum > 0 else {
+        let scaled = try CorrelationAnalysis.centered(values)
+        let length = sqrt(LinearRegression.dot(scaled, scaled)) / norm
+        guard length > 0, length.isFinite else {
             throw SigmaError.invalid("Для этого расчёта нужна ненулевая дисперсия каждой переменной.")
         }
-        let scaled = centered.map { $0 / maximum }
-        let length = sqrt(scaled.reduce(0) { $0 + $1 * $1 }) / norm
         return scaled.map { $0 / length }
     }
 
     static func centroid(_ members: [Int], points: [[Double]]) throws -> [Double] {
-        try points[0].indices.map { column in try Statistics.center(members.map { points[$0][column] }) }
+        try points[0].indices.map { column in try Statistics.sampleCenter(members.map { points[$0][column] }).mean }
     }
 
-    static func separation(_ a: [Double], _ b: [Double]) -> Double {
-        zip(a, b).reduce(0.0) { hypot($0, $1.0 - $1.1) }
+    static func separation(_ a: [Double], _ b: [Double], left: [Double]? = nil, right: [Double]? = nil) -> Double {
+        if left == nil && right == nil { return zip(a, b).reduce(0.0) { hypot($0, $1.0 - $1.1) } }
+        return a.indices.reduce(0.0) { distance, i in
+            hypot(distance, (a[i] - b[i]) + ((left?[i] ?? 0) - (right?[i] ?? 0)))
+        }
+    }
+}
+
+extension ClusterPartition {
+    func checkExportSize(centers: Bool, extraCells: Int) throws {
+        let count = clusters.count, width = variables.count
+        let cells = extraCells + 5 * count + 2 * labels.count
+        let extra = centers ? (count + 1) * (width + 1) + count * (count + 1) : 0
+        guard cells + extra <= WorkbookReading.maxCells, !centers || max(width, count) < 2_048 else {
+            throw Statistics.rangeError
+        }
+    }
+
+    func exportTables(centers: Bool, label: String) -> [MinitabProjectTable] {
+        let summary = MinitabProjectTable(section: nil, title: "Итоговое разбиение",
+            headers: ["Кластер", "Наблюдений", "Сумма квадратов", "Среднее расстояние", "Макс. расстояние"],
+            rows: clusters.map { group in
+                [.number(Double(group.id)), .number(Double(group.members.count)),
+                 group.sumOfSquares.map(Cell.number) ?? .missing, group.averageDistance.map(Cell.number) ?? .missing,
+                 group.maximumDistance.map(Cell.number) ?? .missing]
+            })
+        let members = MinitabProjectTable(section: nil, title: "Состав кластеров",
+            headers: [label, "Кластер"],
+            rows: zip(labels, membership).map { [.text($0), .number(Double($1))] })
+        var tables = [summary, members]
+        guard centers, let grand = grandCentroid else { return tables }
+        var centerRows = clusters.map { group in
+            [Cell.text("Кластер \(group.id)")] + (group.centroid ?? []).map(Cell.number)
+        }
+        centerRows.append([.text("Общий")] + grand.map(Cell.number))
+        tables.append(.init(section: nil, title: "Центроиды", headers: ["Центроид"] + variables, rows: centerRows))
+        let distances = clusters.map { left in
+            [Cell.number(Double(left.id))] + clusters.map { right in
+                centroidDistance(left, right).map(Cell.number) ?? .missing
+            }
+        }
+        tables.append(.init(section: nil, title: "Расстояния между центроидами",
+                            headers: ["Кластер"] + clusters.map { String($0.id) }, rows: distances))
+        return tables
     }
 }

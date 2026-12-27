@@ -117,3 +117,21 @@ public enum GageVDA5 {
         return result
     }
 }
+
+extension GageVDA5.Result {
+    func exportTables(section: String) -> [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        var rows = components.map { item -> [Cell] in
+            [.text(item.source.rawValue), .number(item.uncertainty), number(item.percentOfTotal)]
+        }
+        for item in studyFactors ?? [] {
+            rows.append([.text(item.name), .number(item.uncertainty), number(item.percentOfTotal)])
+        }
+        return [
+            MinitabProjectTable(section: section, title: "Неопределённость измерений · VDA 5",
+                                headers: ["Источник", "Неопределённость", "% от общей"], rows: rows),
+            MinitabProjectTable(section: section, title: "Измерительный процесс · VDA 5",
+                                headers: ["uMP", "Доля допуска %QMP"], rows: [[.number(processUncertainty), number(tolerancePercent)]])
+        ]
+    }
+}

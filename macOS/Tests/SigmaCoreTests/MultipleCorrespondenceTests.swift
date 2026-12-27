@@ -2,6 +2,26 @@ import XCTest
 @testable import SigmaCore
 
 final class MultipleCorrespondenceTests: XCTestCase {
+    func testExportRejectsDenseIndicatorTableBeforeAllocation() throws {
+        let columns = [
+            Column(id: "C1", name: "A", kind: .numeric, values: (0..<10_000).map { .number(Double($0 % 50)) }),
+            Column(id: "C2", name: "B", kind: .numeric, values: (0..<10_000).map { .number(Double($0 / 50 % 50)) })
+        ]
+        var display = MultipleCorrespondence.Display()
+        display.indicatorTable = true
+        let result = try MultipleCorrespondence.fit(columns, display: display)
+        XCTAssertEqual(result.columns.count, 100)
+        XCTAssertNoThrow(try result.validate())
+        let source = try workbook("A,B\n0,0\n1,1\n")
+        let run = result.report(in: source.sheets[0], inputs: ["C1", "C2"])
+        XCTAssertThrowsError(try ResultOutputExport.plainText(run)) {
+            XCTAssertTrue($0.localizedDescription.contains("индикатор"))
+        }
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(SigmaProject(workbook: source, runs: [run]))) {
+            XCTAssertTrue($0.localizedDescription.contains("индикатор"))
+        }
+    }
+
     func testOfficialAccidentBlobDataAndPublishedResults() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_MCA_SAMPLES"] else {
             throw XCTSkip("MINITAB_MCA_SAMPLES is not set")

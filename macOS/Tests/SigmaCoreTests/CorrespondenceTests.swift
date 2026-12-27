@@ -4,6 +4,25 @@ import XCTest
 final class CorrespondenceTests: XCTestCase {
     typealias Analysis = CorrespondenceAnalysis
 
+    func testExportProfilesUseCorrectMarginsAndDistinctTitles() throws {
+        let sheet = try workbook("A,B,C\n2,3,5\n6,4,0\n").sheets[0]
+        let table = try Analysis.Table.contingency(sheet.columns)
+        var display = Analysis.Display()
+        display.tables = Analysis.TableKind.allCases
+        let result = try Analysis.fit(table, display: display)
+        let tables = result.exportTables
+        XCTAssertEqual(Set(tables.compactMap(\.title)).count, tables.count)
+        let rows = try XCTUnwrap(tables.first { $0.title == "Профили строк" })
+        let columns = try XCTUnwrap(tables.first { $0.title == "Профили столбцов" })
+        XCTAssertEqual(rows.rows[0][1], .number(0.2))
+        XCTAssertEqual(columns.rows[0][1], .number(0.25))
+        XCTAssertEqual(try XCTUnwrap(columns.rows[0][2].number), 0.75, accuracy: 1e-14)
+        XCTAssertEqual(columns.rows[0].last, .number(0.4))
+        let counts = try XCTUnwrap(tables.first { $0.title == "Частоты" })
+        XCTAssertEqual(counts.rows.last, [.text("Итого"), .number(8), .number(7), .number(5), .number(20)])
+        for table in tables { try table.validate() }
+    }
+
     func testResearchFundingReferenceAndSupplementaryProfiles() throws {
         guard let root = ProcessInfo.processInfo.environment["MINITAB_CORRESPONDENCE_SAMPLES"] else {
             throw XCTSkip("MINITAB_CORRESPONDENCE_SAMPLES is not set")

@@ -48,7 +48,7 @@ public enum ToleranceSampleSize {
 
         public func report(in sheet: Worksheet) -> AnalysisRun {
             AnalysisRun(title: ToleranceSampleSize.title, worksheet: sheet.name, worksheetID: sheet.id,
-                        inputs: [], metrics: [], toleranceSampleSize: self)
+                        worksheetRevision: sheet.dataRevision, inputs: [], metrics: [], toleranceSampleSize: self)
         }
 
         var exportTables: [MinitabProjectTable] {

@@ -305,8 +305,15 @@ final class RegressionFactorialPlotTests: XCTestCase {
         XCTAssertEqual(byIndex.reports.first?.minitabTables,tables)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at:url) }
-        try MinitabProjectWriting.encode(.init(workbook:source.workbook,runs:source.runs+[run])).write(to:url)
+        let complete = SigmaProject(workbook: source.workbook, runs: source.runs + [run])
+        XCTAssertEqual(try SigmaProject.decode(complete.encode()), complete)
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(complete)) {
+            XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+        }
+        let reportOnly = SigmaProject(workbook: source.workbook, runs: [run])
+        try MinitabProjectWriting.encode(reportOnly).write(to: url)
         let reopened = try WorkbookReading.openProject(url)
+        XCTAssertTrue(reopened.runs.compactMap(\.storedLinearRegression).isEmpty)
         let copied = try XCTUnwrap(reopened.runs.first { $0.title == run.title }?.minitabTables)
         XCTAssertEqual(copied.filter(FactorialEffectsPlot.isPlotTable).map(\.rows),tables.map(\.rows))
     }

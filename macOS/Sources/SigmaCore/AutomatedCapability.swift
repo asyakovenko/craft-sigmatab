@@ -376,3 +376,36 @@ public enum AutomatedCapability {
         }
     }
 }
+
+extension AutomatedCapability.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        let mode = options.preferred != nil ? "Задан вручную" : "Автоматический"
+        var tables = [MinitabProjectTable(section: nil, title: "Выбор метода", headers: ["Метод", "Выбор", "α"],
+                                           rows: [[.text(selected.name), .text(mode), .number(options.alpha)]]),
+                      sample.summaryTable]
+        switch analysis {
+        case .normal(let report): tables += report.exportTables
+        case .nonnormal(let report): tables += report.exportTables
+        case .nonparametric(let report): tables += report.exportTables
+        }
+        if options.automatic {
+            let rows: [[Cell]] = evaluations.map { entry in
+                let name = entry.method.name + (entry.method == selected ? " · выбран" : "")
+                return [.text(name), number(entry.statistic), entry.pBound.map { .text($0.rawValue) } ?? .missing,
+                        number(entry.pValue), number(entry.ppk), number(entry.cpk), number(entry.location),
+                        number(entry.scale), number(entry.threshold), number(entry.shape)]
+            }
+            tables.append(.init(section: nil, title: "Сравнение методов",
+                                headers: ["Метод", "AD", "Знак p", "p", "Ppk / Cnpk", "Cpk", "Положение", "Масштаб", "Порог", "Форма"],
+                                rows: rows))
+            let failures: [[Cell]] = evaluations.compactMap { entry in
+                entry.failure.map { [.text(entry.method.name), .text($0)] }
+            }
+            if !failures.isEmpty {
+                tables.append(.init(section: nil, title: "Недоступные методы", headers: ["Метод", "Причина"], rows: failures))
+            }
+        }
+        return tables
+    }
+}

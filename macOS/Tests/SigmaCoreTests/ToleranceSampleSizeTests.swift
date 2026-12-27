@@ -32,11 +32,13 @@ final class ToleranceSampleSizeTests: XCTestCase {
     }
 
     func testDialogOutputSelectionSurvivesMPX() throws {
-        let sheet = Worksheet(id: 1, name: "План", rowCount: 0, columns: [])
+        var sheet = Worksheet(id: 1, name: "План", rowCount: 0, columns: [])
+        sheet.dataRevision = UUID()
         let book = Workbook(name: sheet.name, sheets: [sheet])
         let output = try SessionCommands.execute("SSTI;\nMPPERCENT 96 97;\nNODEFAULT;\nTRESULTS.", workbook: book, sheetID: sheet.id)
         XCTAssertNil(output.issue)
         let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+        XCTAssertFalse(project.isOutdated(try XCTUnwrap(project.runs.first)))
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
         defer { try? FileManager.default.removeItem(at: file) }
         try MinitabProjectWriting.encode(project).write(to: file)

@@ -115,7 +115,7 @@ public enum AttributeCapability {
             return Column(id: "", name: title, kind: self == .name ? .text : .numeric, values: values)
         }
 
-        private func value(in result: Result) -> Double? {
+        fileprivate func value(in result: Result) -> Double? {
             let rate = result.rate
             return switch self {
             case .name: nil
@@ -248,7 +248,7 @@ public enum AttributeCapability {
         let limits: Interval
         let processZ: ProcessZ?, meanDefects: Interval?
         if binomial {
-            let successes = estimate * units
+            let successes = options.historicalRate == nil ? total : estimate * units
             let failures = units - successes
             let lower = successes > 0 ? try betaQuantile(0.025, a: successes, b: failures + 1) : 0
             let upper = failures > 0 ? try betaQuantile(0.975, a: successes + 1, b: failures) : 1
@@ -256,8 +256,8 @@ public enum AttributeCapability {
             processZ = ProcessZ(estimate: z(estimate), lower: z(upper), upper: z(lower))
             meanDefects = nil
         } else {
-            let lower = total > 0 ? try chiSquareQuantile(0.975, df: Int(total) * 2) / 2 : 0
-            let upper = try chiSquareQuantile(0.025, df: (Int(total) + 1) * 2) / 2
+            let lower = total > 0 ? try poissonMean(0.975, shape: total) : 0
+            let upper = try poissonMean(0.025, shape: total + 1)
             limits = Interval(estimate: estimate, lower: lower / units, upper: upper / units)
             let n = Double(points.count)
             meanDefects = Interval(estimate: estimate * (units / n), lower: lower / n, upper: upper / n)
@@ -284,22 +284,53 @@ public enum AttributeCapability {
         return -Statistics.normalQuantile(probability)
     }
 
+    private static func betaCDF(_ x: Double, a: Double, b: Double) throws -> Double {
+        guard a + b >= 1_000_000, min(a, b) < 2048, a != 1, b != 1 else {
+            return try ToleranceFactors.betaProbability(x, a: a, b: b)
+        }
+        if b < a { return 1 - (try betaCDF(1 - x, a: b, b: a)) }
+        if x <= 0 { return 0 }
+        // Rare events: sum the positive series (DLMF 8.17.8). Beyond this
+        // range the remaining tail is smaller than the plotting resolution.
+        if x * b > a + 12 * sqrt(a) + 48 { return 1 }
+        // Stirling difference for log Γ(a+b) - log Γ(b) with b > 997000.
+        let total = a + b
+        let logScale = a * log(b * x) + (total - 0.5) * log1p(a / b) - a
+            - a / (12 * b * total) - lgamma(a + 1) + b * log1p(-x)
+        var term = 1.0, sum = 1.0
+        for i in 0..<4096 {
+            term *= (total + Double(i)) * x / (a + Double(i + 1))
+            sum += term
+            if term <= sum * Double.ulpOfOne { return min(1, exp(logScale) * sum) }
+        }
+        throw Statistics.rangeError
+    }
+
     private static func betaQuantile(_ probability: Double, a: Double, b: Double) throws -> Double {
         var low = 0.0, high = 1.0
         for _ in 0..<62 {
             let mid = low + (high - low) / 2
-            if try StudentT.regularizedBeta(mid, a: a, b: b) < probability { low = mid }
+            if try betaCDF(mid, a: a, b: b) < probability { low = mid }
             else { high = mid }
         }
         return (low + high) / 2
     }
 
-    private static func chiSquareQuantile(_ tail: Double, df: Int) throws -> Double {
-        var low = 0.0, high = Double(df) + 20 * sqrt(Double(df)) + 40
-        while try ChiSquare.survival(high, df: df) > tail { high *= 2 }
+    // P(X <= k) is the upper gamma probability with shape k + 1.
+    private static func poissonCDF(shape: Double) -> (Double) throws -> Double {
+        if shape < 500_000 { return { try ChiSquare.gammaTails($0, shape: shape).upper } }
+        let tail = ToleranceFactors.centeredGammaTail(shape: shape)
+        let scale = sqrt(shape)
+        return { tail(($0 - shape) / scale) }
+    }
+
+    private static func poissonMean(_ tail: Double, shape: Double) throws -> Double {
+        let cdf = poissonCDF(shape: shape)
+        var low = 0.0, high = shape + 20 * sqrt(shape) + 40
+        while try cdf(high) > tail { high *= 2 }
         for _ in 0..<62 {
             let mid = low + (high - low) / 2
-            if try ChiSquare.survival(mid, df: df) > tail { low = mid }
+            if try cdf(mid) > tail { low = mid }
             else { high = mid }
         }
         return (low + high) / 2
@@ -311,9 +342,11 @@ public enum AttributeCapability {
         let upper = model == .binomial ? size : ceil(mean + 12 * sqrt(mean) + 30)
         guard let highest = Int(exactly: upper), highest < Int.max / 4 else { throw Statistics.rangeError }
         func cdf(_ k: Int) throws -> Double {
-            if model == .poisson { return try ChiSquare.survival(2 * mean, df: 2 * (k + 1)) }
+            if model == .poisson { return try poissonCDF(shape: Double(k + 1))(mean) }
             if k == highest { return 1 }
-            return try StudentT.regularizedBeta(1 - rate, a: size - Double(k), b: Double(k + 1))
+            let a = size - Double(k), b = Double(k + 1)
+            if rate < 0.5 { return 1 - (try betaCDF(rate, a: b, b: a)) }
+            return try betaCDF(1 - rate, a: a, b: b)
         }
         var current = 0, probability = try cdf(0)
         return try observed.sorted().enumerated().map { index, count in
@@ -331,5 +364,35 @@ public enum AttributeCapability {
             }
             return DistributionPoint(id: index + 1, expected: Double(current), observed: count)
         }
+    }
+}
+
+extension AttributeCapability.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        let binomial = model == .binomial
+        var headers = ["Выборки", "Пропуски", binomial ? "Дефектные изделия" : "Дефекты", "Объём"]
+        var totals: [Cell] = [.number(Double(points.count)), .number(Double(missing)),
+                              .number(totalDefects), .number(totalExposure)]
+        if let historical = options.historicalRate {
+            headers.append(binomial ? "Историческая доля" : "Исторический DPU")
+            totals.append(.number(historical))
+        }
+        if options.showGraphs {
+            headers += ["Правила", "Сигналы"]
+            totals += [.text(options.tests.sorted().map(String.init).joined(separator: ", ")),
+                       .number(Double(chart.points.lazy.filter(\.isSignal).count))]
+        }
+        typealias Output = AttributeCapability.Output
+        func row(_ value: Output, _ lower: Output? = nil, _ upper: Output? = nil) -> [Cell] {
+            [.text(value.title)] + [value, lower, upper].map { $0?.value(in: self).map(Cell.number) ?? .missing }
+        }
+        let rows = binomial
+            ? [row(.percent, .percentLow, .percentHigh), row(.ppm, .ppmLow, .ppmHigh),
+               row(.z, .zLow, .zHigh), row(.percentTarget)]
+            : [row(.dpu, .dpuLow, .dpuHigh), row(.defects, .defectsLow, .defectsHigh),
+               row(.minimum), row(.maximum), row(.dpuTarget)]
+        return [.init(section: nil, title: "Выборки", headers: headers, rows: [totals]),
+                .init(section: nil, title: model.title,
+                      headers: ["Показатель", "Оценка", "Нижняя 95%", "Верхняя 95%"], rows: rows)]
     }
 }

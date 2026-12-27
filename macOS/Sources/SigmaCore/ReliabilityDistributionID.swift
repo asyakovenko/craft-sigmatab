@@ -422,3 +422,27 @@ public enum ReliabilityDistributionID {
         }
     }
 }
+
+extension ReliabilityDistributionID.Model {
+    public var reliabilityParameterLabels: [String] {
+        switch self {
+        case .weibull: ["Форма", "Масштаб"]
+        case .shiftedWeibull: ["Форма", "Масштаб", "Порог"]
+        case .exponential: ["Масштаб"]
+        case .shiftedExponential: ["Масштаб", "Порог"]
+        case .shiftedLognormal, .shiftedLoglogistic: ["Положение", "Масштаб", "Порог"]
+        default: ["Положение", "Масштаб"]
+        }
+    }
+}
+
+extension ReliabilityDistributionID.Estimate {
+    var valueAndLimits: [Cell] {
+        [.number(value), lower.map(Cell.number) ?? .missing, upper.map(Cell.number) ?? .missing]
+    }
+
+    var estimateCells: [Cell] {
+        [.number(value), standardError.map(Cell.number) ?? .missing,
+         lower.map(Cell.number) ?? .missing, upper.map(Cell.number) ?? .missing]
+    }
+}

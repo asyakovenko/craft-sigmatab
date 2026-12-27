@@ -2,6 +2,58 @@ import XCTest
 @testable import SigmaCore
 
 final class BinaryFactorialAnalysisTests: XCTestCase {
+    func testMPXRetainsBinaryFactorialReportsAndPredictions() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let base = URL(fileURLWithPath: root).appendingPathComponent("20261125-analysis-components")
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: path) }
+        for (sample, command, reportCount) in [
+            ("binary-factorial-analysis/FoodSpoilageBinaryFactorial", "BFFACTORIAL", 1),
+            ("binary-screening-effects/PlackettBurman-BSCREEN", "BSCREEN", 2),
+            ("factorial-marginal-means/FoodSpoilageMarginalMeans", "BFFACTORIAL", 1),
+            ("general-full-factorial/binary-analysis/BinaryFactorialFit", "BGFACTORIAL", 1),
+            ("stored-general-full-factorial/Blocked-Factorial-Prediction", "BGFACTORIAL", 1)
+        ] {
+            var project = try WorkbookReading.openProject(base.appendingPathComponent(sample + ".sigmatab"))
+            let source = project.runs.filter { $0.binaryFactorialAnalysis != nil }
+            XCTAssertEqual(source.count, reportCount)
+            for stale in [false, true] {
+                if stale {
+                    for i in project.workbook.sheets.indices { project.workbook.sheets[i].dataRevision = UUID() }
+                }
+                let message = MinitabProjectWriting.graphSummaryWarning(for: project) ?? ""
+                XCTAssertTrue(message.contains(command), sample)
+                let file = try MinitabProjectWriting.fileContents(project)
+                XCTAssertNil(file.compatibilityWarning, sample)
+                try file.data.write(to: path)
+                project = try WorkbookReading.openProject(path)
+                let restored = project.runs.filter { $0.binaryFactorialAnalysis != nil }
+                XCTAssertEqual(restored.count, reportCount, sample)
+                guard restored.count == reportCount else { break }
+                for (original, run) in zip(source, restored) {
+                    XCTAssertEqual(run.binaryFactorialAnalysis, original.binaryFactorialAnalysis)
+                    XCTAssertEqual(run.inputs, original.inputs)
+                    XCTAssertEqual(run.parameters, original.parameters)
+                    XCTAssertEqual(run.predictionFit, original.predictionFit)
+                    XCTAssertEqual(project.isOutdated(run), stale)
+                    XCTAssertNil(run.minitabTables)
+                    if sample.hasSuffix("Blocked-Factorial-Prediction"), !stale {
+                        let model = try XCTUnwrap(run.binaryFactorialAnalysis?.predictionModel)
+                        let prediction = try model.predict([.number(3), .number(2)])
+                        XCTAssertEqual(prediction.probability, 0.3591829786205578, accuracy: 1e-10)
+                    }
+                    let text = try ResultOutputExport.plainText(run)
+                    XCTAssertTrue(text.contains("Кодированные коэффициенты") && text.contains("Анализ девианса"))
+                    if original.binaryFactorialAnalysis?.means?.isEmpty == false {
+                        XCTAssertTrue(text.contains("Подогнанные средние"))
+                    }
+                }
+            }
+        }
+    }
+
     func testTraySealBinaryResponseSurfaceCommandStoresAndRestoresFittedModel() throws {
         guard let path = ProcessInfo.processInfo.environment["MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES"] else {
             throw XCTSkip("MINITAB_RESPONSE_SURFACE_EXPORT_SAMPLES is not set")

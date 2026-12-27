@@ -44,10 +44,10 @@ struct MoodMedianResultView: View {
             if result.groups.contains(where: { !$0.included }) {
                 Text("Одиночные группы исключены из проверки гипотезы.").font(.callout).foregroundStyle(.secondary)
             }
-            if let difference = result.difference {
+            if let difference = result.difference, let estimate = result.medianDifference {
                 Text("Разность медиан").font(.headline)
                 AnalysisResultsTable(header: ["Разность", "Доверительные границы", "Доверие"],
-                                     rows: [[number(result.groups[0].median - result.groups[1].median),
+                                     rows: [[number(estimate),
                                              intervalBounds(difference), percentage(difference.confidence)]])
             }
             Text("Проверка гипотезы").font(.headline)

@@ -147,6 +147,7 @@ public enum SessionCommands {
 
         var noReplace = false
         var appendOutput = false
+        package var compatibilityWarning: String?
 
         public func write() throws {
             let attributes = try? FileManager.default.attributesOfItem(atPath: destination.path)
@@ -1163,17 +1164,18 @@ public enum SessionCommands {
                     throw SigmaError.invalid("Расширение файла WSAVE должно соответствовать выбранному формату \(suffix.uppercased()).")
                 }
                 let data: Data
+                var warning: String?
                 if let delimited {
                     data = try DelimitedWorkbook.encode(sheet, options: delimited, cancellation: cancellation)
                 } else if suffix == "xlsx" {
                     data = try ExcelWorksheetWriting.encode(working.sheets, includesHeaders: format.last != "NOVNAMES",
                                                             cancellation: cancellation)
                 } else {
-                    data = try MinitabWorksheetWriting.encode(sheet, runs: availableModels + reports,
-                                                               manualFormulas: working.usesManualFormulas)
+                    (data, warning) = try MinitabWorksheetWriting.fileContents(
+                        sheet, runs: availableModels + reports, manualFormulas: working.usesManualFormulas)
                 }
                 try cancellation()
-                worksheetExports.append(WorksheetExport(destination: destination, data: data))
+                worksheetExports.append(WorksheetExport(destination: destination, data: data, compatibilityWarning: warning))
                 history.append(Record(text: command.text, worksheet: sheet.name))
                 return
             }
@@ -7850,9 +7852,10 @@ public enum SessionCommands {
                 try cancellation()
                 guard column.kind == .numeric else { throw SigmaError.invalid("Для ONEZ нужен числовой столбец.") }
                 let values = try Statistics.observations(column.sampleNumbers)
-                let mean = try Statistics.center(values)
-                let stdev = values.count > 1 ? try sqrt(Statistics.sampleVariance(values, center: mean)) : nil
-                let result = try OneSampleZ.estimate(count: values.count, mean: mean, stdev: stdev, options: options)
+                let (mean, residual) = try Statistics.sampleCenter(values)
+                let stdev = values.count > 1 ? try sqrt(Statistics.sampleVariance(values, center: mean, residual: residual)) : nil
+                let result = try OneSampleZ.estimate(count: values.count, mean: mean, residual: residual,
+                                                     stdev: stdev, options: options)
                 let plots = try TTestPlots.singleSample(kinds: graphKinds, label: column.name, values: values,
                                                        interval: (mean, result.lower, result.upper),
                                                        confidence: confidence, reference: hypothesis)
@@ -21902,7 +21905,7 @@ public enum SessionCommands {
         }
         let columns = try SeriesTransforms.lagColumns(groups, includeSource: includeSource,
                                                        existingColumns: newSheet ? 0 : source.columns.count, cancellation: cancellation)
-        let report = showMethod ? AnalysisRun(title: "Лаги", worksheet: source.name, worksheetID: source.id,
+        let report = showMethod ? AnalysisRun(title: SeriesTransforms.lagTitle, worksheet: source.name, worksheetID: source.id,
                                               worksheetRevision: source.dataRevision, inputs: groups.map { $0.0.name },
                                               parameters: groups.map { column, counts in
                                                   "\(column.name) — \(counts.map(String.init).joined(separator: ", "))"

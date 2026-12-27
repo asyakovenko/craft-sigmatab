@@ -16,7 +16,7 @@ struct WorkspaceToolbarRouter {
         case .command(.undo): return workspace.canUndo
         case .command(.redo): return workspace.canRedo
         case .command(.stopSession): return workspace.sessionTask != nil
-        case .command(.save): return workspace.project != nil
+        case .command(.save): return workspace.project != nil && workspace.sessionTask == nil
         case .command(.reopen): return workspace.canReopenDialog
         case .command(.analysis), .command(.session): return workspace.activeSheet != nil
         case .command(.previousBrushed), .command(.nextBrushed):
@@ -36,7 +36,7 @@ struct WorkspaceToolbarRouter {
         let launcher = WorkspaceDialogLauncher(action: openWindow, workspace: workspace)
         switch action {
         case .command(.open): workspace.chooseFile()
-        case .command(.save): _ = workspace.save()
+        case .command(.save): workspace.beginSave()
         case .command(.printProject):
             if workspace.commitEditing() { workspace.showsPrint = true }
         case .command(.cut): NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: nil)

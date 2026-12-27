@@ -81,8 +81,11 @@ public enum ToleranceIntervals {
 
         func validate() throws {
             guard options.valid, count >= 2, missing >= 0, mean.isFinite, sigma.isFinite, sigma >= 0,
-                  !label.isEmpty, parametric?.valid(options.side) ?? options.distributionFreeOnly,
+                  !label.isEmpty, (parametric == nil) == options.distributionFreeOnly,
+                  (nonparametric == nil) == (input == nil), distribution?.distribution == options.distribution,
+                  parametric?.valid(options.side) ?? options.distributionFreeOnly,
                   nonparametric?.valid(options.side) ?? (input == nil),
+                  nonparametric == nil || nonparametric?.achievedConfidence != nil,
                   lowerFactor?.isFinite ?? true, upperFactor?.isFinite ?? true,
                   distribution?.valid ?? (options.distribution == nil),
                   histogram.count <= 30,
@@ -98,9 +101,9 @@ public enum ToleranceIntervals {
         let data = column.sampleNumbers
         let values = try Statistics.observations(data).sorted()
         guard values.count >= 2 else { throw SigmaError.invalid("Нужны хотя бы два числовых наблюдения.") }
-        let mean = try Statistics.center(values)
-        let sd = try sqrt(Statistics.sampleVariance(values, center: mean))
-        return try calculate(count: values.count, mean: mean, sigma: sd, values: values,
+        let (mean, residual) = try Statistics.sampleCenter(values)
+        let sd = try sqrt(Statistics.sampleVariance(values, center: mean, residual: residual))
+        return try calculate(count: values.count, mean: mean, residual: residual, sigma: sd, values: values,
                              missing: data.count - values.count, label: column.name, input: column.id,
                              options: options, cancellation: cancellation)
     }
@@ -110,11 +113,12 @@ public enum ToleranceIntervals {
         guard options.distribution == nil, !options.distributionFreeOnly else {
             throw SigmaError.invalid("Для сводных данных доступен нормальный метод.")
         }
-        return try calculate(count: count, mean: mean, sigma: sigma, values: [], missing: 0,
+        return try calculate(count: count, mean: mean, residual: 0, sigma: sigma, values: [], missing: 0,
                              label: "Сводные данные", input: nil, options: options, cancellation: cancellation)
     }
 
-    private static func calculate(count: Int, mean: Double, sigma: Double, values: [Double], missing: Int,
+    private static func calculate(count: Int, mean: Double, residual: Double, sigma: Double,
+                                  values: [Double], missing: Int,
                                   label: String, input: String?, options: Options,
                                   cancellation: () throws -> Void) throws -> Result {
         try cancellation()
@@ -132,7 +136,7 @@ public enum ToleranceIntervals {
         } else if let model {
             (interval, factors) = try nonnormal(values, model: model, mean: mean, options: options, cancellation: cancellation)
         } else {
-            (interval, factors) = try normal(count: count, mean: mean, sigma: sigma, options: options)
+            (interval, factors) = try normal(count: count, mean: mean, residual: residual, sigma: sigma, options: options)
         }
         let ranked = try values.isEmpty ? nil : orderStatistics(values, options: options)
         let showData = options.plot && !values.isEmpty
@@ -150,13 +154,14 @@ public enum ToleranceIntervals {
         return result
     }
 
-    private static func normal(count: Int, mean: Double, sigma: Double, options: Options)
+    private static func normal(count: Int, mean: Double, residual: Double, sigma: Double, options: Options)
         throws -> (Limits, (Double?, Double?)) {
         let factor = try ToleranceFactors.normal(count: count, coverage: options.coverage, confidence: options.confidence,
                                                 both: options.side == .both)
         let lower = options.side == .upper ? nil : factor
         let upper = options.side == .lower ? nil : factor
-        return (Limits(lower: lower.map { mean - $0 * sigma }, upper: upper.map { mean + $0 * sigma },
+        return (Limits(lower: lower.map { mean + residual.addingProduct(-$0, sigma) },
+                       upper: upper.map { mean + residual.addingProduct($0, sigma) },
                        achievedConfidence: nil), (lower, upper))
     }
 
@@ -167,9 +172,9 @@ public enum ToleranceIntervals {
         if model.distribution == .lognormal || model.distribution == .gamma {
             let logarithmic = model.distribution == .lognormal
             let transformed = values.map { logarithmic ? log($0) : cbrt($0) }
-            let center = try Statistics.center(transformed)
-            let sd = try sqrt(Statistics.sampleVariance(transformed, center: center))
-            let (limits, factors) = try normal(count: n, mean: center, sigma: sd, options: options)
+            let (center, residual) = try Statistics.sampleCenter(transformed)
+            let sd = try sqrt(Statistics.sampleVariance(transformed, center: center, residual: residual))
+            let (limits, factors) = try normal(count: n, mean: center, residual: residual, sigma: sd, options: options)
             func inverse(_ x: Double) -> Double { logarithmic ? exp(x) : max(0, x * x * x) }
             return (Limits(lower: limits.lower.map(inverse), upper: limits.upper.map(inverse), achievedConfidence: nil),
                     factors)
@@ -220,5 +225,47 @@ public enum ToleranceIntervals {
         }
         return Limits(lower: options.side == .upper ? nil : x[lo], upper: options.side == .lower ? nil : x[n - lo - 1],
                       achievedConfidence: try confidence(lo))
+    }
+}
+
+extension ToleranceIntervals.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        var tables: [MinitabProjectTable] = []
+        if options.sections.contains(.method) {
+            tables.append(.init(section: nil, title: "Метод",
+                                headers: ["Распределение", "Покрытие, %", "Доверие, %", "Тип интервала"],
+                                rows: [[.text(options.modelName), .number(100 * options.coverage),
+                                        .number(100 * options.confidence), .text(options.side.title)]]))
+        }
+        if options.sections.contains(.statistics) {
+            tables.append(.init(section: nil, title: "Статистика",
+                                headers: ["N", "Пропусков", "Среднее", "Станд. отклонение"],
+                                rows: [[.number(Double(count)), .number(Double(missing)), .number(mean), .number(sigma)]]))
+        }
+        if options.sections.contains(.estimates), let distribution {
+            tables.append(.init(section: nil, title: "Оценки параметров · \(options.modelName)",
+                                headers: distribution.distribution.parameters.map(\.rawValue),
+                                rows: [distribution.distribution.parameters.map { distribution[$0].map(Cell.number) ?? .missing }]))
+        }
+        if options.sections.contains(.interval) {
+            var headers = ["Метод"]
+            if options.side != .upper { headers.append("Нижняя граница") }
+            if options.side != .lower { headers.append("Верхняя граница") }
+            if nonparametric != nil { headers.append("Достигнутое доверие, %") }
+            func row(_ name: String, _ limits: ToleranceIntervals.Limits) -> [Cell] {
+                var cells: [Cell] = [.text(name)]
+                if let lower = limits.lower { cells.append(.number(lower)) }
+                if let upper = limits.upper { cells.append(.number(upper)) }
+                if nonparametric != nil {
+                    cells.append(limits.achievedConfidence.map { .number(100 * $0) } ?? .missing)
+                }
+                return cells
+            }
+            var rows: [[Cell]] = []
+            if let parametric { rows.append(row(options.modelName, parametric)) }
+            if let nonparametric { rows.append(row("Непараметрический", nonparametric)) }
+            tables.append(.init(section: nil, title: "Границы толерантного интервала", headers: headers, rows: rows))
+        }
+        return tables
     }
 }

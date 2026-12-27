@@ -2,7 +2,7 @@ import XCTest
 @testable import SigmaCore
 
 final class FittedLineTests: XCTestCase {
-    func testRegressionMPXPreservesInferenceAlongsidePredictiveModel() throws {
+    func testRegressionBlocksLiveModelAndPreservesHistoricalInferenceInMPX() throws {
         let sheet = Worksheet(id: 1, name: "Regression", rowCount: 6, columns: [
             Column(id: "C1", name: "Y", kind: .numeric, values: [3, 8, 9, 10, 17, 21].map(Cell.number)),
             Column(id: "C2", name: "X", kind: .numeric, values: [1, 2, 3, 4, 5, 6].map(Cell.number))
@@ -17,10 +17,13 @@ final class FittedLineTests: XCTestCase {
         let fitted = try XCTUnwrap(result.reports.first?.regression)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: url) }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: result.reports)).write(to: url)
+        let records = try roundTripLinearRecords(result.reports, in: sheet)
+        XCTAssertNotNil(records.first?.storedLinearRegression)
+        try writeHistoricalReport(SigmaProject(workbook: book, runs: result.reports), to: url)
         let reopened = try WorkbookReading.openProject(url)
-        XCTAssertNotNil(reopened.runs.first { $0.storedLinearRegression != nil })
+        XCTAssertFalse(reopened.runs.contains { $0.storedLinearRegression != nil })
         let archived = try XCTUnwrap(reopened.runs.first { $0.title == "Линейная регрессия" })
+        XCTAssertTrue(reopened.isOutdated(archived))
         let table = try XCTUnwrap(archived.minitabTables?.first { $0.title == "Коэффициенты" })
         XCTAssertEqual(table.headers, ["Член модели", "Оценка", "SE", "t", "p", "VIF"])
         XCTAssertEqual(table.rows.map { $0[4].number }, fitted.coefficients.map(\.p))

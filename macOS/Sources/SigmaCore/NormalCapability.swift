@@ -342,7 +342,7 @@ public enum NormalCapability {
         guard options.valid else { throw SigmaError.invalid("Проверьте спецификации, исторические параметры и настройки пригодности.") }
         let layout = try NormalCapabilityDispersion.layout(columns, grouping: grouping)
         let original = try Statistics.observations(layout.data)
-        let sampleMean = try Statistics.center(original)
+        let originalCenter = try Statistics.sampleCenter(original)
         let count = original.count
         let method = options.estimator == .automatic
             ? (layout.individuals && options.betweenWithin == nil ? .averageMovingRange : .pooled) : options.estimator
@@ -367,7 +367,8 @@ public enum NormalCapability {
         }
         let data = layout.data.map { $0.map(transform) }
         let values = try Statistics.observations(data)
-        let estimated = try Statistics.center(values)
+        let (estimated, residual) = try parameters == nil && lambda == nil ? originalCenter : Statistics.sampleCenter(values)
+        let meanResidual = options.historicalMean == nil ? residual : 0
         let mean = options.historicalMean ?? estimated
         let n = Double(count)
         let transformedLower = options.lower.map(transform), transformedUpper = options.upper.map(transform)
@@ -378,8 +379,8 @@ public enum NormalCapability {
         let upper = options.upperBoundary ? nil : transformedUpper
         func model(sigma: Double, df: Double?, meanN: Double) throws -> Model {
             guard sigma > 0, sigma.isFinite else { throw SigmaError.invalid("Для расчёта пригодности требуется положительное σ.") }
-            let zl = lower.map { (mean - $0) / sigma }
-            let zu = upper.map { ($0 - mean) / sigma }
+            let zl = lower.map { ((mean - $0) + meanResidual) / sigma }
+            let zu = upper.map { (($0 - mean) - meanResidual) / sigma }
             let expected = Performance(below: zl.map { erfc($0 / sqrt(2)) / 2 }, above: zu.map { erfc($0 / sqrt(2)) / 2 })
             let half = options.tolerance / 2
             if let parameters, lower?.isInfinite == true || upper?.isInfinite == true {
@@ -419,7 +420,8 @@ public enum NormalCapability {
             let estimatedBoth = options.historicalSigma == nil && settings.historicalBetween == nil
             let knownBoth = options.historicalSigma != nil && settings.historicalBetween != nil
             let df = estimatedBoth ? try BetweenWithinCapability.degreesOfFreedom(layout, transform: transform,
-                                                                                 mean: estimated, cancellation: cancellation) : nil
+                                                                                 mean: estimated, residual: residual,
+                                                                                 cancellation: cancellation) : nil
             within = try model(sigma: detail.combined, df: df, meanN: df != nil || knownBoth ? meanN : .nan)
             components = detail
         } else if let sigma = options.historicalSigma {
@@ -434,7 +436,7 @@ public enum NormalCapability {
         if options.scope == .within { overall = nil }
         else {
             let df = n - 1
-            let sigma = sqrt(try Statistics.sampleVariance(values, center: estimated))
+            let sigma = sqrt(try Statistics.sampleVariance(values, center: estimated, residual: residual))
             overall = try model(sigma: options.overallCorrection ? sigma / Statistics.c4(degreesOfFreedom: df) : sigma,
                                 df: df, meanN: meanN)
         }
@@ -446,16 +448,21 @@ public enum NormalCapability {
             let distance = [lower.map { target - $0 }, upper.map { $0 - target }].compactMap { $0 }.min()
             let rms = sqrt(values.reduce(0) { $0 + pow(($1 - target) / sqrt(n), 2) })
             guard rms.isFinite else { throw Statistics.rangeError }
-            let offset = (estimated - target) / overall.sigma
+            let offset = ((estimated - target) + residual) / overall.sigma
             let term = offset * offset
             let df = n * (1 + term * term / (1 + 2 * term))
             cpm = try distance.flatMap { finite($0 / rms / (options.tolerance / 2)) }.map {
                 try dispersionInterval($0, df: df.isFinite ? df : nil, options: options, nonnegativeOnly: false)
             }
         } else { cpm = nil }
-        let aim = target ?? (lower.flatMap { l in upper.map { l / 2 + $0 / 2 } }
-                             ?? (options.betweenWithin == nil ? mean : estimated))
-        let centered = [lower.map { aim - $0 }, upper.map { $0 - aim }].compactMap { $0 }.min()
+        let centered: Double?
+        if target == nil, let lower, let upper {
+            centered = upper / 2 - lower / 2
+        } else {
+            let aim = target ?? (options.betweenWithin == nil ? mean : estimated)
+            let adjustment = target != nil ? 0 : (options.betweenWithin == nil ? meanResidual : residual)
+            centered = [lower.map { (aim - $0) + adjustment }, upper.map { ($0 - aim) - adjustment }].compactMap { $0 }.min()
+        }
         let corrected = within.flatMap { model in centered.flatMap { finite($0 / model.sigma / (options.tolerance / 2)) } }
         try cancellation()
         let bins = try HistogramAnalysis.automaticHistogram(data)
@@ -467,7 +474,7 @@ public enum NormalCapability {
             ? NormalProbabilityPlot.fit(sorted: values.sorted(), medianRank: true, cancellation: cancellation) : nil
         let result = Result(options: options, inputs: columns.map(\.name), count: count,
                             missing: layout.data.count - count, subgroups: layout.groups.count(where: { !$0.isEmpty }),
-                            sampleMean: sampleMean, mean: mean, within: within, overall: overall,
+                            sampleMean: originalCenter.mean, mean: mean, within: within, overall: overall,
                             observed: observed, cpm: cpm, ccpk: corrected, estimator: method, lambda: lambda, johnson: johnson,
                             components: components, sixpack: sixpack,
                             plotLower: transformedLower.flatMap(finite), plotUpper: transformedUpper.flatMap(finite),

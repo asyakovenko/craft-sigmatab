@@ -123,8 +123,8 @@ enum StoredStatistics {
     private static func statistic(_ key: String, _ values: [Double]) throws -> Double? {
         guard !values.isEmpty else { return nil }
         switch key {
-        case "MEAN": return try Statistics.center(values)
-        case "SUMS": return values.reduce(0,+)
+        case "MEAN": return try Statistics.sampleCenter(values).mean
+        case "SUMS": return Statistics.compensatedSum(values)
         case "MIN": return values.min()
         case "MAX": return values.max()
         case "RANGE": return values.max()! - values.min()!
@@ -141,7 +141,7 @@ enum StoredStatistics {
         if key == "MEDIAN" { return sorted[(sorted.count-1)/2] / 2 + sorted[sorted.count/2] / 2 }
         if key == "TRMEAN" {
             let trim = Int((Double(sorted.count) * 0.05).rounded())
-            return try Statistics.center(Array(sorted[trim..<(sorted.count - trim)]))
+            return try Statistics.sampleCenter(Array(sorted[trim..<(sorted.count - trim)])).mean
         }
         guard sorted.count > 1 else { return nil }
         let stats = try DistributionIdentification.describe(sorted, missing: 0)

@@ -421,7 +421,11 @@ private struct ProbitReport: View {
     }
 
     private func number(_ value: Double?) -> String {
-        value?.formatted(.number.precision(.significantDigits(1...8))) ?? "—"
+        guard let value else { return "—" }
+        if value != 0, abs(value) < 0.00001 {
+            return value.formatted(.number.notation(.scientific).precision(.significantDigits(1...8)))
+        }
+        return value.formatted(.number.precision(.significantDigits(1...8)))
     }
 
     private func pValue(_ p: Double) -> String {

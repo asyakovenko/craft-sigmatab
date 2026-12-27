@@ -100,6 +100,14 @@ extension MixedEffectsModel {
                 tables.append(MinitabProjectTable(section: nil, title: "Модель", headers: ["Отклик", "Предикторы"],
                                                   rows: [[.text(model.response), .text(model.variables.map(\.name).joined(separator: ", "))]]))
             }
+            tables += predictionTables
+            report.minitabTables = tables.isEmpty ? nil : tables
+            report.minitabCommandLines = commands
+            return report
+        }
+
+        fileprivate var predictionTables: [MinitabProjectTable] {
+            var tables = [MinitabProjectTable]()
             let columns = worksheetColumns()
             for (conditional, visible, from) in [(true, showConditional, 2), (false, showMarginal, 10)] where visible != false {
                 let table = Array(columns.prefix(2)) + columns[from..<(from + 8)]
@@ -109,9 +117,7 @@ extension MixedEffectsModel {
                                                       headers: table.map(\.name), rows: indices.map { row in table.map { $0.values[row] } }))
                 }
             }
-            report.minitabTables = tables.isEmpty ? nil : tables
-            report.minitabCommandLines = commands
-            return report
+            return tables
         }
 
         public func worksheetColumns() -> [Column] {
@@ -810,5 +816,36 @@ extension MixedEffectsModel {
                                       predictionDF: predictionResult.1, predictionInterval: predictionResult.2,
                                       unusualness: PredictionUnusualness.classify(leverage, coefficients: beta.count, observations: residual.count))
         }
+    }
+}
+
+extension MixedEffectsModel.PredictionReport: TabularReport {
+    func validate() throws {
+        func valid(_ estimate: MixedEffectsModel.PredictionEstimate) -> Bool {
+            estimate.standardError >= 0
+                && [estimate.confidenceDF, estimate.predictionDF].compactMap { $0 }.allSatisfy { $0 > 0 }
+                && [estimate.confidenceInterval, estimate.predictionInterval].compactMap { $0 }.allSatisfy { $0.lower <= $0.upper }
+        }
+        guard confidence > 0, confidence < 1, !rows.isEmpty, rows.count <= WorkbookReading.maxCells / 10,
+              rows.allSatisfy({ row in
+                  (row.sourceRow ?? 1) > 0 && valid(row.marginal) && (row.conditional.map(valid) ?? true)
+              }) else { throw WorkbookReading.archiveError }
+    }
+
+    var exportTables: [MinitabProjectTable] {
+        var tables = predictionTables
+        let diagnostics = rows.enumerated().compactMap { index, row -> [Cell]? in
+            let conditional = showConditional == false ? nil : row.conditional?.unusualness
+            let marginal = showMarginal == false ? nil : row.marginal.unusualness
+            guard conditional != nil || marginal != nil || !row.newGroups.isEmpty || !row.extrapolated.isEmpty else { return nil }
+            func names(_ items: [String]) -> Cell { items.isEmpty ? .missing : .text(items.joined(separator: ", ")) }
+            return [.number(Double(row.sourceRow ?? index + 1)), names(row.newGroups), names(row.extrapolated),
+                    conditional.map { .text($0.rawValue) } ?? .missing, marginal.map { .text($0.rawValue) } ?? .missing]
+        }
+        if !diagnostics.isEmpty {
+            tables.append(MinitabProjectTable(section: nil, title: "Диагностика прогноза",
+                headers: ["Строка", "Новые группы", "Экстраполяция", "Условный", "Маргинальный"], rows: diagnostics))
+        }
+        return tables
     }
 }

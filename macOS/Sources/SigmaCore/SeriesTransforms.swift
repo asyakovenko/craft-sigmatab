@@ -1,6 +1,50 @@
 import Foundation
 
 public enum SeriesTransforms {
+    static let lagTitle = "Лаги"
+    private static let lagHeaders = ["Исходный ряд", "Номера лагов"]
+    private static let lagMethod = "Параметры MLAG"
+
+    static func lagSettings(_ run: AnalysisRun) -> MinitabProjectTable? {
+        guard run.title == lagTitle, run.inputs.count == run.parameters.count else { return nil }
+        var expected = AnalysisRun(title: lagTitle, worksheet: run.worksheet, worksheetID: run.worksheetID,
+                                   worksheetRevision: run.worksheetRevision, inputs: run.inputs, parameters: run.parameters, metrics: [])
+        expected.id = run.id
+        expected.minitabCommandLines = run.minitabCommandLines
+        expected.minitabSourceColumns = run.minitabSourceColumns
+        expected.minitabGraphCommand = run.minitabGraphCommand
+        guard expected == run else { return nil }
+        var rows: [[Cell]] = []
+        for (name, parameter) in zip(run.inputs, run.parameters) {
+            let prefix = name + " — "
+            guard parameter.hasPrefix(prefix) else { return nil }
+            rows.append([.text(name), .text(String(parameter.dropFirst(prefix.count)))])
+        }
+        let table = MinitabProjectTable(section: nil, title: lagMethod, headers: lagHeaders, rows: rows)
+        return savedLagSettings(in: [table]) == nil ? nil : table
+    }
+
+    static func savedLagSettings(in tables: [MinitabProjectTable]) -> (inputs: [String], parameters: [String])? {
+        guard tables.count == 1, let table = tables.first, table.section == nil,
+              table.title == lagMethod, table.headers == lagHeaders, !table.rows.isEmpty else { return nil }
+        var inputs: [String] = [], parameters: [String] = []
+        var remaining = 2_048
+        for row in table.rows {
+            guard row.count == 2, case .text(let name) = row[0], case .text(let list) = row[1],
+                  !name.isEmpty, list.utf8.count <= remaining * (String(WorkbookReading.maxCells).count + 2) else { return nil }
+            let items = list.components(separatedBy: ", ")
+            guard items.count <= remaining, Set(items).count == items.count,
+                  items.allSatisfy({ item in
+                      guard let lag = Int(item) else { return false }
+                      return (1..<WorkbookReading.maxCells).contains(lag) && String(lag) == item
+                  }) else { return nil }
+            remaining -= items.count
+            inputs.append(name)
+            parameters.append("\(name) — \(list)")
+        }
+        return (inputs, parameters)
+    }
+
     public static func lag(_ source: Column, by count: Int) throws -> Column {
         let rows = try length(source, lag: count)
         let values = Array(repeating: Cell.missing, count: count)

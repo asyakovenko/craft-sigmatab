@@ -3,6 +3,24 @@ import XCTest
 @testable import SigmaCore
 
 final class NormalityTestTests: XCTestCase {
+    func testNormalityIsInvariantWhenMeasurementsShiftTogether() throws {
+        let data = [0.0, 2, 2, 4, 4, 6, 8, 10]
+        for method in NormalityTest.Method.allCases {
+            func fit(_ shift: Double) throws -> NormalProbabilityPlot {
+                let column = Column(id: "C1", name: "Value", kind: .numeric, values: data.map { .number(shift + $0) })
+                return try NormalityTest.fit(column, method: method, scale: .percent, graphTitle: nil,
+                                             probabilities: [], labelsReferenceValues: false, cancellation: {}).plot
+            }
+            let expected = try fit(0)
+            for shift in [-1e16, 1e16] {
+                let actual = try fit(shift)
+                XCTAssertEqual(actual.sigma, expected.sigma, accuracy: 1e-13)
+                XCTAssertEqual(actual.test.statistic, expected.test.statistic, accuracy: 1e-13)
+                XCTAssertEqual(actual.test.pValue, expected.test.pValue, accuracy: 1e-13)
+            }
+        }
+    }
+
     func testNativeProbabilityPlotKeepsConfidenceLimits() throws {
         guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
             throw XCTSkip("MINITAB_SAMPLES is not set")

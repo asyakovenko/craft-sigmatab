@@ -46,6 +46,57 @@ final class SeriesPreparationTests: XCTestCase {
         XCTAssertFalse(restored.isOutdated(restored.runs[0]))
     }
 
+    func testMLAGSettingsSurviveMPXWithoutRecalculatingTheColumns() throws {
+        let names = ["Energy — East", "West"]
+        let columns = names.enumerated().map { index, name in
+            Column(id: "C\(index + 1)", name: name, kind: .numeric, values: [1, 2, 4, 8, 16].map(Cell.number))
+        }
+        let sheet = Worksheet(id: 1, name: "Usage", rowCount: 5, columns: columns)
+        let result = try SessionCommands.execute("""
+            MLAG;
+              ROOT C1;
+              LAGS 3 1;
+              ROOT C2;
+              LAGS 2;
+              NWORKSHEET;
+              TMETHOD.
+            """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        let original = try XCTUnwrap(result.reports.first)
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 1)
+            let saved = try XCTUnwrap(project.runs.first)
+            XCTAssertEqual(saved.inputs, names)
+            XCTAssertEqual(saved.parameters, ["Energy — East — 3, 1", "West — 2"])
+            XCTAssertEqual(saved.parameters, original.parameters)
+            XCTAssertEqual(project.isOutdated(saved), stale)
+            XCTAssertNil(saved.minitabTables)
+            XCTAssertEqual(project.workbook.sheets.last?.columns.map(\.sampleNumbers),
+                           result.workbook.sheets.last?.columns.map(\.sampleNumbers))
+            XCTAssertTrue(try ResultOutputExport.plainText(saved).contains("Energy — East — 3, 1"))
+        }
+    }
+
+    func testLagSettingsDoNotAbsorbUnrelatedOrMalformedTables() {
+        let table = MinitabProjectTable(section: nil, title: "Параметры MLAG", headers: ["Исходный ряд", "Номера лагов"],
+                                        rows: [[.text("Usage"), .text("2, 1")]])
+        XCTAssertEqual(SeriesTransforms.savedLagSettings(in: [table])?.parameters, ["Usage — 2, 1"])
+        XCTAssertNil(SeriesTransforms.savedLagSettings(in: [table, table]))
+        for list in ["", "1, 1", "0", "1, 2.", "3, -1", "1, 2, 1000000"] {
+            let other = MinitabProjectTable(section: nil, title: table.title, headers: table.headers,
+                                            rows: [[.text("Usage"), .text(list)]])
+            XCTAssertNil(SeriesTransforms.savedLagSettings(in: [other]))
+        }
+    }
+
     func testPublishedLagExampleAndWorksheetDestinations() throws {
         let book = try read("UtilityUsage.MWX")
         let sheet = try XCTUnwrap(book.sheets.first)

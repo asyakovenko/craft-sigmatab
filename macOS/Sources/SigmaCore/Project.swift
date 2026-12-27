@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct AnalysisMetric: Codable, Equatable, Sendable {
@@ -391,7 +392,7 @@ public struct AnalysisRun: Codable, Equatable, Identifiable, Sendable {
     public let acceleratedTestPlan: AcceleratedTestPlan.Result?
     public let typeOneGage: TypeOneGage.Result?
     public let gageLinearity: GageLinearity.Result?
-    public let gageRunChart: GageRunChart.Result?
+    public fileprivate(set) var gageRunChart: GageRunChart.Result?
     public let attributeGage: AttributeGage.Result?
     public let attributeAgreement: AttributeAgreement.Result?
     public let decomposition: SeasonalDecomposition.Result?
@@ -642,6 +643,8 @@ public struct SigmaProject: Codable, Equatable, Sendable {
     }
 
     private var version = 1
+    // Version 2 only. Each referenced model lives in the same run's original MPX group.
+    private var embeddedForestDigests: [String: Data]?
     public var workbook: Workbook
     public var runs: [AnalysisRun]
     public var lastDialog: Dialog?
@@ -671,13 +674,80 @@ public struct SigmaProject: Codable, Equatable, Sendable {
     }
 
     public func encode() throws -> Data {
+        try fileContents(protection: nil).data
+    }
+
+    public func fileContents(protection: ProjectFileProtection?) throws -> (data: Data, compatibilityWarning: String?) {
+        let limit = WorkbookReading.maxFile - (protection == nil ? 0 : ProjectFileProtection.overhead)
         let encoder = JSONEncoder()
         encoder.userInfo[BoostingTreeArchive.budgetKey] = BoostingTreeArchive.Budget()
-        let data = try encoder.encode(self)
-        guard data.count <= WorkbookReading.maxFile else {
-            throw SigmaError.invalid("Проект превышает 32 МиБ и не может быть сохранён в этой версии.")
+        do {
+            let data = try encoder.encode(self)
+            try Task.checkCancellation()
+            if data.count <= limit { return (try protection?.seal(data) ?? data, nil) }
         }
-        return data
+
+        let overflow = SigmaError.invalid("Проект превышает 32 МиБ и не может быть сохранён в этой версии.")
+        var compact = self
+        let budget = BoostingTreeArchive.Budget()
+        var digests: [String: Data] = [:]
+        for index in runs.indices {
+            try Task.checkCancellation()
+            let run = runs[index]
+            guard run.storedRandomForestRegression != nil || run.storedTreeNetRegression != nil,
+                  let source = try? Self.embeddedForest(in: run, budget: budget),
+                  source.forest == run.storedRandomForestRegression,
+                  source.treeNet == run.storedTreeNetRegression else { continue }
+            compact.runs[index].storedRandomForestRegression = nil
+            compact.runs[index].storedTreeNetRegression = nil
+            digests[run.id.uuidString] = source.digest
+        }
+        try Task.checkCancellation()
+        guard !digests.isEmpty else { throw overflow }
+        compact.version = 2
+        compact.embeddedForestDigests = digests
+        encoder.userInfo[BoostingTreeArchive.budgetKey] = budget
+        let data = try encoder.encode(compact)
+        guard data.count <= limit else { throw overflow }
+        return (try protection?.seal(data) ?? data,
+                "Проект записан в компактном формате. Для открытия нужна Craft SigmaTab 1.0.0-beta.2 или новее. Версия beta.1 его не откроет.")
+    }
+
+    private static func embeddedForest(in run: AnalysisRun, budget: BoostingTreeArchive.Budget) throws
+        -> (forest: TreeNetRegression.StoredModel?, treeNet: TreeNetRegression.StoredModel?, digest: Data) {
+        guard let command = run.minitabGraphCommand else { throw WorkbookReading.archiveError }
+        try command.validate()
+        let groups = command.members.filter {
+            $0.key.dropFirst(command.prefix.count).wholeMatch(of: #/\/groups\/[0-9]+\/group\.json/#) != nil
+        }
+        guard groups.count == 1, let bytes = groups.first?.value else { throw WorkbookReading.archiveError }
+        let output = try MinitabProjectOutput.decode(bytes, treeBudget: budget)
+        // Both families share a storage type. Only an unambiguous original group can supply the model.
+        let forest = output.randomForestRegression?.result
+        let treeNet = output.treeNetRegression?.result
+        guard !output.damagedSnapshot, (forest == nil) != (treeNet == nil) else {
+            throw WorkbookReading.archiveError
+        }
+        return (forest, treeNet, Data(SHA256.hash(data: bytes)))
+    }
+
+    private mutating func restoreEmbeddedForests(budget: BoostingTreeArchive.Budget) throws {
+        guard version == 2, var digests = embeddedForestDigests, !digests.isEmpty else {
+            throw SigmaError.invalid("Эта версия проекта пока не поддерживается.")
+        }
+        for index in runs.indices {
+            guard let digest = digests.removeValue(forKey: runs[index].id.uuidString) else { continue }
+            let source = try Self.embeddedForest(in: runs[index], budget: budget)
+            guard runs[index].storedRandomForestRegression == nil, runs[index].storedTreeNetRegression == nil,
+                  source.digest == digest else {
+                throw WorkbookReading.archiveError
+            }
+            runs[index].storedRandomForestRegression = source.forest
+            runs[index].storedTreeNetRegression = source.treeNet
+        }
+        guard digests.isEmpty else { throw WorkbookReading.archiveError }
+        version = 1
+        embeddedForestDigests = nil
     }
 
     public func isOutdated(_ run: AnalysisRun) -> Bool {
@@ -692,7 +762,9 @@ public struct SigmaProject: Codable, Equatable, Sendable {
         let decoder = JSONDecoder()
         decoder.userInfo[BoostingTreeArchive.budgetKey] = treeBudget
         var project = try decoder.decode(Self.self, from: data)
-        guard project.version == 1 else { throw SigmaError.invalid("Эта версия проекта пока не поддерживается.") }
+        if project.version != 1 || project.embeddedForestDigests != nil {
+            try project.restoreEmbeddedForests(budget: treeBudget)
+        }
         try Workbook.checkDimensions(project.workbook.sheets)
         // Older duplicates inherited their source matrix UUID. Imported worksheets own their original IDs.
         var matrixIDs = Set(project.workbook.sheets.filter { $0.minitabIdentity != nil }.flatMap { sheet in
@@ -750,6 +822,15 @@ public struct SigmaProject: Codable, Equatable, Sendable {
                   (command.previewVersion ?? 0) < MinitabGraphCommand.currentPreviewVersion else { continue }
             try command.validate()
             let run = project.runs[index]
+            if let pair = command.restoredAliasTables(treeBudget: treeBudget),
+               !pair.contains(where: { run.minitabTables?.contains($0) == true }) {
+                project.runs[index].minitabTables = (run.minitabTables ?? []) + pair
+            }
+            if command.previewVersion == 68 {
+                command.previewVersion = MinitabGraphCommand.currentPreviewVersion
+                project.runs[index].minitabGraphCommand = command
+                continue
+            }
             if run.minitabCommandLines?.first?.split(whereSeparator: { $0.isWhitespace }).first == "NPLOT" {
                 if let tables = command.restoredBinnedTables(for: run, treeBudget: treeBudget) {
                     project.runs[index].minitabTables = tables
@@ -760,7 +841,12 @@ public struct SigmaProject: Codable, Equatable, Sendable {
                 continue
             }
             let source = project.isOutdated(run) ? nil : project.workbook.sheets.first { $0.id == run.worksheetID }
-            let preview = command.rebuildPreview(source: source, treeBudget: treeBudget)
+            let preview = command.rebuildPreview(source: source, treeBudget: treeBudget,
+                                                 columns: run.gageRunChart == nil ? run.minitabSourceColumns : nil,
+                                                 lines: run.minitabCommandLines)
+            if let gage = preview.gage, run.minitabGraphs?.count == 1 {
+                project.runs[index].gageRunChart = gage
+            }
             let historicalMarginal = source == nil && run.minitabGraphs?.contains(where: { $0.marginalHistogram == true && $0.xy != nil }) == true
             if historicalMarginal {
                 if let graphs = run.minitabGraphs, graphs.count == 1,
@@ -867,6 +953,9 @@ public struct SigmaProject: Codable, Equatable, Sendable {
             try run.nonnormalCapability?.validate()
             try run.normalCapability?.validate()
             try run.moodMedian?.validate()
+            try run.oneSampleNonparametric?.validate()
+            try run.rankTest?.validate()
+            try run.friedman?.validate()
             try run.oneWayANOVA?.validate()
             try run.johnson?.validate()
             try run.distributionIdentification?.validate()

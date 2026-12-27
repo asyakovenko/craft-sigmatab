@@ -2,6 +2,64 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testMPXRetainsCapabilityLimitsIntervalsAndSixpack() throws {
+        let values = [1.0, 3, 5, 2, 6, 8, 1, 3, 4, 9, 3, 10].map(Cell.number)
+        let sheet = Worksheet(id: 1, name: "Lots", rowCount: values.count,
+                              columns: [Column(id: "C1", name: "Time", kind: .numeric, values: values)])
+        let result = try SessionCommands.execute("""
+            NPCAPA C1;
+              LSPEC 1;
+              ONECI;
+              CONFIDENCE 90;
+              PERCENT;
+              CAIAGVDA;
+              MPERFORMANCE;
+              NOCHART.
+            NNCAPA C1;
+              EXPONENTIAL;
+              LSPEC 0;
+              LBOUND 1;
+              USPEC 8;
+              ZBENCH.
+            NNSIXPACK C1 1;
+              WEIBULL;
+              USPEC 8.
+            """, workbook: Workbook(name: "Lots", sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, 3)
+        var project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let warning = MinitabProjectWriting.graphSummaryWarning(for: project)
+            XCTAssertTrue(warning?.contains("NNCAPA") == true && warning?.contains("NNSIXPACK") == true)
+            XCTAssertFalse(warning?.contains("NPCAPA") == true)
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, 3)
+            for (saved, original) in zip(project.runs, result.reports) {
+                XCTAssertEqual(saved.nonparametricCapability, original.nonparametricCapability)
+                XCTAssertEqual(saved.nonnormalCapability, original.nonnormalCapability)
+                XCTAssertEqual(saved.inputs, original.inputs)
+                XCTAssertEqual(project.isOutdated(saved), stale)
+                XCTAssertNil(saved.minitabTables)
+                let text = try ResultOutputExport.plainText(saved)
+                if original.nonparametricCapability != nil {
+                    XCTAssertTrue(text.contains("Pnmk"))
+                    XCTAssertTrue(text.contains("Верхняя 90%"))
+                    XCTAssertFalse(text.contains("Нижняя 90%"))
+                } else if original.nonnormalCapability?.sixpack != nil {
+                    XCTAssertTrue(text.contains("AD") && text.contains("Ppk"))
+                } else {
+                    XCTAssertTrue(text.contains("Z.Bench") && text.contains("LSL (граница)"))
+                }
+            }
+        }
+    }
+
     func testFittedPercentileReadoutUsesOriginalUnitsAndRestoredCurves() throws {
         let sheet = Worksheet(id: 1, name: "Measurements", rowCount: 4, columns: [
             Column(id: "C1", name: "Time", kind: .numeric, values: [2, 4, 8, 16].map(Cell.number))

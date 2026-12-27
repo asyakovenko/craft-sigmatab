@@ -409,9 +409,9 @@ final class ResultOutputExportTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: file) }
         try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: reports)).write(to: file)
         let reopened = try XCTUnwrap(WorkbookReading.openProject(file).runs.first)
-        let graph = try XCTUnwrap(reopened.minitabGraphs?.first)
-        XCTAssertEqual(graph.histograms?.first?.panels.first?.bins, run.histogram)
-        XCTAssertTrue(try ResultOutputExport.prepare(reopened, source: .current).contains(.histogramGraph(graph)))
+        XCTAssertEqual(reopened.histogram, run.histogram)
+        XCTAssertEqual(reopened.metrics, run.metrics)
+        XCTAssertTrue(try ResultOutputExport.prepare(reopened, source: .current).contains(.histogram(run.histogram)))
         let malformed = AnalysisRun(title: "Bad", worksheet: "Data", inputs: [], metrics: [], histogram: [.init(lower: 0, upper: 1, count: -1)])
         XCTAssertThrowsError(try ResultOutputExport.prepare(malformed, source: .current))
         let fitted = try SessionCommands.execute("HIST C1;\nDENSITY;\nBAR;\nDISTRIBUTION;\nNORMAL.", workbook: book, sheetID: sheet.id)
@@ -629,7 +629,7 @@ final class ResultOutputExportTests: XCTestCase {
         XCTAssertNil(outcome.issue)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: file) }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: outcome.reports)).write(to: file)
+        try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: outcome.reports)).write(to: file)
         let reopened = try WorkbookReading.openProject(file)
         var run = try XCTUnwrap(reopened.runs.first { $0.minitabGraphs?.first?.timeSeries != nil })
         let graph = try XCTUnwrap(run.minitabGraphs?.first)

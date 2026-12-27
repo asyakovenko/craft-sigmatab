@@ -65,7 +65,7 @@ enum NormalCapabilityDispersion {
                 weights += weight
                 continue
             }
-            let variance = try Statistics.sampleVariance(data, center: Statistics.center(data))
+            let variance = try Statistics.sampleMoments(data).summary.variance
             if method == .pooled {
                 combined += variance * (groupDF / df)
             } else {
@@ -130,7 +130,7 @@ enum NormalCapabilityDispersion {
             }
             if options.scope == .overall {
                 let values = try Statistics.observations(layout.data.map { $0.map(transform) })
-                return try Statistics.sampleVariance(values, center: Statistics.center(values))
+                return try Statistics.sampleMoments(values).summary.variance
             }
             if options.betweenWithin != nil {
                 return try BetweenWithinCapability.estimate(layout, transform: transform, withinMethod: method,

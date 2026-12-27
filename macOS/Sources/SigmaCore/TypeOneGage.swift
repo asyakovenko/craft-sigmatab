@@ -118,10 +118,10 @@ public enum TypeOneGage {
         let data = column.sampleNumbers
         let values = data.compactMap { $0 }
         guard values.count >= 5 else { throw SigmaError.invalid("Нужно не менее пяти измерений одной детали.") }
-        let mean = try Statistics.center(values)
-        let stdev = sqrt(try Statistics.sampleVariance(values, center: mean))
+        let (mean, residual) = try Statistics.sampleCenter(values)
+        let stdev = sqrt(try Statistics.sampleVariance(values, center: mean, residual: residual))
         let study = stdev * options.multiplier
-        let bias = mean - options.reference
+        let bias = (mean - options.reference) + residual
         guard study.isFinite, study > 0 || stdev == 0, bias.isFinite else { throw Statistics.rangeError }
         let test: BiasTest?
         if stdev > 0 && options.testBias {
@@ -172,5 +172,47 @@ public enum TypeOneGage {
                             }, lowerLine: lines.lower, upperLine: lines.upper, vda5: uncertainty)
         try result.validate()
         return result
+    }
+}
+
+extension TypeOneGage.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        let label: String
+        switch options.tolerance {
+        case .width: label = "Ширина допуска"
+        case .lower: label = "Нижний предел LSL"
+        case .upper: label = "Верхний предел USL"
+        }
+        var rows: [[Cell]] = [
+            [.text("Эталон"), .number(options.reference)],
+            [.text(label), .number(options.tolerance.value)],
+            [.text("Доля допуска, %"), .number(options.tolerancePercent)],
+            [.text("Множитель вариации"), .number(options.multiplier)],
+            [.text("Число измерений"), .number(Double(count))],
+            [.text("Пропуски"), .number(Double(values.count - count))],
+            [.text("Среднее"), .number(mean)],
+            [.text("Стандартное отклонение"), .number(standardDeviation)],
+            [.text("Вариация исследования"), .number(studyVariation)],
+            [.text("Смещение"), .number(bias)]
+        ]
+        if let test = biasTest {
+            rows += [[.text("t"), .number(test.statistic)], [.text("p-значение для смещения"), .number(test.probability)]]
+        }
+        if let resolution = options.resolution { rows.append([.text("Разрешение прибора"), .number(resolution)]) }
+        if let resolutionPercent { rows.append([.text("Разрешение относительно допуска, %"), .number(resolutionPercent)]) }
+        if let title = options.graphTitle { rows.append([.text("График"), .text(title)]) }
+        for (key, value) in options.notes.sorted(by: { $0.key < $1.key }) { rows.append([.text(key), .text(value)]) }
+        var tables = [MinitabProjectTable(section: TypeOneGage.title, title: "Измерения и смещение",
+                                          headers: ["Показатель", "Значение"], rows: rows)]
+        if let capability {
+            tables.append(MinitabProjectTable(section: TypeOneGage.title, title: "Пригодность прибора",
+                                              headers: ["Показатель", "Значение"], rows: [
+                [.text("Cg"), .number(capability.cg)], [.text("Cgk"), .number(capability.cgk)],
+                [.text("%Var · повторяемость"), capability.repeatabilityPercent.map(Cell.number) ?? .missing],
+                [.text("%Var · повторяемость и смещение"), capability.repeatabilityAndBiasPercent.map(Cell.number) ?? .missing]
+            ]))
+        }
+        if let vda5 { tables += vda5.exportTables(section: TypeOneGage.title) }
+        return tables
     }
 }

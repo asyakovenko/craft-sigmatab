@@ -12,6 +12,20 @@ public enum RankTests {
     public struct Test: Codable, Equatable, Sendable {
         public let statistic: Double
         public let p: Double
+
+        var isValid: Bool { statistic.isFinite && statistic >= 0 && (0...1).contains(p) }
+
+        func table(statisticLabel: String, df: Int?, adjusted: Test?) -> MinitabProjectTable {
+            func row(_ name: String, _ test: Test) -> [Cell] {
+                var cells: [Cell] = [.text(name)]
+                if let df { cells.append(.number(Double(df))) }
+                return cells + [.number(test.statistic), .number(test.p)]
+            }
+            var rows = [row("Без поправки на совпадения", self)]
+            if let adjusted { rows.append(row("С поправкой на совпадения", adjusted)) }
+            return MinitabProjectTable(section: nil, title: "Проверка гипотезы",
+                                       headers: ["Метод"] + (df == nil ? [] : ["DF"]) + [statisticLabel, "p-value"], rows: rows)
+        }
     }
 
     public struct Shift: Codable, Equatable, Sendable {
@@ -28,6 +42,60 @@ public enum RankTests {
         public let adjusted: Test?
         public let df: Int?
         public let shift: Shift?
+
+        func validate() throws {
+            let invalid = SigmaError.invalid("Повреждён сохранённый результат рангового критерия.")
+            let limit = WorkbookReading.maxCells
+            guard (2...limit).contains(groups.count), (0...limit).contains(missing),
+                  test.isValid, adjusted?.isValid ?? true else { throw invalid }
+            var count = 0
+            for group in groups {
+                guard group.count > 0, group.count <= limit - count, group.median.isFinite,
+                      group.averageRank.isFinite, group.averageRank >= 1 else { throw invalid }
+                count += group.count
+            }
+            guard groups.allSatisfy({ $0.averageRank <= Double(count) }) else { throw invalid }
+            if let shift {
+                guard df == nil, groups.count == 2, groups.allSatisfy({ $0.count >= 2 && $0.z == nil }),
+                      shift.estimate.isFinite, (0...1).contains(shift.achievedConfidence),
+                      shift.lower != nil || shift.upper != nil,
+                      shift.lower.map({ $0.isFinite && $0 <= shift.estimate }) ?? true,
+                      shift.upper.map({ $0.isFinite && $0 >= shift.estimate }) ?? true else { throw invalid }
+            } else {
+                guard df == groups.count - 1, groups.allSatisfy({ $0.z?.isFinite == true }) else { throw invalid }
+            }
+        }
+
+        var exportTables: [MinitabProjectTable] {
+            var rows = groups.map { group -> [Cell] in
+                var row: [Cell] = [.text(group.name), .number(Double(group.count)), .number(group.median)]
+                if let z = group.z { row += [.number(group.averageRank), .number(z)] }
+                return row
+            }
+            if df != nil {
+                let count = groups.reduce(0.0) { $0 + Double($1.count) }
+                rows.append([.text("Всего"), .number(count), .missing, .number((count + 1) / 2), .missing])
+            }
+            var tables = [MinitabProjectTable(section: nil, title: "Выборки",
+                                              headers: ["Группа", "N", "Медиана"] + (df == nil ? [] : ["Средний ранг", "Z"]),
+                                              rows: rows)]
+            if let shift {
+                tables.append(MinitabProjectTable(section: nil, title: "Оценка сдвига",
+                    headers: ["Оценка Ходжеса–Лемана", "Нижняя граница", "Верхняя граница", "Достигнутое доверие"],
+                    rows: [[.number(shift.estimate), shift.lower.map(Cell.number) ?? .missing,
+                            shift.upper.map(Cell.number) ?? .missing, .number(shift.achievedConfidence)]]))
+            }
+            tables.append(test.table(statisticLabel: df == nil ? "W" : "H", df: df, adjusted: adjusted))
+            var notes: [[Cell]] = []
+            if missing > 0 { notes.append([.text("Пропущено наблюдений \(missing)")]) }
+            if df != nil, groups.contains(where: { $0.count < 5 }) {
+                notes.append([.text("При размере группы меньше 5 приближение χ² может быть неточным.")])
+            }
+            if !notes.isEmpty {
+                tables.append(MinitabProjectTable(section: nil, title: nil, headers: ["Примечание"], rows: notes))
+            }
+            return tables
+        }
     }
 
     public static func mannWhitney(_ first: Column, _ second: Column, confidence: Double = 0.95,

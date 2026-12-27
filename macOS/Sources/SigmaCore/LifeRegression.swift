@@ -194,6 +194,37 @@ public enum LifeRegression {
             }
         }
 
+        var exportTables: [MinitabProjectTable] {
+            func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+            func values(_ estimate: Estimate?) -> [Cell] {
+                [number(estimate?.value), number(estimate?.standardError), number(estimate?.lower), number(estimate?.upper)]
+            }
+            let section = options.acceleration?.specializedAnalysis == true ? acceleratedTitle : title
+            let headers = ["Оценка", "SE", "Нижняя граница", "Верхняя граница"]
+            let totals = [counts.exact, counts.right, counts.left, counts.interval, excluded].map { Cell.number(Double($0)) }
+            var tables = [
+                MinitabProjectTable(section: section, title: "Цензурирование",
+                                    headers: ["Точные отказы", "Правое", "Левое", "Интервальное", "Исключено", "LogLikelihood"],
+                                    rows: [totals + [.number(logLikelihood)]]),
+                MinitabProjectTable(section: section, title: "Коэффициенты", headers: ["Член"] + headers + ["Z", "p"],
+                                    rows: coefficients.map { [.text($0.name)] + values($0.estimate) + [number($0.z), number($0.p)] })
+            ]
+            if !tests.isEmpty { tables.append(.chiSquare(tests, section: section)) }
+            let names = predictors.map(\.name)
+            if !percentiles.isEmpty {
+                tables.append(.init(section: section, title: "Процентили срока службы", headers: names + ["Процент"] + headers,
+                                    rows: percentiles.map { $0.profile + [.number($0.at)] + values($0.estimate) }))
+            }
+            if !probabilities.isEmpty {
+                let failure = options.failureProbabilities
+                tables.append(.init(section: section, title: failure ? "Вероятность отказа" : "Вероятность выживания",
+                                    headers: names + ["Время"] + headers, rows: probabilities.map {
+                    $0.profile + [.number($0.at)] + values(failure ? $0.estimate : $0.survival)
+                }))
+            }
+            return tables
+        }
+
         func validate() throws {
             guard options.valid, (1...WorkbookReading.maxCells).contains(sourceRows), logLikelihood.isFinite,
                   (accelerationPlots?.validate(predictorCount: predictors.count) ?? true),

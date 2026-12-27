@@ -4,19 +4,6 @@ import SigmaCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-extension ReliabilityDistributionID.Model {
-    var reliabilityParameterLabels: [String] {
-        switch self {
-        case .weibull: ["Форма", "Масштаб"]
-        case .shiftedWeibull: ["Форма", "Масштаб", "Порог"]
-        case .exponential: ["Масштаб"]
-        case .shiftedExponential: ["Масштаб", "Порог"]
-        case .shiftedLognormal, .shiftedLoglogistic: ["Положение", "Масштаб", "Порог"]
-        default: ["Положение", "Масштаб"]
-        }
-    }
-}
-
 struct ReliabilityDistributionIDFields: View {
     typealias Analysis = ReliabilityDistributionID
 

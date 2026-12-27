@@ -41,7 +41,32 @@ final class LinearRegressionTests: XCTestCase {
         XCTAssertEqual(try reopened.runs.first?.regression?.model.predict([.number(35), .number(34), .number(16)]), result)
     }
 
-    func testStoredThermalModelsRoundTripThroughMWXAndMPX() throws {
+    func testArchivedFitDoesNotReplaceActiveWorksheetModelOnResave() throws {
+        let csv = "X,Y,Z\n1,4,0\n2,6,1\n3,7,0\n4,10,2\n5,12,1\n6,11,0\n"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Study")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        func fit(_ id: String) throws -> AnalysisRun {
+            let command = "REGRESS;\nRESPONSE C2;\nCONTINUOUS \(id);\nTERMS \(id)."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: sheet.id)
+            return try XCTUnwrap(result.reports.first)
+        }
+        let current = try fit("C1")
+        let next = try fit("C3")
+        var snapshot = next
+        snapshot.minitabGraphCommand = .init(prefix: "commands/1", metadata: Data(), members: [:])
+        func selected(_ runs: [AnalysisRun]) throws -> [UUID] {
+            var ids: [UUID] = []
+            _ = try MinitabModelWriting.graph(runs, sheet: sheet, uri: "/sheets/1/sheet") { run, _ in
+                ids.append(run.id)
+            }
+            return ids
+        }
+        XCTAssertEqual(try selected([current, snapshot]), [current.id])
+        XCTAssertEqual(try selected([snapshot]), [snapshot.id])
+        XCTAssertEqual(try selected([current, next]), [next.id])
+    }
+
+    func testStoredThermalModelsSurviveSigmaTabAndBlockNativeExport() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_REGRESSION_SAMPLES"] else {
             throw XCTSkip("MINITAB_REGRESSION_SAMPLES is not set")
         }
@@ -67,17 +92,21 @@ final class LinearRegressionTests: XCTestCase {
             try data.write(to: path)
             return try WorkbookReading.openProject(path)
         }
-        let worksheet = try reopen(MinitabWorksheetWriting.encode(sheet, runs: project.runs), suffix: "mwx")
-        XCTAssertEqual(worksheet.runs.compactMap(\.minitabLinearRegressionRecord), records)
-        XCTAssertEqual(worksheet.runs.compactMap(\.storedLinearRegression), original)
+        XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet, runs: project.runs)) {
+            XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+        }
+        let worksheet = try roundTripLinearRecords(project.runs, in: sheet)
+        XCTAssertEqual(worksheet.compactMap(\.minitabLinearRegressionRecord), records)
+        XCTAssertEqual(worksheet.compactMap(\.storedLinearRegression), original)
 
         _ = try project.workbook.addSheet(name: "Первый лист")
         project.workbook.sheets.swapAt(0, 1)
-        let exported = try reopen(MinitabProjectWriting.encode(project), suffix: "mpx")
-        XCTAssertEqual(exported.runs.map(\.title), project.runs.map(\.title))
-        let resaved = try reopen(MinitabProjectWriting.encode(exported), suffix: "mpx")
-        XCTAssertEqual(resaved.runs.map(\.title), project.runs.map(\.title))
-        XCTAssertEqual(exported.runs.filter { $0.storedLinearRegression != nil }.map(\.worksheetID), [1, 1])
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(project)) {
+            XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+        }
+        let exported = try SigmaProject.decode(project.encode())
+        XCTAssertEqual(try SigmaProject.decode(exported.encode()), project)
+        XCTAssertEqual(exported.runs.filter { $0.storedLinearRegression != nil }.map(\.worksheetID), [sheet.id, sheet.id])
         XCTAssertEqual(exported.runs.compactMap(\.minitabLinearRegressionRecord), records)
         project.workbook.sheets[1].dataRevision = UUID()
         let stale = try reopen(MinitabProjectWriting.encode(project), suffix: "mpx")
@@ -88,8 +117,11 @@ final class LinearRegressionTests: XCTestCase {
                                            additionalTerms: [.init(["C3", "C4"])])
         let run = AnalysisRun(title: "Регрессия", worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: ["Insolation"], metrics: [], regression: fit)
-        let calculated = try reopen(MinitabWorksheetWriting.encode(sheet, runs: [run]), suffix: "mwx")
-        let model = try XCTUnwrap(calculated.runs.first?.storedLinearRegression)
+        XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet, runs: [run])) {
+            XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+        }
+        let calculated = try roundTripLinearRecords([run], in: sheet)
+        let model = try XCTUnwrap(calculated.first?.storedLinearRegression)
         let forecast = try model.predict(point)
         XCTAssertEqual(forecast.value, try fit.model.predict(point).value, accuracy: 1e-8)
         XCTAssertEqual(forecast.meanUpper, try fit.model.predict(point).meanUpper, accuracy: 1e-8)
@@ -292,11 +324,12 @@ final class LinearRegressionTests: XCTestCase {
         let project = SigmaProject(workbook: outcome.workbook, runs: outcome.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
 
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
-        defer { try? FileManager.default.removeItem(at: path) }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: workbook, runs: [outcome.reports[4]])).write(to: path)
-        let reopened = try WorkbookReading.openProject(path)
-        let exported = try XCTUnwrap(reopened.runs.compactMap(\.storedLinearRegression).first)
+        let selection = SigmaProject(workbook: workbook, runs: [outcome.reports[4]])
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(selection)) {
+            XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+        }
+        let reopened = try roundTripLinearRecords(selection.runs, in: workbook.sheets[0])
+        let exported = try XCTUnwrap(reopened.compactMap(\.storedLinearRegression).first)
         XCTAssertEqual(exported.predictors.map(\.id), ["C1", "C2", "C3"])
         XCTAssertEqual(try exported.predict([6, 6, 150].map(Cell.number)).value, 3.45343106976479, accuracy: 1e-10)
     }
@@ -518,7 +551,7 @@ final class LinearRegressionTests: XCTestCase {
         let project = SigmaProject(workbook: saved.workbook, runs: saved.reports)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: file) }
-        try MinitabProjectWriting.encode(project).write(to: file)
+        try writeHistoricalReport(project, to: file)
         let fromMPX = try WorkbookReading.openProject(file)
         for restored in [try SigmaProject.decode(project.encode()), fromMPX] {
             let sheetID = try XCTUnwrap(restored.workbook.sheets.first?.id)
@@ -611,7 +644,7 @@ final class LinearRegressionTests: XCTestCase {
         XCTAssertNil(saved.issue)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: file) }
-        try MinitabProjectWriting.encode(.init(workbook: saved.workbook, runs: saved.reports)).write(to: file)
+        try writeHistoricalReport(.init(workbook: saved.workbook, runs: saved.reports), to: file)
         let restored = try WorkbookReading.openProject(file)
         let sheetID = try XCTUnwrap(restored.workbook.sheets.first?.id)
         let savedModel = try XCTUnwrap(restored.runs.first { $0.automaticRegressionObjectID == 1 })
@@ -873,4 +906,31 @@ final class LinearRegressionTests: XCTestCase {
         func find(_ label: String) throws -> Column { try XCTUnwrap(columns.first { $0.name == label }, label) }
         return try LinearRegression.fit(response: find(response), predictors: predictors.map(find))
     }
+}
+
+// Test the independent report snapshot in MPX after the worksheet model becomes stale.
+func writeHistoricalReport(_ project: SigmaProject, to file: URL) throws {
+    XCTAssertThrowsError(try MinitabProjectWriting.encode(project)) {
+        XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+    }
+    var historical = project
+    historical.workbook.sheets[0].dataRevision = UUID()
+    try MinitabProjectWriting.encode(historical).write(to: file)
+}
+
+
+// Exercise the native model codec in memory without delivering an unsafe worksheet to Minitab.
+func roundTripLinearRecords(_ runs: [AnalysisRun], in sheet: Worksheet,
+                            restoringInto destination: Worksheet? = nil) throws -> [AnalysisRun] {
+    var records: [[String: Any]] = []
+    _ = try MinitabModelWriting.graph(runs, sheet: sheet, uri: "/sheets/1/sheet") { _, record in
+        if record["ModelType"] as? Int == 5 { records.append(record) }
+    }
+    records.reverse()
+    let bytes = try JSONSerialization.data(withJSONObject: records)
+    let entries = try JSONDecoder().decode([MinitabStoredModel.Entry].self, from: bytes)
+    let restored = MinitabStoredModel.restore(entries.map { ($0, 5) }, objects: entries, sheetURI: "sheets/1/sheet",
+                                             worksheet: destination ?? sheet, archive: records)
+    XCTAssertEqual(restored.count, records.count)
+    return restored
 }

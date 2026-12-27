@@ -175,3 +175,38 @@ public enum ItemAnalysis {
         return result
     }
 }
+
+extension ItemAnalysis.Result {
+    var exportTables: [MinitabProjectTable] {
+        func number(_ x: Double?) -> Cell { x.map(Cell.number) ?? .missing }
+        var settings: [[Cell]] = [
+            [.text("Наблюдения"), .number(Double(count))], [.text("Пропущено строк"), .number(Double(excluded))],
+            [.text("Пункты"), .number(Double(variables.count))], [.text("Стандартизация"), .text(standardized ? "Да" : "Нет")]
+        ]
+        if sections.contains(.alpha) { settings.append([.text("Альфа Кронбаха"), number(alpha)]) }
+        var tables = [MinitabProjectTable(section: nil, title: "Согласованность шкалы",
+                                           headers: ["Показатель", "Значение"], rows: settings)]
+        if sections.contains(.summary) {
+            let items = Array(zip(variables, summaries)) + [("Сумма", total)]
+            let rows: [[Cell]] = items.map { [.text($0.0), .number(Double(count)), .number($0.1.mean), .number($0.1.deviation)] }
+            tables.append(.init(section: nil, title: "Пункты и сумма",
+                                headers: ["Пункт", "N", "Среднее", "Ст. отклонение"], rows: rows))
+        }
+        if sections.contains(.omitted) {
+            let rows: [[Cell]] = zip(variables, omissions).map { name, item in
+                [.text(name), .number(item.summary.mean), .number(item.summary.deviation),
+                 number(item.adjustedCorrelation), number(item.multipleRSquared), number(item.alpha)]
+            }
+            tables.append(.init(section: nil, title: "Исключение одного пункта",
+                                headers: ["Исключённый пункт", "Ср. суммы", "Ст. откл.", "r с остальными", "Множ. R²", "α"], rows: rows))
+        }
+        for correlated in [true, false] where sections.contains(correlated ? .correlation : .covariance) {
+            let rows = variables.indices.map { i in
+                [Cell.text(variables[i])] + (correlated ? correlation[i].map(number) : covariance[i].map(Cell.number))
+            }
+            tables.append(.init(section: nil, title: correlated ? "Корреляционная матрица" : "Ковариационная матрица",
+                                headers: ["Пункт"] + variables, rows: rows))
+        }
+        return tables
+    }
+}

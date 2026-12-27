@@ -3,6 +3,48 @@ import ZIPFoundation
 @testable import SigmaCore
 
 final class TimeSeriesPlotTests: XCTestCase {
+    func testMPXRetainsCalendarSeriesSmoothingAndSecondaryAxisAsTables() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let base = URL(fileURLWithPath: root).appendingPathComponent("20261125-analysis-components/time-series-plot")
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: path) }
+        for sample in ["Irregular-months", "Seasonal-dialog", "Seasonal-months", "StockPrice-verified",
+                       "smoothing-and-axes/StockPrice-lowess", "smoothing-and-axes/TwoAxes-verified"] {
+            var project = try WorkbookReading.openProject(base.appendingPathComponent(sample + ".sigmatab"))
+            let plots = project.runs.compactMap(\.timeSeriesPlot)
+            XCTAssertFalse(plots.isEmpty)
+            XCTAssertThrowsError(try MinitabProjectWriting.archiveContents(project, legacyGraphLinks: true))
+            for stale in [false, true] {
+                if stale { project.workbook.sheets[0].dataRevision = UUID() }
+                do { try MinitabProjectWriting.validateExport(project) }
+                catch { XCTFail("\(sample) · \(error.localizedDescription)"); break }
+                let file = try MinitabProjectWriting.fileContents(project)
+                XCTAssertNil(file.compatibilityWarning)
+                try file.data.write(to: path)
+                project = try WorkbookReading.openProject(path)
+                XCTAssertEqual(project.runs.compactMap(\.timeSeriesPlot), plots, sample)
+                for run in project.runs {
+                    XCTAssertEqual(project.isOutdated(run), stale)
+                    XCTAssertNil(run.minitabTables)
+                    XCTAssertFalse(run.minitabGraphCommand?.members.keys.contains { $0.hasSuffix("/graph.json") } == true)
+                }
+            }
+        }
+    }
+
+    func testSummaryKeepsBeta2StampedColumnLayout() throws {
+        let workbook = try DelimitedWorkbook.read(Data("Y,Month\n1,Jan\n2,Feb\n3,Mar\n".utf8), name: "Months")
+        let command = try SessionCommands.execute("TSPLOT C1;\n STAMP C2.", workbook: workbook, sheetID: workbook.sheets[0].id)
+        let report = try XCTUnwrap(command.reports.first)
+        let summary = try MinitabProjectOutput.GraphSummary(report)
+        var tables: [MinitabProjectTable] = []
+        try summary.appendTables(to: &tables)
+        XCTAssertEqual(tables.first?.headers, ["Строка", "Y"])
+        XCTAssertEqual(summary.series?.options.timeAxis.scale?.labels(for: 2), ["Feb"])
+    }
+
     private func commandText(_ mini: [String: Any], _ subcommands: [[String: Any]]) throws -> String {
         try XCTUnwrap(mini["CompleteCmnd"] as? String) + subcommands.flatMap { item in
             [item["CompleteCmnd"] as? String] + ((item["SubCmnds"] as? [[String: Any]]) ?? []).map { $0["CompleteCmnd"] as? String }
@@ -31,7 +73,7 @@ final class TimeSeriesPlotTests: XCTestCase {
             XCTAssertEqual(native.runs.first?.timeSeriesPlot, run.timeSeriesPlot, verb)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
             defer { try? FileManager.default.removeItem(at: url) }
-            try MinitabProjectWriting.encode(native).write(to: url)
+            try checkedLegacyGraphFixture(native).write(to: url)
             let restored = try XCTUnwrap(WorkbookReading.openProject(url).runs.first)
             XCTAssertEqual(restored.minitabSourceColumns, run.minitabSourceColumns, verb)
             if verb == "ARGRAPH" {
@@ -100,7 +142,7 @@ final class TimeSeriesPlotTests: XCTestCase {
             XCTAssertEqual(original.facets.first?.rows, [0, 2, 4])
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
             defer { try? FileManager.default.removeItem(at: url) }
-            try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [run])).write(to: url)
+            try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: [run])).write(to: url)
             let restored = try XCTUnwrap(WorkbookReading.openProject(url).runs.first)
             XCTAssertEqual(restored.timeSeriesPlot, original, clauses)
             XCTAssertFalse(restored.minitabTables?.contains { $0.title == "Страты временного ряда" } ?? false)
@@ -176,7 +218,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         let project = SigmaProject(workbook: book, runs: execution.reports)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: url) }
-        try MinitabProjectWriting.encode(project).write(to: url)
+        try checkedLegacyGraphFixture(project).write(to: url)
         let restored = try XCTUnwrap(WorkbookReading.openProject(url).runs.first)
         let native = try XCTUnwrap(restored.minitabGraphs?.first?.timeSeries)
         XCTAssertEqual(native.values.count, count - 1)
@@ -211,7 +253,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         XCTAssertNil(execution.issue)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: url) }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: execution.reports)).write(to: url)
+        try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: execution.reports)).write(to: url)
         let restored = try XCTUnwrap(WorkbookReading.openProject(url).runs.first)
         let native = try XCTUnwrap(restored.minitabGraphs?.first?.timeSeries)
         XCTAssertEqual(native.sourceRows?.count, count / 2)
@@ -230,7 +272,7 @@ final class TimeSeriesPlotTests: XCTestCase {
             XCTAssertNil(original.issue, selection)
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
             defer { try? FileManager.default.removeItem(at: url) }
-            try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: original.reports)).write(to: url)
+            try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: original.reports)).write(to: url)
             let restored = try XCTUnwrap(WorkbookReading.openProject(url).runs.first)
             let command = try XCTUnwrap(restored.minitabGraphCommand)
             let data = try XCTUnwrap(command.members.first { $0.key.hasSuffix("/graph.json") }?.value)
@@ -264,7 +306,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         XCTAssertNil(run.issue)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: url) }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: run.reports)).write(to: url)
+        try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: run.reports)).write(to: url)
         let restored = try XCTUnwrap(WorkbookReading.openProject(url).runs.first)
         XCTAssertEqual(restored.timeSeriesPlot, run.reports.first?.timeSeriesPlot)
         let native = try XCTUnwrap(restored.minitabGraphs?.first?.timeSeries)
@@ -314,7 +356,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         let output = ProcessInfo.processInfo.environment["SIGMATAB_TS_MATCHED_MPX"].map { URL(fileURLWithPath: $0) }
         let url = output ?? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { if output == nil { try? FileManager.default.removeItem(at: url) } }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: result.reports)).write(to: url, options: .withoutOverwriting)
+        try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: result.reports)).write(to: url, options: .withoutOverwriting)
         let restored = try WorkbookReading.openProject(url)
         let plot = try XCTUnwrap(restored.runs.flatMap { $0.minitabGraphs ?? [] }.compactMap(\.timeSeries).first)
         XCTAssertEqual(referencePlot.values, [1, 3, 5, 7, 9])
@@ -326,6 +368,7 @@ final class TimeSeriesPlotTests: XCTestCase {
     func testFullIndexedSeriesNeedsMatchingSourceAndCompleteRows() throws {
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Fixtures/TimeSeriesGapsExclude.mpx")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: fixture.path), "Optional local Minitab fixture TimeSeriesGapsExclude.mpx is unavailable")
         let project = try WorkbookReading.openProject(fixture)
         var sheet = try XCTUnwrap(project.workbook.sheets.first)
         let path = "commands/1/figures/2/figure"
@@ -427,7 +470,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         XCTAssertNil(execution.issue)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: url) }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: execution.reports)).write(to: url)
+        try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: execution.reports)).write(to: url)
         let restored = try WorkbookReading.openProject(url)
         let graph = try XCTUnwrap(restored.runs.first?.minitabGraphs?.first?.timeSeries)
         XCTAssertEqual(graph.values, [1, 2, 4, 5])
@@ -693,11 +736,12 @@ final class TimeSeriesPlotTests: XCTestCase {
         XCTAssertEqual(exported, graph)
         let project = SigmaProject(workbook: run.workbook, runs: run.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
-        XCTAssertThrowsError(try MinitabProjectWriting.validateExport(project))
+        XCTAssertNoThrow(try MinitabProjectWriting.validateExport(project))
+        XCTAssertThrowsError(try MinitabProjectWriting.archiveContents(project, legacyGraphLinks: true))
         let separate = SigmaProject(workbook: book, runs: [try XCTUnwrap(run.reports.last)])
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: url) }
-        try MinitabProjectWriting.encode(separate).write(to: url)
+        try checkedLegacyGraphFixture(separate).write(to: url)
         let reopened = try WorkbookReading.openProject(url)
         let lines = reopened.runs.flatMap { $0.minitabGraphs ?? [] }.compactMap(\.timeSeries)
         XCTAssertEqual(lines.map(\.valueAxis), graph.series.map(\.name))
@@ -710,7 +754,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         options.timeAxis.scale = .stamps([dates])
         options.connect = false
         let stamped = try TimeSeriesPlot.build([sheet.columns[0]], options: options).report(in: sheet)
-        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [stamped])).write(to: url)
+        try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: [stamped])).write(to: url)
         let dated = try XCTUnwrap(WorkbookReading.openProject(url).runs.first?.minitabGraphs?.first?.timeSeries)
         XCTAssertEqual(dated.stamps, dates.values.map { dates.displayText(for: $0) })
         XCTAssertFalse(dated.connected)
@@ -723,7 +767,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         ] {
             options.timeAxis.scale = .stamps([mark])
             let run = try TimeSeriesPlot.build([sheet.columns[0]], options: options).report(in: sheet)
-            try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [run])).write(to: url)
+            try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: [run])).write(to: url)
             let imported = try XCTUnwrap(WorkbookReading.openProject(url).runs.first?.minitabGraphs?.first?.timeSeries)
             XCTAssertEqual(imported.timeAxis, mark.name)
             XCTAssertEqual(imported.stamps, mark.values.map { mark.displayText(for: $0) })
@@ -733,7 +777,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         for stamps in [[shift, dates], [dates, sheet.columns[1], shift]] {
             options.timeAxis.scale = .stamps(stamps)
             let run = try TimeSeriesPlot.build([sheet.columns[0]], options: options).report(in: sheet)
-            try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [run])).write(to: url)
+            try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: [run])).write(to: url)
             let restored = try WorkbookReading.openProject(url)
             let imported = try XCTUnwrap(restored.runs.first?.minitabGraphs?.first?.timeSeries)
             let command = try XCTUnwrap(restored.runs.first?.minitabGraphCommand)
@@ -774,7 +818,7 @@ final class TimeSeriesPlotTests: XCTestCase {
         let original = try XCTUnwrap(run.reports.first?.timeSeriesPlot)
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: url) }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: run.reports)).write(to: url)
+        try checkedLegacyGraphFixture(SigmaProject(workbook: book, runs: run.reports)).write(to: url)
         let restored = try WorkbookReading.openProject(url)
         let graph = try XCTUnwrap(restored.runs.first?.minitabGraphs?.first?.timeSeries)
         XCTAssertEqual(graph.timeAxis, "Момент \"А\"")

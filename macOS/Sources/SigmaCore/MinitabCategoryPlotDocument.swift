@@ -61,6 +61,12 @@ struct MinitabCategoryPlotDocument: Decodable {
         let BlockSize: Int
         let Blocks: [UInt8]
 
+        func worksheetIndices(in count: Int) -> [Int]? {
+            // Minitab can omit the bitmap for a contiguous prefix of the worksheet.
+            guard RowCt <= count else { return nil }
+            return indices(in: UseAllRows ? RowCt : count, allowingAllRows: true)
+        }
+
         func indices(in count: Int, allowingAllRows: Bool = false) -> [Int]? {
             guard ClassId == 433, RowCt >= 0, RowCt <= count else { return nil }
             if RowCt == 0 { return [] }
@@ -309,24 +315,116 @@ struct MinitabCategoryPlotDocument: Decodable {
         let FigureState: State?
     }
 
-    struct MainEffects: Decodable {
-        private struct Panel: Decodable {
-            struct FrameData: Decodable {
-                struct Reference: Decodable {
-                    struct State: Decodable {
-                        struct Position: Decodable { let Value: Double }
-                        let ReferencePos: Position
-                    }
-                    let ReferenceState: State
+    private struct ReferencePanel: Decodable {
+        struct FrameData: Decodable {
+            struct Reference: Decodable {
+                struct State: Decodable {
+                    struct Position: Decodable { let Value: Double }
+                    let ReferencePos: Position
                 }
-                let YReference: [Reference]
+                let ReferenceState: State
             }
-            let Frame: FrameData
-            let PanelLabel: FigureStorage.Panel.Label
-            let GraphModels: [Int]
+            let YReference: [Reference]
         }
+        let Frame: FrameData
+        let PanelLabel: FigureStorage.Panel.Label
+        let GraphModels: [Int]
+    }
+
+    // Validate the saved layout and literal options without executing project commands.
+    struct Gage: Decodable {
+        private struct Body: Decodable {
+            struct Group: Decodable {
+                struct Figure: Decodable {
+                    let Panels: [ReferencePanel]
+                    let GraphModels: [GraphModel]
+                }
+                let HelpHome: Int
+                let Figures: [Figure]
+            }
+            struct Sheet: Decodable { let Columns: [FigureStorage.Column] }
+            let FigureList: [Group]
+            let Graphsheets: [Sheet]
+        }
+        private let Graph: Body
+
+        static func restore(_ bytes: Data, path: String, lines: [String], source: Worksheet?,
+                            columns: [String]) -> GageRunChart.Result? {
+            guard let source, (3...4).contains(columns.count),
+                  lines.count == columns.count + 1 || lines.count == columns.count + 2,
+                  let main = try? SessionSyntax.read(lines[0][...], number: 1),
+                  main.verb == "RNGAGE", main.tokens.count == 1, !main.tokens[0].quoted, main.ending == .subcommand
+            else { return nil }
+            var inputs: [Column] = []
+            let roles = ["PARTS", "OPERS", "RESPONSE", "TRIALS"].prefix(columns.count)
+            for (i, verb) in roles.enumerated() {
+                guard let line = try? SessionSyntax.read(lines[i + 1][...], number: i + 2),
+                      line.verb == verb, line.tokens.count == 2, !line.tokens[0].quoted,
+                      line.ending == (i + 2 == lines.count ? .period : .subcommand),
+                      let input = try? SessionCommands.column(line.tokens[1], in: source),
+                      columns.contains(input.id) else { return nil }
+                inputs.append(input)
+            }
+            var options = GageRunChart.Options()
+            if lines.count == columns.count + 2 {
+                guard let line = try? SessionSyntax.read(lines[lines.count - 1][...], number: lines.count),
+                      line.verb == "MU", line.tokens.count == 2, !line.tokens[0].quoted, line.ending == .period,
+                      let mean = line.tokens[1].number, mean.isFinite, abs(mean) != WorkbookReading.minitabMissingNumber
+                else { return nil }
+                options.historicalMean = mean
+            }
+            // DependentColumns is unordered. Roles come from the validated clauses.
+            guard Set(inputs.map(\.id)) == Set(columns) else { return nil }
+            let rowCount = inputs[2].dataRowCount
+            guard let graph = try? JSONDecoder().decode(Self.self, from: bytes).Graph,
+                  graph.FigureList.count == 1, let group = graph.FigureList.first, group.HelpHome == 121050,
+                  group.Figures.count == 1, let figure = group.Figures.first,
+                  graph.Graphsheets.count == 1, let data = graph.Graphsheets.first?.Columns, data.count == 1,
+                  data[0].WorksheetVarBody.name == inputs[2].name, let y = data[0].values.NumericData,
+                  // With unequal repetitions Minitab can append a missing Y at the final X slot.
+                  y.count == rowCount || (y.count == rowCount + 1 && y.last == WorkbookReading.minitabMissingNumber),
+                  case .embedded(let axis) = figure.GraphModels.first?.XCol?.variable?.WorksheetVarBody,
+                  axis.name == inputs[1].name, let x = axis.VarData.VarDataBody.NumericData, x.count == y.count,
+                  let labels = axis.numericLabels,
+                  let chart = try? GageRunChart.fit(parts: inputs[0], operators: inputs[1], measurements: inputs[2],
+                                                    trials: inputs.count == 4 ? inputs[3] : nil, options: options),
+                  figure.Panels.count == chart.panels.count, figure.GraphModels.count == chart.panels.count
+            else { return nil }
+
+            let root = "/" + path + "/Graph/"
+            let horizontal = root + "FigureList/0/Figures/0/GraphModels/0/XCol/WorksheetVar/WorksheetVarBody"
+            let vertical = root + "Graphsheets/0/Columns/0/WorksheetVarBody"
+            for (i, part) in chart.panels.enumerated() {
+                let panel = figure.Panels[i], model = figure.GraphModels[i]
+                guard panel.GraphModels == [i], panel.PanelLabel.PanelLabel == part.id.text,
+                      panel.Frame.YReference.count == 1,
+                      let center = panel.Frame.YReference.first?.ReferenceState.ReferencePos.Value,
+                      abs(center - chart.center) <= 1e-13 * max(1, abs(chart.center)),
+                      model.ClassId == 280, case .reference(vertical) = model.YCol?.variable?.WorksheetVarBody,
+                      let rows = model.Rows?.worksheetIndices(in: rowCount),
+                      rows == part.series.flatMap({ $0.points.map { $0.id - 1 } }).sorted() else { return nil }
+                if i > 0 {
+                    guard case .reference(horizontal) = model.XCol?.variable?.WorksheetVarBody else { return nil }
+                }
+                for series in part.series {
+                    let name = chart.operators[series.id].text
+                    // X encodes the rank within the series, even for trial labels like 10, 20.
+                    for (rank, point) in series.points.enumerated() {
+                        let row = point.id - 1
+                        let slot = series.id * chart.maxTrials + rank
+                        guard y[row] == point.value, x[row] == Double(slot),
+                              labels.indices.contains(slot), labels[slot].Key == Double(slot),
+                              labels[slot].Value == name else { return nil }
+                    }
+                }
+            }
+            return chart
+        }
+    }
+
+    struct MainEffects: Decodable {
         private struct Model: Decodable { let ClassId: Int }
-        private let Panels: [Panel]
+        private let Panels: [ReferencePanel]
         private let GraphModels: [Model]
         private let PanelCategoryTrees: [FigureData.PanelTree]
         private let DataRepList: [FigureData.Representation]
@@ -771,7 +869,8 @@ struct MinitabCategoryPlotDocument: Decodable {
         return result.isValid ? result : nil
     }
 
-    func boxplot(path: String, intervals: [Int: MinitabProjectGraph.ConfidenceInterval] = [:]) -> MinitabProjectGraph.Boxplot? {
+    func boxplot(path: String, intervals: [Int: MinitabProjectGraph.ConfidenceInterval] = [:],
+                 source: Worksheet? = nil) -> MinitabProjectGraph.Boxplot? {
         let figure = Figure
         guard figure.ClassId == 203, (1...32).contains(figure.Panels.count), (1...64).contains(figure.GraphModels.count),
               figure.GraphModels.allSatisfy({ $0.ClassId == 204 }),
@@ -785,7 +884,8 @@ struct MinitabCategoryPlotDocument: Decodable {
         var remaining = WorkbookReading.maxCells
         let panels = categories.compactMap { panel -> MinitabProjectGraph.Boxplot.Panel? in
             let groups = panel.leaves.enumerated().compactMap { index, leaf in
-                var decoded = group(label: leaf.label, node: leaf.node, path: path, showsMean: symbols || connect, remaining: &remaining)
+                var decoded = group(label: leaf.label, node: leaf.node, path: path, source: source,
+                                    showsMean: symbols || connect, remaining: &remaining)
                 if decoded?.summary != nil {
                     decoded?.confidenceInterval = annotations[index]
                 }
@@ -858,10 +958,7 @@ struct MinitabCategoryPlotDocument: Decodable {
                     }
                 } else {
                     guard let source, let column = linkedIndividualColumn(assignment, source: source),
-                          selection.RowCt <= column.dataRowCount else { return nil }
-                    // Minitab can omit the bitmap for a contiguous prefix of the worksheet.
-                    let count = selection.UseAllRows ? selection.RowCt : column.dataRowCount
-                    guard let indices = selection.indices(in: count, allowingAllRows: true),
+                          let indices = selection.worksheetIndices(in: column.dataRowCount),
                           indices.allSatisfy({ linkedRows[assignment, default: []].insert($0).inserted }) else { return nil }
                     rows = indices
                     observations = rows.compactMap { column.values[$0].number }
@@ -940,7 +1037,8 @@ struct MinitabCategoryPlotDocument: Decodable {
         return panels.sorted { $0.index < $1.index }
     }
 
-    private func group(label: String, node: Node, path: String, showsMean: Bool, remaining: inout Int) -> MinitabProjectGraph.Boxplot.Group? {
+    private func group(label: String, node: Node, path: String, source: Worksheet?,
+                       showsMean: Bool, remaining: inout Int) -> MinitabProjectGraph.Boxplot.Group? {
         guard let count = node.NonMissingSampleSizeAtNode, count >= 0 else { return nil }
         if count == 0 { return .init(label: label, count: 0, summary: nil) }
         func iqrCoordinate(_ values: [Double]?) -> Double? {
@@ -953,17 +1051,40 @@ struct MinitabCategoryPlotDocument: Decodable {
               let median = node.Median, abs(median) != WorkbookReading.minitabMissingNumber,
               let selection = node.OutlierRows, selection.ClassId == 433, (0...count).contains(selection.RowCt) else { return nil }
         var outliers: [Double] = []
+        var linkedObservations: [Double]?
         if selection.RowCt > 0 {
-            guard let assignment = node.PanelModels?.first, node.PanelModels?.count == 1,
-                  let y = values(panel: assignment.PanelIndex, model: assignment.ModelIndex, path: path),
-                  y.count <= WorkbookReading.maxCells,
-                  let rows = selection.indices(in: y.count) else { return nil }
-            outliers = rows.map { y[$0] }
+            guard let assignment = node.PanelModels?.first, node.PanelModels?.count == 1 else { return nil }
+            if let y = values(panel: assignment.PanelIndex, model: assignment.ModelIndex, path: path) {
+                guard y.count <= WorkbookReading.maxCells, let rows = selection.indices(in: y.count) else { return nil }
+                outliers = rows.map { y[$0] }
+            } else {
+                // Native MPX can point directly at the sheet. Verify both row masks and the saved
+                // statistics before showing any values from a potentially changed worksheet.
+                guard let source, let column = linkedIndividualColumn(assignment, source: source),
+                      let members = node.IndividualRows, members.RowCt <= remaining,
+                      let rows = members.indices(in: column.dataRowCount, allowingAllRows: true),
+                      let flagged = selection.indices(in: column.dataRowCount) else { return nil }
+                remaining -= rows.count
+                let observed = rows.compactMap { column.values[$0].number }
+                guard observed.count == count, let mean = node.mean, let actual = try? Statistics.center(observed),
+                      abs(mean - actual) <= 1e-12 * max(1, abs(mean)),
+                      let fitted = BoxPlotSummary.fit(observed, whiskersAtObservations: true),
+                      fitted.low == low, fitted.high == high, fitted.median == median,
+                      fitted.lowerQuartile == q1, fitted.upperQuartile == q3,
+                      rows.filter({ column.values[$0].number.map { $0 < low || $0 > high } ?? false }) == flagged
+                else { return nil }
+                outliers = flagged.compactMap { column.values[$0].number }
+                linkedObservations = observed
+            }
             guard outliers.allSatisfy({ abs($0) != WorkbookReading.minitabMissingNumber }) else { return nil }
         }
         let box = BoxPlotSummary(low: low, lowerQuartile: q1, median: median, upperQuartile: q3, high: high, outliers: outliers)
         guard box.isValid else { return nil }
         var group = MinitabProjectGraph.Boxplot.Group(label: label, count: count, summary: box, mean: showsMean ? node.mean : nil)
+        if let linkedObservations {
+            group.observations = linkedObservations
+            return group
+        }
         if let selection = node.IndividualRows, selection.RowCt == count, count <= remaining,
            let assignments = node.PanelModels, assignments.count == 1, let assignment = assignments.first,
            let column = values(panel: assignment.PanelIndex, model: assignment.ModelIndex, path: path, allowingUnmodified: true),

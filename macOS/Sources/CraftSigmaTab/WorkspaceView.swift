@@ -54,8 +54,34 @@ struct WorkspaceView: View {
                             .frame(minHeight: 200, idealHeight: 245, maxHeight: 390)
                     }
                 }
+                if let status = workspace.mcpStatus {
+                    Divider()
+                    HStack(spacing: 10) {
+                        Label("Доступ MCP", systemImage: "key.fill")
+                            .foregroundStyle(accent).fontWeight(.medium).fixedSize()
+                        Text(verbatim: "«\(status.sheet)»")
+                            .lineLimit(1).truncationMode(.middle).help(status.sheet)
+                            .frame(minWidth: 118, maxWidth: 200, alignment: .leading)
+                        Text(verbatim: status.permissions)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                        Button("Отозвать доступ", action: workspace.revokeMCPAccess)
+                            .controlSize(.small).fixedSize()
+                    }
+                    .font(.callout)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                }
             } else {
                 welcome
+            }
+        }
+        .disabled(workspace.savingProject)
+        .overlay {
+            if workspace.savingProject {
+                ProgressView("Сохранение проекта…")
+                    .padding()
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
             }
         }
         .tint(accent)
@@ -415,7 +441,7 @@ struct WorkspaceView: View {
             // Rebuild the outline when a sheet and its result can enter separate sections together.
             .id(project.workbook.sheets.map(\.id))
 
-            if workspace.loading {
+            if workspace.loading && !workspace.savingProject {
                 ProgressView("Чтение файла…").controlSize(.small).padding()
             }
         }
@@ -458,6 +484,9 @@ struct WorkspaceView: View {
                             }
                         } == true
                     } == true
+                    let basicChart = !run.histogram.isEmpty
+                        || run.minitabGraphs?.contains { $0.boxplots?.isEmpty == false } == true
+                        || run.minitabTables?.contains(where: MarginalPlot.isPlotTable) == true
                     let largePlot = dotPlot || ecdfPlot || probabilityPlot || variabilityPlot || symmetryPlot || gageRunChart || individualPlot || (command.map {
                         ["PLTX", "SURF", "SURFACEPLOT", "MSURFACE", "RMCONTOUR", "MOVERCONT", "MAIN", "INTERACT", "FFCUBE", "MFFCUBE", "TOST"].contains($0)
                     } ?? false)
@@ -465,11 +494,20 @@ struct WorkspaceView: View {
                         $0.section == MixtureTrace.curveSection || $0.section == MixtureGrid.settingsSection
                     } == true
                     let comparison = workspace.comparedOutput != nil
-                    let minimumHeight: CGFloat = mixturePlot || timeSeriesPlot ? 550 : largePlot ? 390 : comparison ? 380 : attributeReport ? 335 : 150
-                    let idealHeight: CGFloat? = mixturePlot || timeSeriesPlot ? 580 : largePlot ? 430 : comparison || attributeReport ? 400 : nil
+                    let heights: (minimum: CGFloat, ideal: CGFloat?) = if mixturePlot || timeSeriesPlot {
+                        (550, 580)
+                    } else if basicChart {
+                        (450, 490)
+                    } else if largePlot {
+                        (390, 430)
+                    } else if comparison || attributeReport {
+                        (comparison ? 380 : 335, 400)
+                    } else {
+                        (150, nil)
+                    }
                     VSplitView {
                         outputPane(run, project: project)
-                            .frame(minHeight: minimumHeight, idealHeight: idealHeight, maxHeight: .infinity)
+                            .frame(minHeight: heights.minimum, idealHeight: heights.ideal, maxHeight: .infinity)
                         dataPane(sheet, project: project)
                             .frame(minHeight: 175, idealHeight: 250, maxHeight: .infinity)
                     }

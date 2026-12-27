@@ -31,6 +31,77 @@ final class ProbitTests: XCTestCase {
         XCTAssertEqual(quiet.workbook, normal.workbook)
     }
 
+    func testLegacySurvivalFallbackAndContradictoryTails() throws {
+        let workbook = try published("WindshieldStress.MWX")
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let command = "PROBIT C3 C2 = C1;\nST;\nNORMAL;\nNAPPROXIMATION;\nSTRESS 1700."
+        let result = try SessionCommands.execute(command, workbook: workbook, sheetID: sheet.id)
+        let report = try XCTUnwrap(result.reports.first?.probit)
+        let point = try XCTUnwrap(report.groups.first?.probabilities.first)
+        XCTAssertGreaterThan(point.survival.value, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(point.survival.upper), point.survival.value)
+        let data = try JSONEncoder().encode(report)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var groups = try XCTUnwrap(object["groups"] as? [[String: Any]])
+        var rows = try XCTUnwrap(groups[0]["probabilities"] as? [[String: Any]])
+        func read(_ row: [String: Any]) throws -> Probit.Result {
+            groups[0]["probabilities"] = [row]
+            object["groups"] = groups
+            let decoded = try JSONDecoder().decode(Probit.Result.self, from: JSONSerialization.data(withJSONObject: object))
+            try decoded.validate()
+            return decoded
+        }
+        for field in ["survivalValue", "survivalLower", "survivalUpper"] {
+            var damaged = rows[0]
+            damaged[field] = 0.25
+            XCTAssertThrowsError(try read(damaged))
+            rows[0].removeValue(forKey: field)
+        }
+        let old = try read(rows[0]).groups[0].probabilities[0]
+        XCTAssertEqual(old.survival.value, 1 - old.failure.value)
+        XCTAssertEqual(old.survival.lower, old.failure.upper.map { 1 - $0 })
+        XCTAssertEqual(old.survival.upper, old.failure.lower.map { 1 - $0 })
+    }
+
+    func testSurvivalTailsAndOneSidedLimitsSurviveExport() throws {
+        let workbook = try published("WindshieldStress.MWX")
+        let sheet = try XCTUnwrap(workbook.sheets.first)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for side in ["TWOCI", "LOWCI", "UPCI"] {
+            let limits = side == "TWOCI" ? "C5 C6" : "C5"
+            let result = try SessionCommands.execute("""
+                PROBIT C3 C2 = C1;
+                  ST;
+                  NORMAL;
+                  \(side);
+                  STRESS 1700;
+                  SURVPROBABILITY C4;
+                  CLSURVPROBABILITY \(limits).
+                """, workbook: workbook, sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            let report = try XCTUnwrap(result.reports.first?.probit)
+            let row = try XCTUnwrap(report.groups.first?.probabilities.first)
+            let eta = report.coefficients[0].estimate + report.coefficients[1].estimate * row.stress
+            let expected = 0.5 * erfc(eta / sqrt(2))
+            XCTAssertGreaterThan(expected, 0)
+            XCTAssertEqual(row.failure.value, 1)
+            XCTAssertEqual(row.survival.value / expected, 1, accuracy: 1e-12)
+            XCTAssertGreaterThan(try XCTUnwrap(row.survival.lower), 0)
+            XCTAssertEqual(result.worksheet.columns.first { $0.id == "C4" }?.values.first?.number, row.survival.value)
+            let bound = side == "UPCI" ? row.survival.upper : row.survival.lower
+            XCTAssertEqual(result.worksheet.columns.first { $0.id == "C5" }?.values.first?.number, bound)
+            let cells = try XCTUnwrap(report.exportTables.last?.rows.first)
+            XCTAssertEqual(cells[1].number, row.survival.value)
+            XCTAssertEqual(cells[3].number, side == "UPCI" ? nil : row.survival.lower)
+            XCTAssertEqual(cells[4].number, side == "LOWCI" ? nil : row.survival.upper)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.probit, report)
+            try MinitabProjectWriting.encode(project).write(to: url)
+            XCTAssertEqual(try WorkbookReading.openProject(url).runs.first?.probit, report)
+        }
+    }
+
     func testPublishedNormalModelAndFiducialPercentilesThroughSession() throws {
         let workbook = try published("WindshieldStress.MWX")
         let sheet = try XCTUnwrap(workbook.sheets.first)
@@ -123,12 +194,15 @@ final class ProbitTests: XCTestCase {
         var options = Probit.Options()
         options.estimateNatural = true
         options.natural = 0.1
-        options.stresses = [3]
+        options.stresses = [3, 14]
         let estimated = try Probit.run(.init(response: events, counts: trial, stress: stress), options: options)
         XCTAssertEqual(estimated.natural.value, 0.11999449, accuracy: 5e-6)
         XCTAssertGreaterThan(try XCTUnwrap(estimated.natural.standardError), 0)
         XCTAssertEqual(estimated.coefficients[0].estimate, -3.00182958, accuracy: 0.00005)
         XCTAssertNil(estimated.groups[0].percentiles.first?.estimate)
+        let eta = estimated.coefficients[0].estimate + 14 * estimated.coefficients[1].estimate
+        let expected = (1 - estimated.natural.value) * 0.5 * erfc(eta / sqrt(2))
+        XCTAssertEqual(estimated.groups[0].probabilities[1].survival.value / expected, 1, accuracy: 1e-12)
         options.estimateNatural = false
         options.natural = 0.12
         let grouped = try Probit.run(.init(response: events, counts: trial, stress: stress), options: options)

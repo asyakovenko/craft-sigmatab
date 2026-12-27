@@ -1,5 +1,26 @@
 import Foundation
 
+extension ResponseSurfaceGrid: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        let last = Double(values.count - 1)
+        let coordinates = values.indices.map { Double($0) / last }
+        var rows: [[Cell]] = []
+        for (row, line) in values.enumerated() {
+            let vertical = y.at(coordinates[row])
+            for (column, value) in line.enumerated() {
+                rows.append([.number(x.at(coordinates[column])), .number(vertical), value.map(Cell.number) ?? .missing])
+            }
+        }
+        var tables: [MinitabProjectTable] = []
+        if !fixed.isEmpty {
+            tables.append(.init(section: response, title: "Фиксированные факторы", headers: ["Фактор и значение"],
+                                rows: fixed.map { [.text($0)] }))
+        }
+        tables.append(.init(section: response, title: "Координаты поверхности", headers: [x.name, y.name, response], rows: rows))
+        return tables
+    }
+}
+
 public struct ResponseSurfaceGrid: Codable, Equatable, Sendable {
     public struct Axis: Codable, Equatable, Sendable {
         public let id: String

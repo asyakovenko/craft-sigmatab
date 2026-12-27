@@ -3,6 +3,64 @@ import XCTest
 @testable import SigmaCore
 
 final class ReliabilityLifeTestTests: XCTestCase {
+    func testMPXRetainsReliabilityFitsAndForecasts() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let base = URL(fileURLWithPath: root).appendingPathComponent("20261125-analysis-components")
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: path) }
+        for sample in [
+            "accelerated-life-testing/CurrentLeakageAlt",
+            "cox-regression/BoneMarrowCox",
+            "cox-regression/LarynxCox",
+            "probit-analysis/LightBulbProbit",
+            "probit-analysis/WindshieldProbit",
+            "regression-with-life-data/JetEngineLifeRegression",
+            "repairable-systems/AirConditionerGrowth",
+            "repairable-systems/BrakeRepairGrowth",
+            "warranty-prediction/CompressorWarrantyForecast"
+        ] {
+            var project = try WorkbookReading.openProject(base.appendingPathComponent(sample + ".sigmatab"))
+            let original = try XCTUnwrap(project.runs.first)
+            XCTAssertEqual(project.runs.count, 1)
+            for stale in [false, false, true] {
+                if stale { project.workbook.sheets[0].dataRevision = UUID() }
+                let file = try MinitabProjectWriting.fileContents(project)
+                try file.data.write(to: path)
+                project = try WorkbookReading.openProject(path)
+                XCTAssertEqual(project.runs.count, 1, sample)
+                guard let run = project.runs.first else { break }
+                XCTAssertNil(file.compatibilityWarning, sample)
+                XCTAssertEqual(run.inputs, original.inputs)
+                XCTAssertEqual(run.title, original.title)
+                XCTAssertEqual(run.warrantyPrediction, original.warrantyPrediction)
+                XCTAssertEqual(run.parametricGrowth, original.parametricGrowth)
+                XCTAssertEqual(run.repairableGrowth, original.repairableGrowth)
+                XCTAssertEqual(run.lifeRegression, original.lifeRegression)
+                XCTAssertEqual(run.coxRegression, original.coxRegression)
+                XCTAssertEqual(run.probit, original.probit)
+                XCTAssertNil(run.minitabTables)
+                XCTAssertEqual(project.isOutdated(run), stale)
+                let text = try ResultOutputExport.plainText(run)
+                if run.warrantyPrediction != nil {
+                    XCTAssertTrue(text.contains("Прогноз отказов") && text.contains("Прогноз затрат"))
+                    let row = try XCTUnwrap(run.warrantyPrediction?.forecast.first)
+                    XCTAssertEqual(row.failures.value, 13.107304049526586, accuracy: 1e-10)
+                    XCTAssertEqual(try XCTUnwrap(row.cost?.value), 250 * row.failures.value, accuracy: 1e-9)
+                } else if run.parametricGrowth != nil {
+                    XCTAssertTrue(text.contains("Форма") && text.contains("Масштаб"))
+                } else if run.repairableGrowth != nil {
+                    XCTAssertTrue(text.contains("Разность накопленных средних"))
+                } else {
+                    XCTAssertTrue(text.contains("Коэффициенты"))
+                    if run.coxRegression != nil { XCTAssertTrue(text.contains("Относительные риски")) }
+                    else { XCTAssertTrue(text.contains("Процентили")) }
+                }
+            }
+        }
+    }
+
     func testPublishedWindingsLifeTestSession() throws {
         let folder = ProcessInfo.processInfo.environment["MINITAB_RELIABILITY_ID_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/right-censored-distribution-id"

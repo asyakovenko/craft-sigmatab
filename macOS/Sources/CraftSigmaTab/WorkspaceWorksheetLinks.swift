@@ -10,11 +10,11 @@ struct WorksheetLinkAddress: Hashable {
 struct WorksheetLinkState: Sendable {
     let activation = UUID()
     let source: URL
-    var observed: WorksheetLinkStamp?
+    var observed: RegularFileStamp?
     var message = "Ожидает обновления"
 }
 
-struct WorksheetLinkStamp: Equatable, Sendable {
+struct RegularFileStamp: Equatable, Sendable {
     let modified: Duration
     let changed: Duration
     let size: off_t
@@ -25,11 +25,11 @@ struct WorksheetLinkStamp: Equatable, Sendable {
         // One metadata snapshot, without following symlinks. A writer can restore mtime after an edit.
         var info = stat()
         try url.withUnsafeFileSystemRepresentation { path in
-            guard let path else { throw SigmaError.invalid("Некорректный путь к источнику связи.") }
+            guard let path else { throw SigmaError.invalid("Некорректный путь к файлу.") }
             guard lstat(path, &info) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
         }
         guard info.st_mode & S_IFMT == S_IFREG else {
-            throw SigmaError.invalid("Источник связи недоступен как обычный файл.")
+            throw SigmaError.invalid("Выберите обычный файл без символьной ссылки.")
         }
         modified = .seconds(info.st_mtimespec.tv_sec) + .nanoseconds(info.st_mtimespec.tv_nsec)
         changed = .seconds(info.st_ctimespec.tv_sec) + .nanoseconds(info.st_ctimespec.tv_nsec)
@@ -43,7 +43,7 @@ struct WorksheetLinkRead: Sendable {
     let columns: [Column]
     let digest: String
 
-    init(_ link: WorksheetDataLink, stamp: WorksheetLinkStamp, options: DelimitedWorkbook.Options) throws {
+    init(_ link: WorksheetDataLink, stamp: RegularFileStamp, options: DelimitedWorkbook.Options) throws {
         let file = try ExternalDataSource.read(link.source, options: options)
         guard let sheet = file.sheets.first(where: { link.sourceSheet.isEmpty || $0.name == link.sourceSheet }) else {
             throw SigmaError.invalid("Лист источника отсутствует.")
@@ -58,7 +58,7 @@ struct WorksheetLinkRead: Sendable {
         encoder.outputFormatting = .sortedKeys
         let data = try encoder.encode(columns.map { Values(kind: $0.kind, values: $0.values) })
         digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        guard try WorksheetLinkStamp(link.source) == stamp else {
+        guard try RegularFileStamp(link.source) == stamp else {
             throw SigmaError.invalid("Файл источника изменился во время чтения. Данные на листе сохранены. Дождитесь завершения записи файла и повторите операцию.")
         }
     }
@@ -109,7 +109,7 @@ extension Workspace {
             }
             let options = preferences.textImport
             let loaded = try await Self.readProjectInBackground {
-                let stamp = try WorksheetLinkStamp(link.source)
+                let stamp = try RegularFileStamp(link.source)
                 return try WorksheetLinkRead(link, stamp: stamp, options: options)
             }
             guard projectID == owner.projectID, activeSheetID == owner.sheetID, worksheetLinkTable === table,
@@ -268,14 +268,14 @@ extension Workspace {
                   let destination = self.project?.workbook.sheets.first(where: { $0.id == address.sheetID }),
                   destination.externalLinks.contains(link) else { continue }
             let currentProject = projectURL
-            let read: (WorksheetLinkStamp, Result<WorksheetLinkRead, Error>)?
+            let read: (RegularFileStamp, Result<WorksheetLinkRead, Error>)?
             do {
                 read = try await Self.readProjectInBackground {
                     if let currentProject,
                        currentProject.standardizedFileURL.resolvingSymlinksInPath() == link.source.standardizedFileURL.resolvingSymlinksInPath() {
                         throw SigmaError.invalid("Источник совпадает с рабочим проектом.")
                     }
-                    let stamp = try WorksheetLinkStamp(link.source)
+                    let stamp = try RegularFileStamp(link.source)
                     if stamp == state.observed { return nil }
                     return (stamp, Result { try WorksheetLinkRead(link, stamp: stamp, options: options) })
                 }

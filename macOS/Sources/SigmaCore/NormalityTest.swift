@@ -64,10 +64,10 @@ public struct NormalityTest: Equatable, Sendable {
             test = try NormalProbabilityPlot.evaluate(sorted: data, cancellation: cancellation)
             bound = test.pValue < 0.005 ? .upper : nil
         case .ryanJoiner, .kolmogorovSmirnov:
-            let center = try Statistics.center(data)
-            let sigma = sqrt(try Statistics.sampleVariance(data, center: center))
+            let (sample, residual) = try Statistics.sampleMoments(data)
+            let sigma = sqrt(sample.variance)
             guard sigma.isFinite, sigma > 0 else { throw Statistics.rangeError }
-            let values = data.map { ($0 - center) / sigma }
+            let values = data.map { (($0 - sample.mean) - residual) / sigma }
             (test, bound) = try method == .ryanJoiner
                 ? ryanJoiner(values, cancellation: cancellation) : kolmogorovSmirnov(values, cancellation: cancellation)
         }

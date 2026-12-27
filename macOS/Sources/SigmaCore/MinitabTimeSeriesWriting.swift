@@ -8,6 +8,10 @@ enum MinitabTimeSeriesWriting {
             || usesSubsetSnapshot(plot)
     }
 
+    static func writesGraph(_ plot: TimeSeriesPlot.Result) -> Bool {
+        !usesSnapshot(plot) || (usesSubsetSnapshot(plot) && supportsNative(plot))
+    }
+
     static func usesSubsetSnapshot(_ plot: TimeSeriesPlot.Result) -> Bool {
         plot.options.categoricalLinePlot != true && plot.options.area == nil
             && plot.options.title != AssistantGraphicalAnalysis.Kind.timeSeries.reportTitle

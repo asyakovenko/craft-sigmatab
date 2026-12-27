@@ -42,6 +42,38 @@ final class NormalCapabilityTests: XCTestCase {
         XCTAssertTrue(historical.runs.allSatisfy(historical.isOutdated))
     }
 
+    func testCapabilityIsInvariantWhenMeasurementsAndSpecsShiftTogether() throws {
+        let data = [0.0, 2, 2, 4, 4, 6, 8, 10]
+        func fit(_ shift: Double, historical: Bool, between: Bool) throws -> NormalCapability.Result {
+            let column = Column(id: "C1", name: "Value", kind: .numeric, values: data.map { .number(shift + $0) })
+            var options = NormalCapability.Options(lower: shift - 6, upper: shift + 12)
+            if historical { options.historicalMean = shift + 2 }
+            if between {
+                options.betweenWithin = .init()
+                options.sixpack = .init()
+            }
+            options.confidence = .two
+            return try NormalCapability.fit([column], grouping: .size(2), options: options)
+        }
+        let base = try Statistics.capability(data, subgroup: 2, lower: -6, upper: 12)
+        for shift in [-1e16, 1e16] {
+            let shifted = try Statistics.capability(data.map { shift + $0 }, subgroup: 2, lower: shift - 6, upper: shift + 12)
+            XCTAssertEqual(shifted.cpk, base.cpk, accuracy: 1e-12)
+            XCTAssertEqual(shifted.ppk, base.ppk, accuracy: 1e-12)
+            for (known, between) in [(false, false), (true, false), (false, true)] {
+                let expected = try fit(0, historical: known, between: between)
+                let actual = try fit(shift, historical: known, between: between)
+                XCTAssertEqual(actual.within, expected.within)
+                XCTAssertEqual(actual.overall, expected.overall)
+                XCTAssertEqual(actual.ccpk, expected.ccpk)
+                if between {
+                    let moving = try XCTUnwrap(actual.sixpack?.charts.first { $0.kind == .movingRange })
+                    XCTAssertEqual(moving.points.map(\.value), [nil, 2, 2, 4])
+                }
+            }
+        }
+    }
+
     func testPublishedRingCapabilityAndIntervals() throws {
         let directory = ProcessInfo.processInfo.environment["MINITAB_NORMAL_CAPABILITY_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/normal-capability"

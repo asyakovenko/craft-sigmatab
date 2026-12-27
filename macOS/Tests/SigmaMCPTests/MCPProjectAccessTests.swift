@@ -2,9 +2,306 @@ import Foundation
 import SigmaCore
 import XCTest
 import SigmaMCP
+import SigmaMCPWorkspace
 
 @MainActor
 final class MCPProjectAccessTests: XCTestCase {
+    func testCompactDiscoveryAndProfileDoNotDiscloseValues() async throws {
+        var hidden = Column(id: "C2", name: "Secret", kind: .numeric, values: [.number(99)])
+        hidden.isHidden = true
+        let columns = [Column(id: "C1", name: "X", kind: .numeric, values: [.number(-1), .missing, .number(5)]),
+                       hidden, Column(id: "C3", name: "Y", kind: .text, values: [.text("Private value")])]
+        let sheet = Worksheet(id: 1, name: "Data", rowCount: 4, columns: columns)
+        let project = SigmaProject(workbook: Workbook(name: "Book", sheets: [sheet]))
+        let id = UUID()
+        let access = MCPProjectAccess(projectID: id, sheetID: 1, canRun: false) {
+            (id, project)
+        } publish: { _, _ in XCTFail("Read only") }
+        var args: [String: Any] = ["projectId": id.uuidString, "sheetId": 1]
+        args["columnLimit"] = 1
+        let first = await access.call(try call("describe_project", args))
+        let page = try XCTUnwrap((try object(first.body)["sheets"] as? [[String: Any]])?.first)
+        XCTAssertEqual(page["nextOffset"] as? Int, 1)
+        XCTAssertEqual((page["columns"] as? [[String: Any]])?.count, 1)
+        args["columnOffset"] = 1
+        let last = await access.call(try call("describe_project", args))
+        let final = try XCTUnwrap((try object(last.body)["sheets"] as? [[String: Any]])?.first)
+        XCTAssertEqual((final["columns"] as? [[String: Any]])?.first?["id"] as? String, "C3")
+        XCTAssertTrue(final["nextOffset"] is NSNull)
+        args["columnOffset"] = Int.max
+        let bad = await access.call(try call("describe_project", args))
+        XCTAssertTrue(bad.isError)
+        args = ["projectId": id.uuidString, "sheetId": 1, "columns": ["C1", "C3"]]
+        let reply = await access.call(try call("profile_columns", args))
+        let profiles = try XCTUnwrap(try object(reply.body)["columns"] as? [[String: Any]])
+        XCTAssertEqual(profiles[0]["missing"] as? Int, 2)
+        XCTAssertEqual(profiles[0]["min"] as? Int, -1)
+        XCTAssertEqual(profiles[0]["max"] as? Int, 5)
+        XCTAssertEqual(profiles[1]["missing"] as? Int, 3)
+        XCTAssertNil(profiles[1]["min"])
+        XCTAssertFalse(String(decoding: reply.body, as: UTF8.self).contains("Private"))
+        XCTAssertLessThan(reply.body.count, 1024)
+        for ids in [[], ["C2"], ["C1", "C1"], ["C1", "C2"]] {
+            args["columns"] = ids
+            let rejected = await access.call(try call("profile_columns", args))
+            XCTAssertTrue(rejected.isError)
+        }
+        access.revoke()
+        args["columns"] = ["C1"]
+        let denied = await access.call(try call("profile_columns", args))
+        XCTAssertTrue(denied.isError)
+    }
+
+    func testProfileLengthsMatchColumnsWithStoredAndUnstoredBlanks() async throws {
+        let id = UUID()
+        let empty = Array(repeating: Cell.missing, count: 8)
+        let columns = [
+            Column(id: "C1", name: "Blank", kind: .numeric, values: empty),
+            Column(id: "C2", name: "Recorded", kind: .numeric, values: empty, storedRowCount: 6),
+            Column(id: "C3", name: "Empty text", kind: .text, values: [.text("")] + empty.dropLast()),
+            Column(id: "C4", name: "Time", kind: .dateSerial, values: empty.dropLast() + [.number(0.5)],
+                   storedRowCount: 3, dateDisplay: .elapsedHours)
+        ]
+        let sheet = Worksheet(id: 1, name: "Sparse", rowCount: 8, columns: columns)
+        let project = SigmaProject(workbook: Workbook(name: "Book", sheets: [sheet]))
+        let access = MCPProjectAccess(projectID: id, sheetID: 1, canRun: false) {
+            (id, project)
+        } publish: { _, _ in XCTFail("Read only") }
+        let reply = await access.call(try call("profile_columns", [
+            "projectId": id.uuidString, "sheetId": 1, "columns": columns.map(\.id)
+        ]))
+        let profiles = try XCTUnwrap(try object(reply.body)["columns"] as? [[String: Any]])
+        XCTAssertEqual(profiles.compactMap { $0["dataRowCount"] as? Int }, columns.map(\.dataRowCount))
+        XCTAssertEqual(profiles.compactMap { $0["missing"] as? Int }, [8, 8, 7, 7])
+        XCTAssertTrue(profiles.allSatisfy { $0["min"] == nil && $0["max"] == nil })
+    }
+
+    func testCheckDistinguishesShortColumnsFromExplicitMissingValues() async throws {
+        let id = UUID()
+        let x: [Cell] = [.number(1), .number(2), .missing]
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: 3, columns: [
+            Column(id: "C1", name: "Y", kind: .numeric, values: [4,5,6].map(Cell.number)),
+            Column(id: "C2", name: "Short", kind: .numeric, values: x),
+            Column(id: "C3", name: "Explicit", kind: .numeric, values: x, storedRowCount: 3),
+            Column(id: "C4", name: "Operator", kind: .text, values: [.text("A"), .text("A"), .text("B")])
+        ])
+        let project = SigmaProject(workbook: Workbook(name: "Book", sheets: [sheet]))
+        let access = MCPProjectAccess(projectID: id, sheetID: 1, canRun: false, canRunGage: true, canGraph: true) {
+            (id, project)
+        } publish: { _, _ in XCTFail("No changes during validation or preview") }
+        var args: [String: Any] = ["projectId": id.uuidString, "sheetId": 1, "columns": ["C1", "C2", "C3"]]
+        let profile = await access.call(try call("profile_columns", args))
+        let body = try object(profile.body)
+        let columns = try XCTUnwrap(body["columns"] as? [[String: Any]])
+        XCTAssertEqual(columns.compactMap { $0["missing"] as? Int }, [0, 1, 1])
+        XCTAssertEqual(columns.compactMap { $0["dataRowCount"] as? Int }, [3, 2, 3])
+        args.removeValue(forKey: "columns")
+        args["expectedRevision"] = body["revision"]
+        args["column"] = "C1"
+        args["mode"] = "check"
+        for (index, test) in [
+            (["xColumn": "C2"], false),
+            (["xColumn": "C3"], true),
+            (["partColumn": "C3", "operatorColumn": "C4", "trialColumn": "C2"], false),
+            (["partColumn": "C1", "operatorColumn": "C4"], false),
+            (["partColumn": "C3", "operatorColumn": "C4"], true)
+        ].enumerated() {
+            var input = args.merging(test.0) { _, rhs in rhs }
+            input["method"] = test.0["xColumn"] != nil ? "scatterplot" : "gage_run_chart"
+            input["requestId"] = "check-\(index)"
+            let result = await access.call(try call("run_analysis", input))
+            if test.1 {
+                XCTAssertEqual(try object(result.body)["parametersValid"] as? Bool, true)
+            } else {
+                XCTAssertEqual(try object(result.body)["code"] as? String, "invalid_arguments")
+            }
+        }
+        let preview = await access.call(try call("run_analysis", args.merging([
+            "method": "scatterplot", "mode": "preview", "xColumn": "C3", "requestId": "pairs"
+        ]) { _, rhs in rhs }))
+        XCTAssertEqual(try object(preview.body)["count"] as? Int, 2)
+    }
+
+    func testDiscoveryBudgetAndSummaryReplay() async throws {
+        let columns = (1...100).map {
+            Column(id: "C\($0)", name: "Measurement \($0)", kind: .numeric,
+                   values: (1...100).map { Cell.number(Double($0)) })
+        }
+        let sheet = Worksheet(id: 1, name: "Sheet", rowCount: 100, columns: columns)
+        var project = SigmaProject(workbook: Workbook(name: "Book", sheets: [sheet]))
+        let id = UUID()
+        let access = MCPProjectAccess(projectID: id, sheetID: 1, canRun: true) {
+            (id, project)
+        } publish: { run, _ in project.runs.append(run) }
+        let scope: [String: Any] = ["projectId": id.uuidString, "sheetId": 1]
+        let all = await access.call(try call("describe_project", scope))
+        let page = await access.call(try call("describe_project", scope.merging(["columnLimit": 10]) { _, b in b }))
+        XCTAssertLessThan(page.body.count, 2048)
+        XCTAssertLessThan(page.body.count * 4, all.body.count)
+        let args = scope.merging(["columns": ["C1", "C2"]]) { _, b in b }
+        let profile = await access.call(try call("profile_columns", args))
+        let rows = await access.call(try call("read_range", args.merging(["startRow": 1, "rowCount": 100]) { _, b in b }))
+        XCTAssertFalse(rows.isError)
+        XCTAssertFalse(profile.isError)
+        XCTAssertLessThan(profile.body.count * 3, rows.body.count)
+        var analysis = scope
+        analysis["method"] = "one_sample_t"
+        analysis["column"] = "C1"
+        analysis["nullMean"] = 50
+        analysis["expectedRevision"] = try XCTUnwrap(try object(profile.body)["revision"])
+        analysis["requestId"] = "trial"
+        analysis["mode"] = NSNull()
+        let malformed = await access.call(try call("run_analysis", analysis))
+        XCTAssertTrue(malformed.isError)
+        XCTAssertTrue(project.runs.isEmpty)
+        analysis["mode"] = "check"
+        let check = await access.call(try call("run_analysis", analysis))
+        XCTAssertEqual(try object(check.body)["parametersValid"] as? Bool, true)
+        XCTAssertTrue(project.runs.isEmpty)
+        analysis["column"] = "C999"
+        let invalid = await access.call(try call("run_analysis", analysis))
+        XCTAssertTrue(invalid.isError)
+        analysis["column"] = "C1"
+        analysis["mode"] = "summary"
+        let key = String(repeating: "é", count: 50)
+        analysis["requestId"] = key
+        let request = try call("run_analysis", analysis)
+        let brief = await access.call(request)
+        let result = try object(brief.body)
+        XCTAssertNil(result["tables"])
+        XCTAssertNotNil(result["warnings"])
+        XCTAssertEqual(result["mean"] as? Double, 50.5)
+        let replay = await access.call(request)
+        XCTAssertEqual(brief, replay)
+        // The same 50 characters in decomposed form occupy 150 UTF-8 bytes.
+        analysis["requestId"] = key.decomposedStringWithCanonicalMapping
+        let oversized = await access.call(try call("run_analysis", analysis))
+        XCTAssertEqual(try object(oversized.body)["code"] as? String, "invalid_arguments")
+        XCTAssertEqual(project.runs.count, 1)
+        let full = await access.call(try call("get_result", [
+            "projectId": id.uuidString, "resultId": try XCTUnwrap(result["resultId"])
+        ]))
+        XCTAssertNotNil(try object(full.body)["tables"])
+        XCTAssertLessThan(brief.body.count, full.body.count)
+        print("JSON bytes schema", all.body.count, page.body.count, "rows/profile", rows.body.count,
+              profile.body.count, "report/summary", full.body.count, brief.body.count)
+    }
+
+    func testExplorationUsesGrantedCommandsAndVisiblePairs() async throws {
+        let id = UUID()
+        var hidden = Column(id: "C3", name: "hidden", kind: .numeric, values: [.number(99)])
+        hidden.isHidden = true
+        let columns = [Column(id: "C1", name: "Y", kind: .numeric, values: [1,2,3,4,5,6,7,8,9,10].map(Cell.number)),
+                       Column(id: "C2", name: "X", kind: .numeric, values: [.missing] + (2...10).map { Cell.number(Double($0 * 2)) }),
+                       hidden]
+        let sheet = Worksheet(id: 1, name: "Data", rowCount: 10, columns: columns)
+        var project = SigmaProject(workbook: Workbook(name: "Book", sheets: [sheet]))
+        func grant(_ stats: Bool, _ graphs: Bool) -> MCPProjectAccess {
+            MCPProjectAccess(projectID: id, sheetID: 1, canRun: false, canDescribe: stats, canGraph: graphs) {
+                (id, project)
+            } publish: { run, records in
+                project.runs.append(run)
+                project.sessionHistory += records
+            }
+        }
+        let stats = grant(true, false)
+        let graphs = grant(false, true)
+        let scope: [String: Any] = ["projectId": id.uuidString, "sheetId": 1]
+        for (access, expected) in [(stats, ["describe"]), (graphs, ["histogram", "boxplot", "scatterplot"])] {
+            let catalog = await access.call(try call("list_analyses", scope))
+            let methods = try XCTUnwrap(try object(catalog.body)["analyses"] as? [[String: Any]])
+            XCTAssertEqual(methods.compactMap { $0["id"] as? String }, expected)
+        }
+        let lookup = scope.merging(["method": "boxplot"]) { _, b in b }
+        let one = await graphs.call(try call("list_analyses", lookup))
+        let found = try XCTUnwrap(try object(one.body)["analyses"] as? [[String: Any]])
+        XCTAssertEqual(found.compactMap { $0["id"] as? String }, ["boxplot"])
+        let none = await stats.call(try call("list_analyses", lookup))
+        XCTAssertEqual((try object(none.body)["analyses"] as? [Any])?.count, 0)
+        for (method, command) in [("describe", "DESCRIBE C1."), ("histogram", "HIST C1."),
+                                  ("boxplot", "BOXPLOT C1."), ("scatterplot", "PLOT C1*C2.")] {
+            let access = method == "describe" ? stats : graphs
+            let other = method == "describe" ? graphs : stats
+            let snapshot = await access.call(try call("describe_project", scope))
+            var args = scope
+            args["expectedRevision"] = try object(snapshot.body)["revision"]
+            args["column"] = "C1"
+            args["requestId"] = method
+            args["method"] = method
+            args["mode"] = "summary"
+            args["xColumn"] = "C3"
+            let invalid = await access.call(try call("run_analysis", args))
+            XCTAssertTrue(invalid.isError)
+            args["xColumn"] = method == "scatterplot" ? "C2" : nil
+            args["mode"] = "preview"
+            let before = project
+            let attempt = try call("run_analysis", args)
+            let forbidden = await other.call(attempt)
+            XCTAssertEqual(try object(forbidden.body)["code"] as? String, "access_denied")
+            let preview = await access.call(attempt)
+            let projected = try object(preview.body)
+            XCTAssertEqual(projected["preview"] as? Bool, true)
+            XCTAssertNil(projected["resultId"])
+            XCTAssertEqual(projected["revision"] as? String, args["expectedRevision"] as? String)
+            XCTAssertTrue(project == before)
+            args["mode"] = "summary"
+            let request = try call("run_analysis", args)
+            let denied = await other.call(request)
+            XCTAssertEqual(try object(denied.body)["code"] as? String, "access_denied")
+            let reply = await access.call(request)
+            XCTAssertFalse(reply.isError, String(decoding: reply.body, as: UTF8.self))
+            let result = try object(reply.body)
+            let report = try XCTUnwrap(project.runs.last)
+            let direct = try XCTUnwrap(SessionCommands.execute(command, workbook: project.workbook, sheetID: 1).reports.first)
+            XCTAssertEqual(report.minitabTables, direct.minitabTables)
+            XCTAssertEqual(report.histogram, direct.histogram)
+            if method == "scatterplot" {
+                let full = await access.call(try call("get_result", [
+                    "projectId": id.uuidString, "resultId": try XCTUnwrap(result["resultId"])
+                ]))
+                XCTAssertEqual((try object(full.body)["tables"] as? [Any])?.count, 0)
+                XCTAssertEqual(result["xColumn"] as? String, "C2")
+                XCTAssertEqual(MarginalPlot(tables: report.minitabTables ?? [])?.points.first?.x, 4)
+            }
+            XCTAssertEqual(report.minitabGraphs?.first?.boxplots, direct.minitabGraphs?.first?.boxplots)
+            XCTAssertEqual(projected["count"] as? Int, result["count"] as? Int)
+            XCTAssertEqual(projected["mean"] as? Double, result["mean"] as? Double)
+            XCTAssertEqual(result["count"] as? Int, method == "scatterplot" ? 9 : 10)
+            if method == "describe" { XCTAssertEqual(result["mean"] as? Double, 5.5) }
+            if method == "boxplot" { XCTAssertEqual(result["median"] as? Double, 5.5) }
+            let replay = await access.call(request)
+            XCTAssertEqual(reply, replay)
+        }
+        XCTAssertEqual(project.runs.count, 4)
+        XCTAssertEqual(project.sessionHistory.count, 4)
+    }
+
+    func testShiftedDataRetainsVariationAndSignificanceInPreview() async throws {
+        let shift = Double(1 << 40)
+        let values = (0..<16).map { Cell.number($0 < 9 ? shift : shift.nextUp) }
+        let column = Column(id: "C1", name: "Reading", kind: .numeric, values: values)
+        let sheet = Worksheet(id: 1, name: "Measurements", rowCount: 16, columns: [column])
+        let project = SigmaProject(workbook: Workbook(name: "Book", sheets: [sheet]))
+        let id = UUID()
+        let access = MCPProjectAccess(projectID: id, sheetID: 1, canRun: true, canDescribe: true) {
+            (id, project)
+        } publish: { _, _ in XCTFail("Preview must not publish") }
+        var args: [String: Any] = ["projectId": id.uuidString, "sheetId": 1]
+        let snapshot = await access.call(try call("describe_project", args))
+        args["expectedRevision"] = try object(snapshot.body)["revision"]
+        args["mode"] = "preview"
+        args["column"] = "C1"
+        args["requestId"] = "summary"
+        args["method"] = "describe"
+        let summary = await access.call(try call("run_analysis", args))
+        XCTAssertEqual(try XCTUnwrap(object(summary.body)["stdev"] as? Double), 0.00012508484821728026, accuracy: 1e-18)
+        args["requestId"] = "test"
+        args["method"] = "one_sample_t"
+        args["nullMean"] = shift
+        let test = await access.call(try call("run_analysis", args))
+        XCTAssertEqual(try XCTUnwrap(object(test.body)["pValue"] as? Double), 0.003832702287830592, accuracy: 1e-14)
+    }
+
     func testGreenBeltReadRunReplayAndRevisionConflict() async throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_EXERCISES"] else {
             throw XCTSkip("MINITAB_EXERCISES is not set")

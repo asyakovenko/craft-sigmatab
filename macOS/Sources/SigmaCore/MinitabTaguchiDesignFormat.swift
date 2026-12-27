@@ -191,6 +191,29 @@ enum MinitabTaguchiDesignFormat {
 }
 
 extension TaguchiAnalysis {
+    package static func designOnlyCopy(of sheet: Worksheet) -> Worksheet? {
+        guard minitabExportWarning(for: [sheet]) != nil else { return nil }
+        var copy = sheet
+        copy.minitabIdentity?.taguchiSettings = nil
+        return copy
+    }
+
+    public static func minitabExportWarning(for sheets: [Worksheet]) -> String? {
+        for sheet in sheets where sheet.taguchiPlan != nil {
+            // Check the OAAnalysis sent to Minitab, not the local dialog overrides.
+            guard let original = sheet.compatibleTaguchiSettings,
+                  let settings = try? JSONDecoder().decode(NativeAnalysisInputs.self, from: original.document) else { continue }
+            if settings.OptionsSelection == nil {
+                return "В исходном анализе Тагути отсутствует параметр OptionsSelection. Minitab 22.6 может показать данные без настроек анализа или не открыть файл. Сохраните также копию .sigmatab."
+            }
+            guard sheet.taguchiPlan?.signal != nil, settings.UseSignalFactor else { continue }
+            if settings.DisplayPlots == nil || settings.ResidualsType == nil || settings.ResFourPack == nil {
+                return "В исходном динамическом анализе Тагути не хватает настроек графиков или остатков. Minitab 22.6 может не открыть файл. Сохраните также копию .sigmatab."
+            }
+        }
+        return nil
+    }
+
     public struct ImportedSettings: Sendable {
         public struct Residuals: Sendable {
             public let type: Int?

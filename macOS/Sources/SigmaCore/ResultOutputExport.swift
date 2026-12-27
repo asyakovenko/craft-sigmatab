@@ -120,6 +120,7 @@ public enum ResultOutputExport {
             parts += tables.map(Part.table)
             return parts
         }
+        if SeriesTransforms.lagSettings(run) != nil { return header(run, source: source, includeInputs: false) }
         if let text = run.minitabOutputText, !text.isEmpty,
            (run.title == "Примечание" && text.count == 1) || run.title.hasPrefix("Выполнение Exec — ") ||
            run.title == SessionCommands.writeTitle {
@@ -203,6 +204,82 @@ public enum ResultOutputExport {
             parts.append(.histogram(bins))
             if !run.metrics.isEmpty { parts.append(.metrics(run.metrics)) }
             return parts
+        }
+        let surface = ResponseSurfaceAnalysis.Report(run)
+        let reliability = MinitabProjectOutput.ReliabilitySnapshot(run)
+        let study = reliability?.isStudy == true ? reliability : nil
+        let reports: [any TabularReport] = [run.oneSampleNonparametric as (any TabularReport)?,
+                                             run.rankTest, run.friedman, run.generalizedPrediction, run.mixedPrediction,
+                                             run.adf, run.boxCoxTimeSeries, run.toleranceIntervals,
+                                             run.attributeCapability,
+                                             run.nonparametricCapability,
+                                             run.nonnormalCapability,
+                                             run.johnson, run.distributionIdentification, run.automatedCapability,
+                                             run.attributeGage, run.expandedGage,
+                                             study, surface, run.surfacePlot, run.binaryFactorialAnalysis?.tabularFactorial,
+                                             MinitabProjectOutput.MultivariateSnapshot(run),
+                                             run.acceptanceSampling, run.variableAcceptanceSampling, run.acceptanceDecision].compactMap { $0 }
+        if !reports.isEmpty || run.seriesCorrelations != nil || run.kMeans != nil {
+            var tables: [MinitabProjectTable]
+            switch (reports.first, run.seriesCorrelations, run.kMeans) {
+            case (let report?, nil, nil) where reports.count == 1:
+                try report.validate()
+                tables = report.exportTables
+            case (nil, let report?, nil):
+                tables = try report.exportTables()
+            case (nil, nil, let report?):
+                tables = try report.exportTables()
+            default:
+                throw SigmaError.invalid("Экспорт этого результата пока не поддерживается.")
+            }
+            var supported = AnalysisRun(title: run.title, worksheet: run.worksheet, worksheetID: run.worksheetID,
+                                        worksheetRevision: run.worksheetRevision, inputs: run.inputs,
+                                        parameters: run.parameters, metrics: [], regression: surface?.fit, mixedPrediction: run.mixedPrediction,
+                                        rankTest: run.rankTest, friedman: run.friedman,
+                                        oneSampleNonparametric: run.oneSampleNonparametric,
+                                        generalizedPrediction: run.generalizedPrediction,
+                                        principalComponents: run.principalComponents,
+                                        principalComponentsPlot: run.principalComponentsPlot,
+                                        factorAnalysis: run.factorAnalysis, factorPlot: run.factorPlot,
+                                        factorDetail: run.factorDetail, factorSorted: run.factorSorted,
+                                        factorCutoff: run.factorCutoff, clustering: run.clustering,
+                                        kMeans: run.kMeans, discriminant: run.discriminant,
+                                        itemAnalysis: run.itemAnalysis,
+                                        correspondence: run.correspondence,
+                                        multipleCorrespondence: run.multipleCorrespondence,
+                                        seriesCorrelations: run.seriesCorrelations,
+                                        adf: run.adf, boxCoxTimeSeries: run.boxCoxTimeSeries,
+                                        attributeCapability: run.attributeCapability,
+                                        nonparametricCapability: run.nonparametricCapability,
+                                        nonnormalCapability: run.nonnormalCapability,
+                                        johnson: run.johnson,
+                                        distributionIdentification: run.distributionIdentification,
+                                        automatedCapability: run.automatedCapability,
+                                        attributeGage: run.attributeGage,
+                                        expandedGage: run.expandedGage,
+                                        toleranceIntervals: run.toleranceIntervals,
+                                        acceptanceSampling: run.acceptanceSampling, variableAcceptanceSampling: run.variableAcceptanceSampling,
+                                        acceptanceDecision: run.acceptanceDecision,
+                                        warrantyPrediction: study?.warranty, repairableGrowth: study?.repairable,
+                                        parametricGrowth: study?.parametric, probit: study?.probit, lifeRegression: study?.life,
+                                        coxRegression: study?.cox, binaryFactorialAnalysis: run.binaryFactorialAnalysis?.tabularFactorial)
+            supported.surfacePlot = run.surfacePlot
+            surface?.restoreDesign(in: &supported)
+            supported.id = run.id
+            supported.minitabCommandLines = run.minitabCommandLines
+            supported.minitabSourceColumns = run.minitabSourceColumns
+            supported.minitabGraphCommand = run.minitabGraphCommand
+            if run.generalizedPrediction != nil || run.mixedPrediction != nil, let saved = run.minitabTables {
+                try saved.forEach { try $0.validate() }
+                supported.minitabTables = saved
+                if let batch = run.generalizedPrediction, saved.contains(where: batch.matchesStabilityTable) {
+                    tables = saved
+                } else {
+                    tables = saved + tables.filter { !saved.contains($0) }
+                }
+            }
+            guard supported == run else { throw SigmaError.invalid("Экспорт этого результата пока не поддерживается.") }
+            return header(run, source: source) + tables.map(Part.table)
         }
         let standaloneTables = run.minitabTables ?? []
         let metricTable = standaloneTables.count == 1 && standaloneTables[0].section == nil && standaloneTables[0].title == nil

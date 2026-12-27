@@ -1,8 +1,18 @@
 import Foundation
 
 enum StudentT {
+    private static func centralArea(_ x: Double, df: Double) throws -> Double {
+        try regularizedBeta(x * x / (df + x * x), a: 0.5, b: df / 2)
+    }
+
     static func survival(_ x: Double, df: Double) throws -> Double {
         if x == 0 { return 0.5 }
+        if df == 1 { return try ContinuousDistribution.cauchy.calculate("CDF", x: -x, first: 0, second: 1, third: 0) }
+        // Near zero, df / (df + x²) can round to one before the beta integral.
+        if abs(x) <= 1, x * x <= df {
+            let area = try centralArea(x, df: df)
+            return (1 - copysign(area, x)) / 2
+        }
         let ratio = abs(x) / sqrt(df)
         let probability = try regularizedBeta(1 / (1 + ratio * ratio), a: df / 2, b: 0.5) / 2
         return x < 0 ? 1 - probability : probability
@@ -10,6 +20,7 @@ enum StudentT {
 
     static func inverseSurvival(_ probability: Double, df: Double) throws -> Double {
         if probability == 0.5 { return 0 }
+        if df == 1 { return try -ContinuousDistribution.cauchy.calculate("INVCDF", x: probability, first: 0, second: 1, third: 0) }
         let tail = min(probability, 1 - probability)
         var lo = 0.0, hi = 1.0
         while try survival(hi, df: df) > tail {
@@ -19,8 +30,11 @@ enum StudentT {
         }
         for _ in 0..<72 {
             let middle = lo + (hi - lo) / 2
-            if try survival(middle, df: df) > tail { lo = middle }
-            else { hi = middle }
+            // Compare the offset from 0.5 directly for probabilities adjacent to the median.
+            let below = try tail >= 0.25 && df >= 1
+                ? centralArea(middle, df: df) < 1 - 2 * tail
+                : survival(middle, df: df) > tail
+            if below { lo = middle } else { hi = middle }
         }
         let magnitude = lo + (hi - lo) / 2
         return probability < 0.5 ? magnitude : -magnitude
@@ -70,11 +84,21 @@ enum StudentT {
 
     private static let convergenceError = SigmaError.invalid("Расчёт распределения Стьюдента не сошёлся.")
 
+    static func logBetaNormalizer(_ a: Double, _ b: Double) -> Double {
+        let z = max(a, b), step = min(a, b)
+        guard z >= 1_000 else { return lgamma(a + b) - lgamma(a) - lgamma(b) }
+        // Subtract Stirling expansions analytically. The next term is at most 1/(1260 z^5).
+        func correction(_ x: Double) -> Double { (1.0 / 12 - 1 / (360 * x * x)) / x }
+        return step * log(z) + (z + step - 0.5) * log1p(step / z) - step
+            + (correction(z + step) - correction(z)) - lgamma(step)
+    }
+
     static func regularizedBeta(_ x: Double, a: Double, b: Double) throws -> Double {
         if x <= 0 { return 0 }
         if x >= 1 { return 1 }
+        if let centered = ToleranceFactors.centeredBetaProbability(x, a: a, b: b) { return centered }
         // Evaluate the continued fraction on the numerically favorable side.
-        let logScale = lgamma(a + b) - lgamma(a) - lgamma(b) + a * log(x) + b * log1p(-x)
+        let logScale = logBetaNormalizer(a, b) + a * log(x) + b * log1p(-x)
         let scale = exp(logScale)
         let result: Double
         if x < (a + 1) / (a + b + 2) {

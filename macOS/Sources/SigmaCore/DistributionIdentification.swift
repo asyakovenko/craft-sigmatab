@@ -309,8 +309,9 @@ public enum DistributionIdentification {
         guard sorted.count >= 2, let min = sorted.first, let max = sorted.last else {
             throw SigmaError.invalid("Для подбора распределения нужны как минимум два измерения.")
         }
-        let n = Double(sorted.count), center = try Statistics.center(sorted)
-        let sigma = sqrt(try Statistics.sampleVariance(sorted, center: center))
+        let n = Double(sorted.count)
+        let (center, residual) = try Statistics.sampleCenter(sorted)
+        let sigma = sqrt(try Statistics.sampleVariance(sorted, center: center, residual: residual))
         let median = sorted[(sorted.count - 1) / 2] / 2 + sorted[sorted.count / 2] / 2
         if sigma == 0 {
             return Sample(count: sorted.count, missing: missing, mean: center, sigma: 0, median: median,
@@ -318,7 +319,7 @@ public enum DistributionIdentification {
         }
         var third = 0.0, fourth = 0.0
         for value in sorted {
-            let z = (value - center) / sigma, square = z * z
+            let z = ((value - center) - residual) / sigma, square = z * z
             third += square * z
             fourth += square * square
         }
@@ -327,5 +328,63 @@ public enum DistributionIdentification {
             - 3 * (n - 1) * (n - 1) / ((n - 2) * (n - 3)) : nil
         return Sample(count: sorted.count, missing: missing, mean: center, sigma: sigma, median: median,
                       minimum: min, maximum: max, skewness: skewness, kurtosis: kurtosis)
+    }
+}
+
+extension DistributionIdentification.Sample {
+    var summaryTable: MinitabProjectTable {
+        .init(section: nil, title: "Исходные данные",
+              headers: ["N", "Пропуски", "Среднее", "Ст. откл.", "Медиана", "Мин.", "Макс.", "Асимметрия", "Эксцесс"],
+              rows: [[.number(Double(count)), .number(Double(missing)), .number(mean), .number(sigma),
+                      .number(median), .number(minimum), .number(maximum),
+                      skewness.map(Cell.number) ?? .missing, kurtosis.map(Cell.number) ?? .missing]])
+    }
+}
+
+extension DistributionIdentification.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        var tables = options.descriptive ? [sample.summaryTable] : []
+        var tests = [[Cell]](), parameters = [[Cell]](), failures = [[Cell]](), percentiles = [[Cell]]()
+        for candidate in candidates {
+            let name = Cell.text(candidate.model.name)
+            switch candidate.fit {
+            case .unavailable(let reason):
+                failures.append([name, .text(reason)])
+                continue
+            case .normal(let plot):
+                parameters.append([name, .number(plot.mean), .missing, .number(plot.sigma), .missing])
+            case .flexible(let fit, _):
+                parameters.append([name, number(fit[.location]), number(fit[.shape]), number(fit[.scale]), number(fit[.threshold])])
+            }
+            tests.append([name, number(candidate.statistic), candidate.pBound.map { .text($0.rawValue) } ?? .missing,
+                          number(candidate.pValue), number(candidate.likelihoodRatioP)])
+            for point in candidate.percentiles {
+                percentiles.append([name, .number(point.percent), number(point.value), number(point.standardError),
+                                    number(point.lower), number(point.upper)])
+            }
+        }
+        if options.fitTests, !tests.isEmpty {
+            tables.append(.init(section: nil, title: "Проверка согласия",
+                                headers: ["Распределение", "AD", "Знак p", "p", "p отношения правдоподобий"], rows: tests))
+        }
+        if options.estimates, !parameters.isEmpty {
+            tables.append(.init(section: nil, title: "Оценки параметров",
+                                headers: ["Распределение", "Положение", "Форма", "Масштаб", "Порог"], rows: parameters))
+        }
+        if let lambda {
+            tables.append(.init(section: nil, title: "Бокс — Кокс", headers: ["λ"], rows: [[.number(lambda)]]))
+        }
+        if let johnson { tables.append(johnson.parameterTable) }
+        if !failures.isEmpty {
+            tables.append(.init(section: nil, title: "Недоступные модели", headers: ["Распределение", "Причина"], rows: failures))
+        }
+        if !percentiles.isEmpty {
+            let level = String(format: "%.15g%%", options.confidence * 100)
+            tables.append(.init(section: nil, title: "Процентили",
+                                headers: ["Распределение", "%", "Оценка", "Ст. ошибка", "Нижняя " + level, "Верхняя " + level],
+                                rows: percentiles))
+        }
+        return tables
     }
 }

@@ -4373,6 +4373,40 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(restoredInput["fittedLine"] as? Bool, false)
     }
 
+    func testNativePlotsRemainVisibleAfterTable() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        workspace.project?.workbook.sheets[0].columns.append(
+            Column(id: "C3", name: "Index", kind: .numeric, values: (1...24).map { Cell.number(Double($0)) })
+        )
+        let book = try XCTUnwrap(workspace.project?.workbook)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 750),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = NSHostingView(rootView: WorkspaceView(workspace: workspace))
+        window.contentView = view
+        func outputHeight(_ node: NSView) -> CGFloat? {
+            if let split = node as? NSSplitView, !split.isVertical, split.arrangedSubviews.count == 2 {
+                return split.arrangedSubviews.first?.frame.height
+            }
+            return node.subviews.compactMap(outputHeight).first
+        }
+        for command in ["DESCRIBE C1.", "HIST C1.", "BOXPLOT C1.", "PLOT C1*C3."] {
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
+            workspace.addResult(try XCTUnwrap(result.reports.first))
+            let minimum: CGFloat = command == "DESCRIBE C1." ? 150 : 450
+            for _ in 0..<40 {
+                try await Task.sleep(for: .milliseconds(25))
+                view.layoutSubtreeIfNeeded()
+                if let height = outputHeight(view), height >= minimum { break }
+            }
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(outputHeight(view)), minimum, command)
+        }
+        XCTAssertEqual(workspace.project?.workbook, book)
+    }
+
     func testNavigatorVisibilityChangesDisplayedSplitView() async throws {
         _ = NSApplication.shared
         let workspace = Workspace()
@@ -4724,6 +4758,44 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertNil(reopened.error)
         XCTAssertEqual(reopened.project?.workbook, project.workbook)
         XCTAssertEqual(reopened.project?.reports, project.reports)
+    }
+
+    func testToolbarSaveKeepsTheOriginalFileWhenProjectChangesDuringEncoding() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sigmatab")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = try XCTUnwrap(workspace.project).encode()
+        try original.write(to: url, options: .withoutOverwriting)
+        func waitUntilIdle() async throws {
+            for _ in 0..<120 {
+                if !workspace.loading { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            XCTFail("Project operation did not complete")
+        }
+        workspace.open(url)
+        try await waitUntilIdle()
+        guard workspace.projectURL == url else { return XCTFail("Missing save destination") }
+        let router = WorkspaceToolbarRouter(workspace: workspace, openWindow: EnvironmentValues().openWindow)
+        workspace.newWorksheet()
+        router.run(.command(.save))
+        guard workspace.loading else { return XCTFail("Save blocked the UI until completion") }
+        XCTAssertFalse(router.canRun(.command(.save)))
+        XCTAssertFalse(workspace.mayReplaceProject())
+        workspace.project?.reports.append(.init(title: "Newer report"))
+        try await waitUntilIdle()
+        XCTAssertNotNil(workspace.error)
+        XCTAssertTrue(workspace.dirty)
+        XCTAssertEqual(try Data(contentsOf: url), original)
+
+        workspace.error = nil
+        router.run(.command(.save))
+        try await waitUntilIdle()
+        XCTAssertNil(workspace.error)
+        XCTAssertFalse(workspace.dirty)
+        XCTAssertEqual(try WorkbookReading.openProject(url), workspace.project)
     }
 
     func testSavePersistsNewWorksheetAndReport() async throws {

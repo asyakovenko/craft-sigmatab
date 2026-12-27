@@ -327,8 +327,8 @@ enum SessionCalculator {
     private static func statistic(_ name: String, _ values: [Double?]) throws -> Double? {
         let present = values.compactMap { $0 }
         switch name {
-        case "SUM": return Value.finite(present.reduce(0, +))
-        case "MEAN": return try? Statistics.center(present)
+        case "SUM": return Value.finite(Statistics.compensatedSum(present))
+        case "MEAN": return try? Statistics.sampleCenter(present).mean
         case "MEDIAN": return present.isEmpty ? nil : RankTests.median(present.sorted())
         case "MIN", "MINIMUM": return present.min()
         case "MAX", "MAXIMUM": return present.max()
@@ -337,8 +337,8 @@ enum SessionCalculator {
             return Value.finite(high - low)
         case "SSQ": return Value.finite(present.reduce(0) { $0 + $1 * $1 })
         case "STDEV", "VARIANCE":
-            guard let center = try? Statistics.center(present),
-                  let variance = try? Statistics.sampleVariance(present, center: center) else { return nil }
+            guard let (center, residual) = try? Statistics.sampleCenter(present),
+                  let variance = try? Statistics.sampleVariance(present, center: center, residual: residual) else { return nil }
             return name == "STDEV" ? sqrt(variance) : variance
         default: throw SigmaError.invalid("Функция \(name) пока недоступна в калькуляторе.")
         }

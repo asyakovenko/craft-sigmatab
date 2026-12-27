@@ -58,6 +58,28 @@ public enum WarrantyPrediction {
                         inputs: inputs, metrics: [], warrantyPrediction: self)
         }
 
+        var exportTables: [MinitabProjectTable] {
+            var tables = [
+                MinitabProjectTable(section: title, title: "Распределение",
+                                    headers: ["Модель"] + options.model.reliabilityParameterLabels,
+                                    rows: [[.text(options.model.name)] + parameters.map(Cell.number)]),
+                MinitabProjectTable(section: title, title: "Текущие гарантийные обращения",
+                                    headers: ["Отгружено", "Отказы", "Под риском", "Ожидалось", "Нижняя граница", "Верхняя граница"],
+                                    rows: [[.number(Double(shipped)), .number(Double(observed)), .number(Double(atRisk))] + current.valueAndLimits]),
+                MinitabProjectTable(section: title, title: "Прогноз отказов",
+                                    headers: ["Период", "Выпуск", "Под риском", "Ожидается", "Нижняя граница", "Верхняя граница"],
+                                    rows: forecast.map { row in
+                    [.number(Double(row.period)), .number(Double(row.production)), .number(Double(row.potential))] + row.failures.valueAndLimits
+                })
+            ]
+            if options.unitCost != nil {
+                tables.append(.init(section: title, title: "Прогноз затрат",
+                                    headers: ["Период", "Ожидается", "Нижняя граница", "Верхняя граница"],
+                                    rows: forecast.compactMap { row in row.cost.map { [.number(Double(row.period))] + $0.valueAndLimits } }))
+            }
+            return tables
+        }
+
         func validate() throws {
             func estimateValid(_ estimate: Analysis.Estimate, from value: Double) -> Bool {
                 estimate.valid && estimate.value == value && value >= 0 && estimate.standardError == nil

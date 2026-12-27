@@ -2,6 +2,52 @@ import XCTest
 @testable import SigmaCore
 
 final class ControlChartTests: XCTestCase {
+    func testSignalsUseUnroundedLimitsAcrossOffsets() throws {
+        let data = [0.0, 0, 0, 0, 4]
+        // The last observation lies above mean + 3σ = 3.8, although both round to offset + 4.
+        for offset in [0.0, 1e16, -1e16] {
+            let shifted = data.map { offset + $0 }
+            let individuals = try ControlCharts.individuals(shifted, options: .init(historicalSigma: 1))
+            XCTAssertEqual(individuals.series[0].signals.map(\.index), [5])
+            XCTAssertEqual(individuals.series[0].points.map(\.value), shifted.map(Optional.some))
+            let response = Column(id: "C1", name: "Value", kind: .numeric, values: shifted.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "Measurements", rowCount: shifted.count, columns: [response])
+            let run = try SessionCommands.execute("XBARCHART C1 1;\nSIGMA 1.",
+                                                   workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(run.issue)
+            let chart = try XCTUnwrap(run.reports.first?.controlCharts?.first)
+            XCTAssertEqual(chart.signals.map(\.index), [5])
+            XCTAssertEqual(chart.points.last?.limits?.upper, offset + 3.8)
+            let grouped = try ControlCharts.subgroups(shifted.flatMap { [$0, $0, $0, $0] }, grouping: .size(4),
+                                                       dispersion: .range, options: .init(historicalSigma: 2))
+            XCTAssertEqual(grouped.series[0].signals.map(\.index), [5])
+            XCTAssertEqual(grouped.series[0].points.last?.value, offset + 4)
+        }
+    }
+
+    func testOverflowWhenRestoringUpperLimitFails() {
+        let large = Double.greatestFiniteMagnitude / 2
+        let options = ControlChartOptions(historicalSigma: large / 2)
+        XCTAssertThrowsError(try ControlCharts.individuals([large, large], options: options))
+        XCTAssertThrowsError(try ControlCharts.subgroups([large, large], grouping: .size(2), dispersion: .range, options: options))
+    }
+
+    func testSubgroupSigmaIgnoresCommonOffsetAndRetainsGaps() throws {
+        for offset in [0.0, 1e16, -1e16] {
+            let values: [Double?] = [offset, offset + 2, nil, nil, offset + 4, offset + 6]
+            let groups = try ControlCharts.groups(values, by: .size(2))
+            for pooled in [false, true] {
+                let result = try ControlCharts.subgroups(groups, cells: values.count, dispersion: .standardDeviation,
+                    options: .init(historicalMean: offset + 4), pooled: pooled, unbiasSigma: false)
+                XCTAssertEqual(result.sigma, sqrt(2), accuracy: 1e-12)
+                XCTAssertEqual(result.series[0].points[0].limits?.center, offset + 4)
+                XCTAssertNil(result.series[0].points[1].value)
+                XCTAssertEqual(result.series[1].points.map(\.value), [sqrt(2), nil, sqrt(2)])
+                XCTAssertEqual(result.missing, 2)
+            }
+        }
+    }
+
     func testPublishedIndividualsAndMovingRange() throws {
         let columns = try sample("DetergentpH")
         let result = try ControlCharts.individuals(values("pH", in: columns).numbers,

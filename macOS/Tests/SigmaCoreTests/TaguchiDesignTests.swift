@@ -267,6 +267,58 @@ final class TaguchiDesignTests: XCTestCase {
         XCTAssertEqual(result.workbook.sheets.first, sheets.first)
     }
 
+    func testTaguchiDesignOnlyExportLeavesOriginalAnalysisIntact() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let samples = URL(fileURLWithPath: root).appendingPathComponent("20261207-taguchi-windows-beta/Windows/02-Projects")
+        let project = try WorkbookReading.openProject(samples.appendingPathComponent("BasilGrowth-storage.MPX"))
+        let source = try XCTUnwrap(project.workbook.sheets.first)
+        let settings = try XCTUnwrap(source.minitabIdentity?.taguchiSettings)
+        let plan = try XCTUnwrap(TaguchiAnalysis.designOnlyCopy(of: source))
+        XCTAssertNil(TaguchiAnalysis.minitabExportWarning(for: [plan]))
+        XCTAssertNil(TaguchiAnalysis.designOnlyCopy(of: plan))
+        XCTAssertEqual(source.minitabIdentity?.taguchiSettings?.document, settings.document)
+        XCTAssertNotNil(TaguchiAnalysis.minitabExportWarning(for: [source]))
+        let normal = try MinitabWorksheetWriting.encode(source, runs: project.runs)
+        let limited = try MinitabWorksheetWriting.encode(plan, runs: project.runs)
+        for (data, original) in [(normal, true), (limited, false)] {
+            let copy = try XCTUnwrap(WorkbookReading.readMinitab(data, isProject: false).sheets.first)
+            XCTAssertEqual(copy.columns.count, 22)
+            XCTAssertEqual(copy.rowCount, 32)
+            XCTAssertEqual(copy.columns.map(\.name), source.columns.map(\.name))
+            XCTAssertEqual(copy.columns.map(\.kind), source.columns.map(\.kind))
+            XCTAssertEqual(copy.columns.map(\.values), source.columns.map(\.values))
+            XCTAssertEqual(copy.taguchiPlan, source.taguchiPlan)
+            XCTAssertNotNil(copy.taguchiPlan)
+            XCTAssertEqual(copy.minitabIdentity?.taguchiSettings != nil, original)
+        }
+    }
+
+    func testMissingOptionsSelectionWarnsForStaticAndDynamicTaguchiExports() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let samples = URL(fileURLWithPath: root).appendingPathComponent("20261207-taguchi-windows-beta/Windows/02-Projects")
+        for name in ["Taguchi-Static.MPX", "Taguchi-Dynamic.MPX"] {
+            var sheet = try XCTUnwrap(WorkbookReading.openProject(samples.appendingPathComponent(name)).workbook.sheets.first)
+            XCTAssertNil(TaguchiAnalysis.minitabExportWarning(for: [sheet]), name)
+            XCTAssertNil(TaguchiAnalysis.designOnlyCopy(of: sheet), name)
+            let source = try XCTUnwrap(sheet.minitabIdentity?.taguchiSettings)
+            var fields = try XCTUnwrap(JSONSerialization.jsonObject(with: source.document) as? [String: Any])
+            XCTAssertNotNil(fields.removeValue(forKey: "OptionsSelection"))
+            let document = try JSONSerialization.data(withJSONObject: fields)
+            sheet.minitabIdentity?.taguchiSettings = .init(document: document, columnNames: source.columnNames,
+                rowCount: source.rowCount, layout: source.layout, compatibleRevision: source.compatibleRevision,
+                columnIDs: source.columnIDs)
+            let warning = TaguchiAnalysis.minitabExportWarning(for: [sheet])
+            XCTAssertTrue(warning?.contains("OptionsSelection") == true, name)
+            XCTAssertEqual(sheet.minitabIdentity?.taguchiSettings?.document, document)
+            sheet.columns[0].name += " changed"
+            XCTAssertNil(TaguchiAnalysis.minitabExportWarning(for: [sheet]), name)
+        }
+    }
+
     func testImportedTaguchiAnalysisSettingsSurviveCompatibleExport() throws {
         guard let directory = ProcessInfo.processInfo.environment["MINITAB_TAGUCHI_SAMPLES"] else {
             throw XCTSkip("MINITAB_TAGUCHI_SAMPLES is not set")

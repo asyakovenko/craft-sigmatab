@@ -207,6 +207,33 @@ public enum ParametricGrowth {
             return columns
         }
 
+        var exportTables: [MinitabProjectTable] {
+            var tables = [MinitabProjectTable(section: title, title: "Параметры модели",
+                                               headers: ["Выборка", "Параметр", "Оценка", "SE", "Нижняя граница", "Верхняя граница"],
+                                               rows: curves.flatMap { curve in
+                [[Cell.text(curve.name), .text("Форма")] + curve.model.shape.estimateCells,
+                 [Cell.text(curve.name), .text("Масштаб")] + curve.model.scale.estimateCells]
+            })]
+            func tests(_ items: [Test], section: String) {
+                guard !items.isEmpty else { return }
+                tables.append(.init(section: section, title: "Критерии", headers: ["Критерий", "Статистика", "DF", "p"],
+                                    rows: items.map { [.text($0.name), .number($0.statistic),
+                                                       $0.degrees.map { .number(Double($0)) } ?? .missing, .number($0.p)] }))
+            }
+            for curve in curves {
+                tables.append(.init(section: curve.name, title: "Системы", headers: ["Система", "Наработка", "Отказов", "Окончание"],
+                                    rows: curve.units.map { [.text($0.name), .number($0.horizon), .number(Double($0.failures)),
+                                                              .text($0.timeTruncated ? "По времени" : "По отказу")] }))
+                tests(curve.tests, section: curve.name)
+                if options.showSteps, !curve.model.steps.isEmpty {
+                    tables.append(.init(section: curve.name, title: "Итерации", headers: ["Форма", "Масштаб", "LogLikelihood"],
+                                        rows: curve.model.steps.map { [.number($0.shape), .number($0.scale), .number($0.logLikelihood)] }))
+                }
+            }
+            tests(comparisons, section: "Сравнение кривых")
+            return tables
+        }
+
         func validate() throws {
             func points(_ values: [PlotPoint]) -> Bool {
                 values.allSatisfy { $0.x >= 0 && $0.x.isFinite && $0.y >= 0 && $0.y.isFinite }

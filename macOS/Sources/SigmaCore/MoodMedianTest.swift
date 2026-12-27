@@ -10,6 +10,7 @@ public enum MoodMedianTest {
         public let name: String
         public let count: Int
         public let median: Double
+        fileprivate let medianResidual: Double?
         public let below: Int
         public let above: Int
         public let iqr: Double
@@ -27,6 +28,12 @@ public enum MoodMedianTest {
         public let missing: Int
         public let diagnostics: NonparametricFits
 
+        public var medianDifference: Double? {
+            guard groups.count == 2, difference != nil else { return nil }
+            return (groups[0].median - groups[1].median)
+                + ((groups[0].medianResidual ?? 0) - (groups[1].medianResidual ?? 0))
+        }
+
         func validate() throws {
             func validInterval(_ interval: MedianInterval) -> Bool {
                 interval.lower.isFinite && interval.upper.isFinite && interval.lower <= interval.upper
@@ -37,9 +44,10 @@ public enum MoodMedianTest {
                   groups.allSatisfy({ group in
                       group.count > 0 && (0...group.count).contains(group.below)
                           && group.above == group.count - group.below && group.median.isFinite
+                          && abs(group.medianResidual ?? 0) <= group.median.ulp / 2
                           && group.iqr.isFinite && group.iqr >= 0 && validInterval(group.interval)
                   }), difference.map({ groups.count == 2 && validInterval($0)
-                      && (groups[0].median - groups[1].median).isFinite }) ?? true,
+                      && medianDifference?.isFinite == true }) ?? true,
                   diagnostics.fitted.count == diagnostics.residuals.count,
                   diagnostics.fitted.allSatisfy({ $0?.isFinite ?? true }),
                   diagnostics.residuals.allSatisfy({ $0?.isFinite ?? true }) else {
@@ -64,10 +72,10 @@ public enum MoodMedianTest {
                                     rows: [[.number(overallMedian), .number(Double(df)), .number(test.statistic),
                                             .number(test.p), .number(Double(missing))]])
             ]
-            if let difference {
+            if let difference, let medianDifference {
                 tables.append(MinitabProjectTable(section: MoodMedianTest.title, title: "Разность медиан",
                                                   headers: ["Разность", "Нижняя граница", "Верхняя граница", "Доверие"],
-                                                  rows: [[.number(groups[0].median - groups[1].median),
+                                                  rows: [[.number(medianDifference),
                                                           .number(difference.lower), .number(difference.upper),
                                                           .number(difference.confidence)]]))
             }
@@ -84,12 +92,15 @@ public enum MoodMedianTest {
         let eligible = samples.filter { $0.values.count >= 2 }.count
         guard eligible >= 2 else { throw SigmaError.invalid("Нужны хотя бы две группы с двумя или более наблюдениями.") }
         let observations = samples.flatMap(\.values).sorted()
-        let overall = RankTests.median(observations)
-        let spread = max(abs(observations[0]), abs(observations[observations.count - 1]))
+        let minimum = observations[0], maximum = observations[observations.count - 1]
+        let origin = Statistics.origin(minimum: minimum, maximum: maximum)
+        let overall = RankTests.midpoint(observations[(observations.count - 1) / 2] - origin,
+                                         observations[observations.count / 2] - origin)
+        let spread = max(abs(minimum - origin), abs(maximum - origin))
         let tolerance = (4 * Double.ulpOfOne) * spread + (4 * Double.ulpOfOne) * abs(overall)
         let lower = overall - tolerance, upper = overall + tolerance
-        let below = observations.prefix { $0 < lower }.count
-        let above = observations.count - observations.prefix { $0 <= upper }.count
+        let below = observations.prefix { $0 - origin < lower }.count
+        let above = observations.count - observations.prefix { $0 - origin <= upper }.count
         let groupCount = samples.count
         let tiesAbove = above < below &&
             (above < observations.count / 3 || (above < groupCount && below >= groupCount))
@@ -100,16 +111,21 @@ public enum MoodMedianTest {
         var sortedGroups: [[Double]] = []
         let groups = try samples.map { sample in
             try cancellation()
-            let sorted = sample.values.sorted()
+            let sorted = sample.values.map { $0 - origin }.sorted()
             let median = RankTests.median(sorted)
             fittedByLevel[sample.level] = median
             sortedGroups.append(sorted)
             let lowCount = tiesAbove ? sorted.prefix { $0 < lower }.count : sorted.prefix { $0 <= upper }.count
             let iqr = quartile(sorted, fraction: 0.75) - quartile(sorted, fraction: 0.25)
             guard iqr.isFinite else { throw Statistics.rangeError }
-            return Group(name: sample.level.text, count: sorted.count, median: median,
+            let interval = try MedianInterval.interpolated(sorted, confidence: 0.95)
+            let estimate = origin + median
+            let residual = median - (estimate - origin)
+            return Group(name: sample.level.text, count: sorted.count, median: estimate,
+                         medianResidual: residual == 0 ? nil : residual,
                          below: lowCount, above: sorted.count - lowCount, iqr: iqr,
-                         interval: try MedianInterval.interpolated(sorted, confidence: 0.95))
+                         interval: MedianInterval(lower: origin + interval.lower, upper: origin + interval.upper,
+                                                  confidence: interval.confidence))
         }
         let included = groups.filter(\.included)
         let lowTotal = included.reduce(0) { $0 + $1.below }
@@ -130,10 +146,10 @@ public enum MoodMedianTest {
         let fitted = zip(response.values, factor.values).map { observation, level in
             observation == .missing ? nil : fittedByLevel[level]
         }
-        return Result(groups: groups, overallMedian: overall, tiesAbove: tiesAbove, df: df,
+        return Result(groups: groups, overallMedian: origin + overall, tiesAbove: tiesAbove, df: df,
                       test: RankTests.Test(statistic: statistic, p: try ChiSquare.survival(statistic, df: df)),
                       difference: difference, missing: missing,
-                      diagnostics: try NonparametricFits(response: response.numbers, fitted: fitted))
+                      diagnostics: try NonparametricFits(response: response.numbers, fitted: fitted, origin: origin))
     }
 
     private static func quartile(_ sorted: [Double], fraction: Double) -> Double {

@@ -23,6 +23,14 @@ public enum VariableAcceptanceSampling {
             return upper - lower
         }
 
+        fileprivate func accepts(_ plan: Plan, mean: Double, deviation: Double,
+                                 lowerZ: Double?, upperZ: Double?, maximum: Double?) -> Bool {
+            // With zero measured variation the mean must lie inside the specified limits.
+            let lowerPassed = lowerZ.map { $0 >= plan.criticalDistance } ?? (lower.map { mean >= $0 } ?? true)
+            let upperPassed = upperZ.map { $0 >= plan.criticalDistance } ?? (upper.map { mean <= $0 } ?? true)
+            return lowerPassed && upperPassed && (maximum.map { deviation <= $0 } ?? true)
+        }
+
         func validate() throws {
             guard lower != nil || upper != nil,
                   [lower, upper].compactMap({ $0 }).allSatisfy(\.isFinite),
@@ -90,7 +98,7 @@ public enum VariableAcceptanceSampling {
 
         public func report(in sheet: Worksheet) -> AnalysisRun {
             AnalysisRun(title: VariableAcceptanceSampling.title, worksheet: sheet.name, worksheetID: sheet.id,
-                        inputs: [], metrics: [], variableAcceptanceSampling: self)
+                        worksheetRevision: sheet.dataRevision, inputs: [], metrics: [], variableAcceptanceSampling: self)
         }
 
         func validate() throws {
@@ -133,8 +141,15 @@ public enum VariableAcceptanceSampling {
             try specifications.validate()
             guard plan.sampleSize >= (specifications.sigma == nil ? 2 : 1), plan.sampleSize <= maximumCount,
                   plan.criticalDistance.isFinite, plan.criticalDistance > 0, mean.isFinite, deviation.isFinite, deviation >= 0,
+                  specifications.sigma.map({ $0 == deviation }) ?? true,
+                  (lowerZ != nil) == (specifications.lower != nil && deviation > 0),
+                  (upperZ != nil) == (specifications.upper != nil && deviation > 0),
                   [lowerZ, upperZ].compactMap({ $0 }).allSatisfy(\.isFinite),
-                  maximumDeviation.map({ $0.isFinite && $0 > 0 }) ?? true else {
+                  (maximumDeviation != nil) == (specifications.width != nil && specifications.sigma == nil
+                      && (specifications.wallis || plan.sampleSize > 2)),
+                  maximumDeviation.map({ $0.isFinite && $0 > 0 }) ?? true,
+                  accepted == specifications.accepts(plan, mean: mean, deviation: deviation,
+                                                      lowerZ: lowerZ, upperZ: upperZ, maximum: maximumDeviation) else {
                 throw SigmaError.invalid("Повреждены результаты проверки партии.")
             }
         }
@@ -149,20 +164,18 @@ public enum VariableAcceptanceSampling {
         guard values.count >= (specifications.sigma == nil ? 2 : 1) else {
             throw SigmaError.invalid("Недостаточно измерений для проверки партии.")
         }
-        let mean = try Statistics.center(values)
-        let deviation = try specifications.sigma ?? sqrt(Statistics.sampleVariance(values, center: mean))
+        let (mean, residual) = try Statistics.sampleCenter(values)
+        let deviation = try specifications.sigma ?? sqrt(Statistics.sampleVariance(values, center: mean, residual: residual))
         let plan = Plan(sampleSize: values.count, criticalDistance: criticalDistance)
         let maximum = try maximumDeviation(plan, specifications)
-        let lowerZ = deviation == 0 ? nil : specifications.lower.map { (mean - $0) / deviation }
-        let upperZ = deviation == 0 ? nil : specifications.upper.map { ($0 - mean) / deviation }
+        let lowerZ = deviation == 0 ? nil : specifications.lower.map { ((mean - $0) + residual) / deviation }
+        let upperZ = deviation == 0 ? nil : specifications.upper.map { (($0 - mean) - residual) / deviation }
         guard [lowerZ, upperZ].compactMap({ $0 }).allSatisfy(\.isFinite) else { throw Statistics.rangeError }
-        // With zero measured variation, use the limiting inequalities in measurement units.
-        let span = deviation * criticalDistance
-        let lowerPassed = lowerZ.map { $0 >= criticalDistance } ?? (specifications.lower.map { mean - $0 >= span } ?? true)
-        let upperPassed = upperZ.map { $0 >= criticalDistance } ?? (specifications.upper.map { $0 - mean >= span } ?? true)
+        let accepted = specifications.accepts(plan, mean: mean, deviation: deviation,
+                                               lowerZ: lowerZ, upperZ: upperZ, maximum: maximum)
         return Decision(input: column.name, specifications: specifications, plan: plan, mean: mean,
                         deviation: deviation, lowerZ: lowerZ, upperZ: upperZ, maximumDeviation: maximum,
-                        accepted: lowerPassed && upperPassed && (maximum.map { deviation <= $0 } ?? true))
+                        accepted: accepted)
     }
 
     public static func run(_ request: Request, options: Options,
@@ -320,7 +333,9 @@ public enum VariableAcceptanceSampling {
         let minimum = 2 * normalCDF(-halfWidth)
         if quality < minimum { return nil }
         if quality == minimum { return quality / 2 }
-        if quality >= 0.5 + normalCDF(-2 * halfWidth) || !halfWidth.isFinite { return quality }
+        // If even the midpoint tail underflows, the farther limit cannot contribute.
+        // Searching across the full width would lose the near limit at large width/sigma.
+        if minimum == 0 || quality >= 0.5 + normalCDF(-2 * halfWidth) { return quality }
         var low = max(0, -Statistics.normalQuantile(quality)), high = halfWidth
         for _ in 0..<60 {
             let x = (low + high) / 2
@@ -411,5 +426,51 @@ public enum VariableAcceptanceSampling {
         }
         return [point(lower), point((low + high) / 2), point(upper)]
             .filter { $0.outgoingQuality != nil }.max { ($0.outgoingQuality ?? 0) < ($1.outgoingQuality ?? 0) }
+    }
+}
+
+private extension VariableAcceptanceSampling.Specifications {
+    var conditions: [[Cell]] {
+        var rows = [[Cell]]()
+        if let lower { rows.append([.text("Нижний допуск"), .number(lower)]) }
+        if let upper { rows.append([.text("Верхний допуск"), .number(upper)]) }
+        if let sigma { rows.append([.text("Историческая сигма"), .number(sigma)]) }
+        if sigma == nil, width != nil {
+            rows.append([.text("Метод Уоллиса"), .text(wallis ? "Да" : "Нет")])
+        }
+        return rows
+    }
+}
+
+extension VariableAcceptanceSampling.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        let conditions = options.specifications.conditions + [[.text("Единица качества"), .text(options.unit.title(for: .binomial))]]
+        var tables = AcceptanceSampling.Tables(conditions: conditions, lot: options.lotSize, aql: options.aql, rql: options.rql,
+                                                hasMaximum: evaluations.contains { $0.maximumDeviation != nil })
+        if created { tables.risks(alpha: options.alpha, beta: options.beta) }
+        for item in evaluations {
+            tables.plan(n: item.plan.sampleSize, criterion: item.plan.criticalDistance,
+                        producer: item.producerRisk, consumer: item.consumerRisk, maximum: item.maximumDeviation,
+                        aoql: item.maximumOutgoingQuality?.outgoingQuality, quality: item.maximumOutgoingQuality?.quality)
+            for point in item.points {
+                tables.point(quality: point.quality, accepting: point.accepting, aoq: point.outgoingQuality, ati: point.totalInspection)
+            }
+        }
+        return tables.result(created: created, criterion: "Критическое расстояние k")
+    }
+}
+
+extension VariableAcceptanceSampling.Decision: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        var rows = specifications.conditions
+        rows.append([.text("Объём выборки"), .number(Double(plan.sampleSize))])
+        rows.append([.text("Критическое расстояние k"), .number(plan.criticalDistance)])
+        rows.append([.text("Среднее"), .number(mean)])
+        if specifications.sigma == nil { rows.append([.text("Стандартное отклонение"), .number(deviation)]) }
+        if let lowerZ { rows.append([.text("Z до нижнего допуска"), .number(lowerZ)]) }
+        if let upperZ { rows.append([.text("Z до верхнего допуска"), .number(upperZ)]) }
+        if let maximumDeviation { rows.append([.text("Макс. отклонение"), .number(maximumDeviation)]) }
+        return [.init(section: nil, title: accepted ? "Партия принята" : "Партия отклонена",
+                      headers: ["Показатель", "Значение"], rows: rows)]
     }
 }

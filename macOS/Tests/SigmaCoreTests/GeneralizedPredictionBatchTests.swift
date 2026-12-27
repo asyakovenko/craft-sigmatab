@@ -2,6 +2,73 @@ import XCTest
 @testable import SigmaCore
 
 final class GeneralizedPredictionBatchTests: XCTestCase {
+    func testMPXRetainsPredictionRowsAndBindsOnlyToCurrentWorksheet() throws {
+        let source = try sample()
+        var sheet = source.workbook.sheets[1]
+        sheet.dataRevision = UUID()
+        let model = try XCTUnwrap(source.runs.last { $0.worksheetID == sheet.id })
+        let fit = try XCTUnwrap(model.storedGeneralizedModel?.fit)
+        let batch = try fit.predict(in: sheet, columns: ["C6", "C7", "C8"], interval: .upper)
+        let saved = batch.report(in: sheet, model: model)
+        var project = SigmaProject(workbook: Workbook(name: "Check", sheets: [sheet]), runs: [saved])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        for stale in [false, true] {
+            if stale { project.workbook.sheets[0].dataRevision = UUID() }
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertNil(file.compatibilityWarning)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            let run = try XCTUnwrap(project.runs.first)
+            let result = try XCTUnwrap(run.generalizedPrediction)
+            XCTAssertEqual(result.rows, batch.rows)
+            XCTAssertEqual(result.intervalKind, .upper)
+            XCTAssertEqual(run.inputs, saved.inputs)
+            XCTAssertEqual(run.parameters, saved.parameters)
+            XCTAssertNil(run.minitabTables)
+            XCTAssertEqual(project.isOutdated(run), stale)
+            var book = project.workbook
+            if stale {
+                XCTAssertThrowsError(try book.storeGeneralizedPredictions(result, statistics: [.fit]))
+                XCTAssertEqual(book, project.workbook)
+            } else {
+                try book.storeGeneralizedPredictions(result, statistics: [.fit, .confidence])
+                XCTAssertEqual(book.sheets[0].columns.count, sheet.columns.count + 2)
+                XCTAssertEqual(book.sheets[0].columns.last?.values[3], .missing)
+                let text = try ResultOutputExport.plainText(run)
+                XCTAssertTrue(text.contains(GeneralizedPredictionBatch.Issue.unknownLevel.rawValue))
+                XCTAssertTrue(text.contains("Верхняя ДГ"))
+                XCTAssertFalse(text.contains("Нижняя ДГ"))
+            }
+        }
+    }
+
+    func testPredictionExportKeepsFixedBatchTableOnceAndRejectsMisalignedWeights() throws {
+        guard let folder = ProcessInfo.processInfo.environment["MINITAB_STABILITY_SAMPLES"] else {
+            throw XCTSkip("MINITAB_STABILITY_SAMPLES is not set")
+        }
+        let source = try WorkbookReading.openProject(URL(fileURLWithPath: folder).appendingPathComponent("ShelfLife_model.MWX"))
+        let sheet = source.workbook.sheets[0]
+        let result = try SessionCommands.execute("PREDICT C4;\nKPREDICTORS 53.18 \"1\";\nKPREDICTORS 53.18 \"2\".",
+                                                 workbook: source.workbook, sheetID: sheet.id, availableModels: source.runs)
+        let run = try XCTUnwrap(result.reports.first)
+        var batch = try XCTUnwrap(run.generalizedPrediction)
+        batch.constantWeights = [1]
+        XCTAssertThrowsError(try batch.validate())
+        let text = try ResultOutputExport.plainText(run)
+        XCTAssertTrue(text.contains("Month"))
+        XCTAssertEqual(text.components(separatedBy: "Нижняя ПГ").count, 2)
+        let file = try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook, runs: [run]))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try file.write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        let saved = try XCTUnwrap(reopened.runs.first { $0.generalizedPrediction != nil })
+        XCTAssertEqual(saved.minitabTables, run.minitabTables)
+        XCTAssertEqual(try ResultOutputExport.plainText(saved), text)
+    }
+
     func testStoredBinaryBatchPersistsAlignedColumnsAndWorksheetRevision() throws {
         var project = try sample()
         let sheet = project.workbook.sheets[0]

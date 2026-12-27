@@ -295,6 +295,17 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
 
     var diagnosticParameterCount: Int { coefficients.count }
 
+    func validateSurfaceFit(width: Int) throws {
+        guard (1...2_000).contains(width), coefficients.count == width, hasConstant,
+              inverse.count == width, inverse.allSatisfy({ $0.count == width }),
+              scales.allSatisfy({ $0.isFinite && $0 > 0 }), s >= 0, critical >= 0,
+              confidence > 0, confidence < 1, factorialProjection == nil,
+              predictors.allSatisfy({ $0.nested == nil }),
+              surfaceCoding?.values.allSatisfy({ $0.halfSpan != 0 }) != false
+        else { throw WorkbookReading.archiveError }
+        _ = try responseEvaluator()
+    }
+
     func worksheetDiagnostics(response: Column, in sheet: Worksheet, rows: IndexSet, cancellation: () throws -> Void) rethrows
         -> [RegressionObservation]? {
         let inputs = predictors.compactMap { predictor in sheet.columns.first { $0.id == predictor.id } }

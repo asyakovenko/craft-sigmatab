@@ -70,6 +70,24 @@ public enum SeriesCorrelations {
                         inputs: series, metrics: [], seriesCorrelations: self)
         }
 
+        func exportTables() throws -> [MinitabProjectTable] {
+            try validate()
+            var headers = ["Лаг", method.rawValue]
+            if method != .cross { headers += ["t", "Граница ±"] }
+            if method == .autocorrelation { headers.append("Льюнг — Бокс Q") }
+            guard values.count <= (WorkbookReading.maxCells - 3) / headers.count else { throw Statistics.rangeError }
+            let settings = MinitabProjectTable(section: nil, title: "Условия анализа",
+                headers: ["Ряды", "Наблюдений", "Начальная строка"],
+                rows: [[.text(series.joined(separator: " · ")), .number(Double(sampleCount)), .number(Double(firstRow))]])
+            let rows = values.map { point -> [Cell] in
+                var row: [Cell] = [.number(Double(point.lag)), .number(point.coefficient)]
+                if let t = point.t, let limit = point.limit { row += [.number(t), .number(limit)] }
+                if let q = point.ljungBox { row.append(.number(q)) }
+                return row
+            }
+            return [settings, MinitabProjectTable(section: nil, title: "Таблица лагов", headers: headers, rows: rows)]
+        }
+
         func validate() throws {
             let error = SigmaError.invalid("Повреждены сохранённые корреляции временных рядов.")
             guard sampleCount >= 2, sampleCount <= WorkbookReading.maxCells,
@@ -163,17 +181,11 @@ public enum SeriesCorrelations {
     }
 
     private static func normalized(_ values: [Double]) throws -> [Double] {
-        let mean = try Statistics.center(values)
-        var centered = values.map { $0 - mean }
-        if !centered.allSatisfy(\.isFinite) {
-            let magnitude = values.map(abs).max() ?? 0
-            centered = values.map { $0 / magnitude - mean / magnitude }
-        }
-        guard let scale = centered.map(abs).max(), scale > 0, scale.isFinite else {
+        let scaled = try CorrelationAnalysis.centered(values)
+        let length = sqrt(LinearRegression.dot(scaled, scaled))
+        guard length > 0, length.isFinite else {
             throw SigmaError.invalid("Для корреляции нужна вариация в каждом ряду.")
         }
-        let scaled = centered.map { $0 / scale }
-        let length = sqrt(LinearRegression.dot(scaled, scaled))
         return scaled.map { $0 / length }
     }
 

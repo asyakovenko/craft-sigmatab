@@ -181,8 +181,8 @@ public enum PrincipalComponents {
         for (column, variable) in columns.enumerated() {
             try cancellation()
             let values = rows.compactMap { variable.values[$0].number }
-            let mean = try Statistics.center(values)
-            let centered = values.map { $0 - mean }
+            let (mean, residual) = try Statistics.sampleCenter(values)
+            let centered = values.map { ($0 - mean) - residual }
             if matrix == .correlation {
                 guard let scale = centered.map(abs).max(), scale.isFinite else { throw Statistics.rangeError }
                 guard scale > 0 else {
@@ -217,5 +217,27 @@ public enum PrincipalComponents {
             }
         }
         return sqrt(numerator * (lower + upper) / 2)
+    }
+}
+
+extension PrincipalComponents.Result {
+    var exportTables: [MinitabProjectTable] {
+        let names = coefficients.indices.map { "PC\($0 + 1)" }
+        var conditions: [[Cell]] = [
+            [.text("Матрица"), .text(matrix.title)], [.text("Полных строк"), .number(Double(observations.count))],
+            [.text("Всего строк"), .number(Double(rowCount))], [.text("Компоненты"), .number(Double(names.count))]
+        ]
+        if let outlierLimit { conditions.append([.text("Порог расстояния Махаланобиса"), .number(outlierLimit)]) }
+        let rows: [[Cell]] = spectrum.enumerated().map { index, value in
+            [.text("PC\(index + 1)"), .number(value.eigenvalue), .number(value.proportion), .number(value.cumulative)]
+        }
+        let weights = variables.indices.map { row in
+            [Cell.text(variables[row])] + coefficients.map { Cell.number($0[row]) }
+        }
+        return [
+            .init(section: nil, title: "Главные компоненты", headers: ["Параметр", "Значение"], rows: conditions),
+            .init(section: nil, title: "Спектр", headers: ["Компонента", "Собственное значение", "Доля", "Накопленная доля"], rows: rows),
+            .init(section: nil, title: "Собственные векторы", headers: ["Переменная"] + names, rows: weights)
+        ]
     }
 }

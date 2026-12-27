@@ -4,6 +4,25 @@ import XCTest
 
 @MainActor
 final class GraphHelpTests: XCTestCase {
+    func testProjectHelpExplainsSummaryOnlyMPXAndCompactFileCompatibility() throws {
+        let entry = try XCTUnwrap(CraftHelpView.matchingEntries("Open and Save Project").first)
+        for term in ["RNGAGE", "TREND", "сводки", "PNG", "beta.1", "beta.2", "OptionsSelection", "RRFOREST",
+                     "Данные и план", "Predict", "TSPLOT", "BOXPLOT", "HIST"] {
+            XCTAssertTrue(entry.instructions.contains(term), term)
+        }
+        XCTAssertTrue(CraftHelpView.matchingEntries("RNGAGE").contains { $0.id == entry.id })
+    }
+
+    func testMCPHelpFindsReadOnlyProfilesAndExplainsWhenReportsAreSaved() throws {
+        let entry = try XCTUnwrap(CraftHelpView.matchingEntries("profile_columns").first)
+        XCTAssertEqual(entry.craft, "Поделиться листом")
+        for term in ["видимые", "описательную статистику", "диаграммы размаха", "скрытые столбцы",
+                     "check", "preview", "summary", "full", "Отозвать доступ", "Доступ MCP", "dataRowCount"] {
+            XCTAssertTrue(entry.instructions.contains(term), term)
+        }
+        XCTAssertEqual(CraftHelpView.matchingEntries("run_analysis").first?.craft, entry.craft)
+    }
+
     func testSessionDataHelpExamplesFromBlankSheet() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

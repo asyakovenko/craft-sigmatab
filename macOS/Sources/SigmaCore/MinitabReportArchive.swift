@@ -4,6 +4,7 @@ enum MinitabReportArchive {
     struct Outputs {
         let all: [String]
         var selected: [SigmaProject.Report.Item.Output: String] = [:]
+        var boxplotTables: [Int: String] = [:]
 
         init(all: [String], objects: [MinitabProjectOutput.ReportObject], run: AnalysisRun) {
             self.all = all
@@ -21,6 +22,13 @@ enum MinitabReportArchive {
                     }) {
                         selected[.graph(index)] = object.id
                     }
+                }
+            }
+            // The graph and its table share one visible output in Minitab.
+            if MinitabProjectOutput.GraphSummary.command(run) == "BOXPLOT" {
+                for i in graphs.indices where tables.indices.contains(i) && tables[i].section == graphs[i].title
+                    && tables[i].title == "Сводка по группам" {
+                    boxplotTables[i] = selected[.table(i)]
                 }
             }
         }
@@ -93,7 +101,7 @@ enum MinitabReportArchive {
 
     private static let entities = [("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("\"", "&quot;"), ("'", "&#39;")]
 
-    static func read(_ link: Link, outputs: [UUID: Outputs], singleSelections: Set<UUID> = [],
+    static func read(_ link: Link, outputs: [UUID: Outputs], singleSelections: Set<UUID> = [], graphSelections: Set<UUID> = [],
                      read: (String) throws -> Data) throws -> SigmaProject.Report {
         guard let id = link.Id, let title = link.Title, let uri = link.Uri, link.Note?.isEmpty != false else {
             throw WorkbookReading.archiveError
@@ -104,6 +112,7 @@ enum MinitabReportArchive {
         let prefix = String(path.dropLast("/report.json".count))
         var seen = Set<String>()
         var matchedSelections = Set<UUID>()
+        var matchedGraphs = Set<UUID>()
         var items: [SigmaProject.Report.Item] = []
         for row in root.Items {
             guard row.ItemType == .collection, row.Layout == 0, row.PropertyBag?.isEmpty != false, let uri = row.Uri else {
@@ -127,7 +136,13 @@ enum MinitabReportArchive {
                   references.allSatisfy({ $0.PropertyBag?.count == 2 && $0.commandID == command }),
                   ids.count == references.count else { throw WorkbookReading.archiveError }
             let caption = try rest.first.map(plainText) ?? ""
-            if singleSelections.contains(first.Id) {
+            if graphSelections.contains(first.Id) {
+                guard ids.count == 1, let index = expected.boxplotTables.first(where: { $0.value == ids[0] })?.key else {
+                    throw WorkbookReading.archiveError
+                }
+                matchedGraphs.insert(first.Id)
+                items.append(.init(.output(runID: command, selection: .graph(index), caption: caption), id: first.Id))
+            } else if singleSelections.contains(first.Id) {
                 guard ids.count == 1, ids == expected.all,
                       let selection = expected.selected.first(where: { $0.value == ids[0] })?.key else {
                     throw WorkbookReading.archiveError
@@ -142,16 +157,19 @@ enum MinitabReportArchive {
                 throw WorkbookReading.archiveError
             }
         }
-        guard Set(items.map(\.id)).count == items.count, matchedSelections == singleSelections else { throw WorkbookReading.archiveError }
+        guard Set(items.map(\.id)).count == items.count, matchedSelections == singleSelections,
+              matchedGraphs == graphSelections else { throw WorkbookReading.archiveError }
         return .init(title: title, items: items, id: id)
     }
 
     static func write(_ reports: [SigmaProject.Report], outputs: [UUID: Outputs])
-        throws -> (links: [[String: Any]], documents: [(String, [String: Any])], singleSelections: [String: [String]]) {
+        throws -> (links: [[String: Any]], documents: [(String, [String: Any])], singleSelections: [String: [String]],
+                   graphSelections: [String: [String]]) {
         guard Set(reports.map(\.id)).count == reports.count else { throw WorkbookReading.archiveError }
         var links: [[String: Any]] = []
         var documents: [(String, [String: Any])] = []
         var singleSelections: [String: [String]] = [:]
+        var graphSelections: [String: [String]] = [:]
         for (reportIndex, report) in reports.enumerated() {
             guard Set(report.items.map(\.id)).count == report.items.count else { throw WorkbookReading.archiveError }
             let prefix = "/reports/\(reportIndex + 1)"
@@ -172,9 +190,13 @@ enum MinitabReportArchive {
                     guard selection != .figure else {
                         throw SigmaError.invalid("Отдельный график в отчёте «\(report.title)» пока нельзя сохранить в MPX. Сохраните проект в формате Craft SigmaTab.")
                     }
-                    let id = outputs[runID]?.selected[selection]
+                    var id = outputs[runID]?.selected[selection]
+                    if id == nil, case .graph(let index) = selection, let table = outputs[runID]?.boxplotTables[index] {
+                        id = table
+                        graphSelections[key(report.id), default: []].append(key(item.id))
+                    }
                     items = try references(id.map { [$0] }, runID: runID, item: item.id, caption: caption, title: report.title)
-                    if let id, outputs[runID]?.all == [id] {
+                    if let id, outputs[runID]?.all == [id], outputs[runID]?.selected[selection] != nil {
                         singleSelections[key(report.id), default: []].append(key(item.id))
                     }
                 }
@@ -182,7 +204,7 @@ enum MinitabReportArchive {
             }
             documents.append((uri + ".json", ["Items": rows]))
         }
-        return (links, documents, singleSelections)
+        return (links, documents, singleSelections, graphSelections)
     }
 
     private static func references(_ ids: [String]?, runID: UUID, item: UUID, caption: String, title: String) throws -> [[String: Any]] {

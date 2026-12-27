@@ -317,11 +317,15 @@ final class WorksheetConditionalFormatTests: XCTestCase {
             if rule == "UNUSUAL" {
                 let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mwx")
                 defer { try? FileManager.default.removeItem(at: path) }
-                try MinitabWorksheetWriting.encode(result.worksheet, runs: result.reports).write(to: path)
+                XCTAssertThrowsError(try MinitabWorksheetWriting.encode(result.worksheet, runs: result.reports)) {
+                    XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+                }
+                try MinitabWorksheetWriting.encode(result.worksheet).write(to: path)
                 let opened = try WorkbookReading.openProject(path)
                 let reopenedSheet = try XCTUnwrap(opened.workbook.sheets.first)
                 let response = try XCTUnwrap(reopenedSheet.columns.first)
-                let diagnostics = try XCTUnwrap(reopenedSheet.conditionalFormattingDiagnostics(for: response, models: opened.runs, cancellation: {}))
+                let models = try roundTripLinearRecords(result.reports, in: result.worksheet, restoringInto: reopenedSheet)
+                let diagnostics = try XCTUnwrap(reopenedSheet.conditionalFormattingDiagnostics(for: response, models: models, cancellation: {}))
                 XCTAssertEqual(diagnostics.observations.map(\.row), Array(1...18))
                 XCTAssertEqual(Array(response.conditionalFormatting(diagnostics: diagnostics, cancellation: {}).keys), [17])
             }
@@ -383,15 +387,25 @@ final class WorksheetConditionalFormatTests: XCTestCase {
         }
         try check(project)
         try check(SigmaProject.decode(project.encode()))
+        XCTAssertThrowsError(try MinitabWorksheetWriting.encode(result.worksheet, runs: project.runs)) {
+            XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+        }
+        XCTAssertThrowsError(try MinitabProjectWriting.encode(project)) {
+            XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+        }
         let archives = [
-            ("mwx", try MinitabWorksheetWriting.encode(result.worksheet, runs: project.runs)),
-            ("mpx", try MinitabProjectWriting.encode(project))
+            ("mwx", try MinitabWorksheetWriting.encode(result.worksheet)),
+            ("mpx", try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook)))
         ]
         for (ext, data) in archives {
             let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension(ext)
             defer { try? FileManager.default.removeItem(at: temporary) }
             try data.write(to: temporary)
-            try check(WorkbookReading.openProject(temporary))
+            var copy = try WorkbookReading.openProject(temporary)
+            let destination = try XCTUnwrap(copy.workbook.sheets.first)
+            XCTAssertTrue(copy.runs.isEmpty)
+            copy.runs = try roundTripLinearRecords(project.runs, in: result.worksheet, restoringInto: destination)
+            try check(copy)
         }
     }
 

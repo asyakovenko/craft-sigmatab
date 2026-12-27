@@ -209,14 +209,17 @@ public enum NonparametricCapability {
         let sorted = try Statistics.observations(data).sorted()
         try cancellation()
         let count = sorted.count
-        let mean = try Statistics.center(sorted)
-        let stdev = sqrt(try Statistics.sampleVariance(sorted, center: mean))
+        let (mean, residual) = try Statistics.sampleCenter(sorted)
+        let stdev = sqrt(try Statistics.sampleVariance(sorted, center: mean, residual: residual))
+        // Interpolate on the scale of the spread before computing index ratios.
+        let origin = Statistics.origin(minimum: sorted[0], maximum: sorted[count - 1])
+        let offsets = origin == 0 ? sorted : sorted.map { $0 - origin }
         let tail = erfc(options.tolerance / (2 * sqrt(2))) / 2
-        let low = Statistics.empiricalPercentile(tail, in: sorted)
-        let high = Statistics.empiricalPercentile(1 - tail, in: sorted)
-        let median = Statistics.empiricalPercentile(0.5, in: sorted)
-        let cnpl = options.lower.flatMap { index(median - $0, median - low) }
-        let cnpu = options.upper.flatMap { index($0 - median, high - median) }
+        let low = Statistics.empiricalPercentile(tail, in: offsets)
+        let high = Statistics.empiricalPercentile(1 - tail, in: offsets)
+        let median = Statistics.empiricalPercentile(0.5, in: offsets)
+        let cnpl = options.lower.flatMap { index(median - ($0 - origin), median - low) }
+        let cnpu = options.upper.flatMap { index(($0 - origin) - median, high - median) }
         let cnp = options.lower.flatMap { lower in options.upper.flatMap { index($0 - lower, high - low) } }
         let cnpk = [cnpl, cnpu].compactMap { $0 }.min()
         let below = options.lower.map { limit in sorted.prefix(while: { $0 < limit }).count }
@@ -225,7 +228,8 @@ public enum NonparametricCapability {
         let bins = try Statistics.histogram(data)
         try cancellation()
         return Result(options: options, inputs: columns.map(\.name), count: count, missing: data.count - count,
-                      mean: mean, median: median, stdev: stdev, lowerPercentile: low, upperPercentile: high,
+                      mean: mean, median: origin + median, stdev: stdev,
+                      lowerPercentile: origin + low, upperPercentile: origin + high,
                       cnp: cnp, cnpl: cnpl, cnpu: cnpu, cnpk: cnpk,
                       below: below.map { Performance(count: $0, n: count, options: options) },
                       above: above.map { Performance(count: $0, n: count, options: options) },
@@ -236,5 +240,36 @@ public enum NonparametricCapability {
         guard spread > 0, spread.isFinite else { return nil }
         let value = specification / spread
         return value.isFinite ? value : nil
+    }
+}
+
+extension NonparametricCapability.Result: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+        let measurements: [(String, Double?)] = [
+            ("Наблюдения", Double(count)), ("Пропуски", Double(missing)), ("Среднее", mean), ("Медиана", median),
+            ("Станд. отклонение", stdev), ("LSL", options.lower), ("USL", options.upper), ("Цель", options.target),
+            ("Допуск, σ", options.tolerance), ("Нижний процентиль", lowerPercentile), ("Верхний процентиль", upperPercentile)
+        ]
+        let indices = zip(options.naming.indexNames, [cnp, cnpl, cnpu, cnpk])
+        var headers = ["Группа", "Число", options.units]
+        let level = String(format: "%.15g%%", options.confidence * 100)
+        if options.interval == .twoSided { headers.append("Нижняя " + level) }
+        if options.interval != .none { headers.append("Верхняя " + level) }
+        let groups: [(String, NonparametricCapability.Performance?)] = [
+            ("Ниже LSL", below), ("Выше USL", above), ("Всего", outside)
+        ]
+        let rows: [[Cell]] = groups.map { title, value in
+            func scaled(_ rate: Double?) -> Cell { number(rate.map { $0 * options.performanceScale }) }
+            var row: [Cell] = [.text(title), number(value.map { Double($0.count) }), scaled(value?.proportion)]
+            if options.interval == .twoSided { row.append(scaled(value?.lower)) }
+            if options.interval != .none { row.append(scaled(value?.upper)) }
+            return row
+        }
+        return [.init(section: nil, title: "Данные процесса", headers: ["Показатель", "Значение"],
+                      rows: measurements.map { [.text($0.0), number($0.1)] }),
+                .init(section: nil, title: "Общая пригодность", headers: ["Индекс", "Оценка"],
+                      rows: indices.map { [.text($0.0), number($0.1)] }),
+                .init(section: nil, title: "Изделия вне допуска", headers: headers, rows: rows)]
     }
 }

@@ -20,6 +20,7 @@ public struct ProjectFileProtection: Sendable {
     private static let version: UInt8 = 1
     private static let saltSize = 16
     private static let headerSize = marker.count + 1 + saltSize
+    static let overhead = headerSize + 28 // GCM nonce and tag
 
     private let salt: Data
     private let key: SymmetricKey
@@ -66,10 +67,14 @@ public struct ProjectFileProtection: Sendable {
     }
 
     public func encode(_ project: SigmaProject) throws -> Data {
+        try project.fileContents(protection: self).data
+    }
+
+    func seal(_ data: Data) throws -> Data {
         var header = Self.marker
         header.append(Self.version)
         header.append(salt)
-        let sealed = try AES.GCM.seal(project.encode(), using: key, authenticating: header)
+        let sealed = try AES.GCM.seal(data, using: key, authenticating: header)
         guard let ciphertext = sealed.combined else {
             throw SigmaError.invalid("Не удалось зашифровать проект.")
         }
@@ -82,7 +87,7 @@ public struct ProjectFileProtection: Sendable {
 
     public static func open(_ data: Data, password: String? = nil) throws -> (project: SigmaProject, protection: Self?) {
         guard isProtected(data) else { return (try SigmaProject.decode(data), nil) }
-        guard data.count >= headerSize + 28, data.count <= WorkbookReading.maxFile,
+        guard data.count >= overhead, data.count <= WorkbookReading.maxFile,
               data.dropFirst(marker.count).first == version else {
             throw SigmaError.invalid("Неизвестный формат или повреждённый заголовок защищённого проекта.")
         }

@@ -46,6 +46,24 @@ final class GeneralBinaryFactorialAnalysisTests: XCTestCase {
         XCTAssertTrue(result.odds.isEmpty)
         let project = SigmaProject(workbook: run.workbook, runs: run.reports)
         XCTAssertEqual(try SigmaProject.decode(project.encode()), project)
+        let file = try MinitabProjectWriting.fileContents(project)
+        XCTAssertNil(file.compatibilityWarning)
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: path) }
+        try file.data.write(to: path)
+        let restored = try XCTUnwrap(WorkbookReading.openProject(path).runs.first)
+        XCTAssertEqual(restored.inputs, run.reports.first?.inputs)
+        let saved = try XCTUnwrap(restored.binaryFactorialAnalysis)
+        XCTAssertEqual(saved, result)
+        let tables = saved.exportTables
+        let coding = try XCTUnwrap(tables.first { $0.title == "Кодирование факторов" })
+        XCTAssertEqual(coding.rows.first, [.text("A"), .text("Medium · Low · High")])
+        let hosmer = try XCTUnwrap(tables.first { $0.title == "Группы Хосмера — Лемешоу" })
+        XCTAssertEqual(hosmer.rows.count, 6)
+        XCTAssertEqual(hosmer.rows.compactMap { $0[2].number }.reduce(0, +), result.fit.trials, accuracy: 1e-8)
+        XCTAssertEqual(hosmer.rows.compactMap { $0[3].number }.reduce(0, +), result.fit.events, accuracy: 1e-8)
+        let inference = try XCTUnwrap(tables.first { $0.title == "Проверка коэффициентов" })
+        XCTAssertEqual(inference.rows[1][2], .number(result.fit.coefficients[1].p))
 
         let additive = try SessionCommands.execute("""
             BGFACTORIAL;

@@ -267,6 +267,38 @@ public enum CoxRegression {
             }
         }
 
+        var exportTables: [MinitabProjectTable] {
+            func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
+            func label(_ cells: [Cell]) -> Cell { cells.isEmpty ? .missing : .text(cells.map(\.text).joined(separator: " · ")) }
+            var tables = [MinitabProjectTable(section: title, title: "Сводка модели",
+                                               headers: ["События", "Цензурировано", "Исключено", "LogLikelihood", "AIC", "AICc", "BIC"],
+                                               rows: [[.number(Double(events)), .number(Double(censored)), .number(Double(omitted)),
+                                                       .number(logLikelihood), .number(aic), number(correctedAIC), number(events > 0 ? bic : nil)]])]
+            if !coefficients.isEmpty {
+                tables.append(.init(section: title, title: "Коэффициенты", headers: ["Член", "Оценка", "SE", "Z", "p", "Нижняя граница", "Верхняя граница"],
+                                    rows: coefficients.map { [.text($0.name), .number($0.value), .number($0.error), number($0.z),
+                                                               number($0.p), number($0.lower), number($0.upper)] }))
+            }
+            if !goodness.isEmpty { tables.append(.chiSquare(goodness, section: "Согласие модели")) }
+            if !tests.isEmpty { tables.append(.chiSquare(tests, section: "Члены модели")) }
+            if !proportionalHazards.isEmpty {
+                tables.append(.chiSquare(proportionalHazards.map(\.test), section: "Пропорциональность рисков"))
+            }
+            if !risks.isEmpty {
+                tables.append(.init(section: title, title: "Относительные риски",
+                                    headers: ["Предиктор", "Изменение", "Отношение рисков", "Нижняя граница", "Верхняя граница"],
+                                    rows: risks.map { [.text($0.predictor), .text($0.difference), .number($0.ratio), number($0.lower), number($0.upper)] }))
+            }
+            for curve in survival where !curve.points.isEmpty {
+                let stratum = label(curve.stratum), profile = label(curve.profile)
+                tables.append(.init(section: title, title: "Вероятность выживания",
+                                    headers: ["Страта", "Профиль", "Время", "Под риском", "События", "Вероятность", "Нижняя граница", "Верхняя граница"],
+                                    rows: curve.points.map { [stratum, profile, .number($0.time), .number(Double($0.atRisk)),
+                                                              .number(Double($0.events)), .number($0.value), number($0.lower), number($0.upper)] }))
+            }
+            return tables
+        }
+
         func validate() throws {
             let p = coefficients.count
             guard options.valid, (0..<LikelihoodRegression.maxParameters).contains(p), p > 0 || options.selection != nil,

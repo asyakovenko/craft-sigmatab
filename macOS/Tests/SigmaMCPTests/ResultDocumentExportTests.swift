@@ -1919,6 +1919,14 @@ final class ResultDocumentExportTests: XCTestCase {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
         defer { try? FileManager.default.removeItem(at: file) }
         try MinitabProjectWriting.encode(project).write(to: file)
+        let current = try WorkbookReading.openProject(file)
+        XCTAssertEqual(current.runs.compactMap(\.timeSeriesPlot), result.reports.compactMap(\.timeSeriesPlot))
+        for report in current.runs {
+            let blocks = try ResultDocumentExport.blocks(for: report, source: .current)
+            XCTAssertTrue(blocks.contains { if case .image = $0 { return true }; return false })
+        }
+        // Verify the linked figures emitted by older releases as separate import fixtures.
+        try MinitabProjectWriting.archiveContents(project, legacyGraphLinks: true).data.write(to: file)
         let reopened = try WorkbookReading.openProject(file)
         let graphs = reopened.runs.flatMap { $0.minitabGraphs ?? [] }.compactMap(\.timeSeries)
         XCTAssertEqual(graphs.count, 2)
@@ -2861,7 +2869,8 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertNil(result.issue)
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
         defer { try? FileManager.default.removeItem(at: file) }
-        try MinitabProjectWriting.encode(SigmaProject(workbook: result.workbook, runs: result.reports)).write(to: file)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        try MinitabProjectWriting.archiveContents(project, legacyGraphLinks: true).data.write(to: file)
         let run = try XCTUnwrap(WorkbookReading.openProject(file).runs.first)
         let graph = try XCTUnwrap(run.minitabGraphs?.first)
         var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(graph)) as? [String: Any])
@@ -4670,6 +4679,32 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertEqual(Workspace.exportTarget(csv, suffix: "csv"), csv)
     }
 
+    func testExportDoesNotReplaceNewOrChangedFilesDuringEncoding() throws {
+        let manager = FileManager.default
+        let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? manager.removeItem(at: folder) }
+        let target = folder.appendingPathComponent("Лист.mpx")
+        let foreign = Data("123456".utf8), mine = Data("export".utf8)
+        let absent = try Workspace.replacementStamp(at: target, selected: target)
+        XCTAssertNil(absent)
+        try foreign.write(to: target)
+        XCTAssertThrowsError(try Workspace.writeDocument(mine, to: target, replacing: absent))
+        XCTAssertEqual(try Data(contentsOf: target), foreign)
+
+        let expected = try XCTUnwrap(Workspace.replacementStamp(at: target, selected: target))
+        let modified = try manager.attributesOfItem(atPath: target.path)[.modificationDate]
+        let revision = Data("654321".utf8)
+        try revision.write(to: target)
+        try manager.setAttributes([.modificationDate: try XCTUnwrap(modified)], ofItemAtPath: target.path)
+        XCTAssertThrowsError(try Workspace.writeDocument(mine, to: target, replacing: expected))
+        XCTAssertEqual(try Data(contentsOf: target), revision)
+        let changed = try XCTUnwrap(Workspace.replacementStamp(at: target, selected: target))
+        try manager.removeItem(at: target)
+        XCTAssertThrowsError(try Workspace.writeDocument(mine, to: target, replacing: changed))
+        XCTAssertTrue(try manager.contentsOfDirectory(atPath: folder.path).isEmpty)
+    }
+
     func testAddedExtensionNeverReplacesAnUnselectedFile() throws {
         let manager = FileManager.default
         let folder = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -4679,12 +4714,16 @@ final class ResultDocumentExportTests: XCTestCase {
         for suffix in ["sigmatab", "rtf", "html", "csv", "tsv", "xlsx", "mwx", "mpx"] {
             let selected = folder.appendingPathComponent("Отчёт")
             let target = Workspace.exportTarget(selected, suffix: suffix)
-            try Workspace.writeDocument(original, to: target, selected: selected)
-            XCTAssertThrowsError(try Workspace.writeDocument(changed, to: target, selected: selected)) { error in
+            let absent = try Workspace.replacementStamp(at: target, selected: selected)
+            try Workspace.writeDocument(original, to: target, replacing: absent)
+            let unconfirmed = try Workspace.replacementStamp(at: target, selected: selected)
+            XCTAssertNil(unconfirmed)
+            XCTAssertThrowsError(try Workspace.writeDocument(changed, to: target, replacing: unconfirmed)) { error in
                 XCTAssertTrue(error.localizedDescription.contains(target.lastPathComponent))
             }
             XCTAssertEqual(try Data(contentsOf: target), original)
-            try Workspace.writeDocument(changed, to: target, selected: target)
+            let approved = try Workspace.replacementStamp(at: target, selected: target)
+            try Workspace.writeDocument(changed, to: target, replacing: approved)
             XCTAssertEqual(try Data(contentsOf: target), changed)
             try manager.removeItem(at: target)
             XCTAssertTrue(try manager.contentsOfDirectory(atPath: folder.path).isEmpty)

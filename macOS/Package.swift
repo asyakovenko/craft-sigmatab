@@ -14,10 +14,11 @@ let package = Package(
     targets: [
         .target(name: "SigmaCore", dependencies: ["ZIPFoundation"],
                 swiftSettings: [.unsafeFlags(["-Xcc", "-DACCELERATE_NEW_LAPACK=1"])]),
-        .executableTarget(name: "CraftSigmaTab", dependencies: ["SigmaCore", "SigmaMCP"]),
+        .executableTarget(name: "CraftSigmaTab", dependencies: ["SigmaCore", "SigmaMCP", "SigmaMCPWorkspace"]),
         .executableTarget(name: "CraftSigmaTabMCP", dependencies: ["SigmaMCP"]),
-        .target(name: "SigmaMCP", dependencies: ["SigmaCore"]),
+        .target(name: "SigmaMCP"),
+        .target(name: "SigmaMCPWorkspace", dependencies: ["SigmaCore", "SigmaMCP"]),
         .testTarget(name: "SigmaCoreTests", dependencies: ["SigmaCore", "ZIPFoundation"]),
-        .testTarget(name: "SigmaMCPTests", dependencies: ["SigmaCore", "SigmaMCP", "CraftSigmaTab"])
+        .testTarget(name: "SigmaMCPTests", dependencies: ["SigmaCore", "SigmaMCP", "SigmaMCPWorkspace", "CraftSigmaTab"])
     ]
 )

@@ -275,3 +275,80 @@ public enum CorrespondenceAnalysis {
         return result
     }
 }
+
+extension CorrespondenceAnalysis {
+    static func spectrumTable(_ spectrum: [Dimension]) -> MinitabProjectTable {
+        .init(section: nil, title: "Спектр", headers: ["Ось", "Инерция", "Доля", "Накопленная доля"],
+              rows: spectrum.enumerated().map { index, value in
+                  [.number(Double(index + 1)), .number(value.inertia), .number(value.proportion), .number(value.cumulative)]
+              })
+    }
+
+    static func profileTable(_ name: String, _ profiles: [Profile]) -> MinitabProjectTable {
+        let rows: [[Cell]] = profiles.flatMap { profile in
+            profile.principal.indices.map { axis in
+                [.text(profile.name), .number(Double(axis + 1)), .number(profile.quality), .number(profile.mass),
+                 .number(profile.inertia), .number(profile.principal[axis]), profile.standard[axis].map(Cell.number) ?? .missing,
+                 .number(profile.correlation[axis]), profile.contribution[axis].map(Cell.number) ?? .missing]
+            }
+        }
+        return .init(section: nil, title: name,
+                     headers: ["Профиль", "Ось", "Качество", "Масса", "Инерция", "Координата", "Стандартная", "Корр.", "Вклад"],
+                     rows: rows)
+    }
+}
+
+extension CorrespondenceAnalysis.Result {
+    func checkExportSize() throws {
+        let profiles = rows.count + columns.count + supplementaryRows.count + supplementaryColumns.count
+        var cells = 5 + 4 * spectrum.count + 9 * retained * profiles
+        guard Set(display.tables).count == display.tables.count else { throw WorkbookReading.archiveError }
+        for kind in display.tables {
+            let transpose = kind == .columnProfiles
+            let height = transpose ? columns.count : rows.count
+            let width = transpose ? rows.count : columns.count
+            let margins = kind == .observed || kind == .expected || kind == .rowProfiles || transpose
+            let headers = width + (margins ? 2 : 1)
+            guard headers <= 2_048 else {
+                throw SigmaError.invalid("Для «\(kind.rawValue)» нужно более 2 048 столбцов. Отмените вывод этой таблицы или сохраните проект .sigmatab.")
+            }
+            cells += headers * (height + (margins ? 1 : 0))
+        }
+        guard cells <= WorkbookReading.maxCells else {
+            throw SigmaError.invalid("Таблицы анализа соответствий превышают 1 000 000 ячеек. Сократите число таблиц или сохраните проект .sigmatab.")
+        }
+    }
+
+    var exportTables: [MinitabProjectTable] {
+        var tables: [MinitabProjectTable] = [
+            .init(section: nil, title: "Соответствия", headers: ["Всего", "Компоненты", "Общая инерция", "χ²", "p"],
+                  rows: [[.number(count), .number(Double(retained)), .number(totalInertia), .number(chiSquare), .number(pValue)]]),
+            CorrespondenceAnalysis.spectrumTable(spectrum),
+            CorrespondenceAnalysis.profileTable("Профили строк по осям", rows),
+            CorrespondenceAnalysis.profileTable("Профили столбцов по осям", columns)
+        ]
+        if !supplementaryRows.isEmpty { tables.append(CorrespondenceAnalysis.profileTable("Дополнительные строки", supplementaryRows)) }
+        if !supplementaryColumns.isEmpty { tables.append(CorrespondenceAnalysis.profileTable("Дополнительные столбцы", supplementaryColumns)) }
+        for kind in display.tables {
+            let transpose = kind == .columnProfiles
+            let vertical = transpose ? columns : rows
+            let horizontal = transpose ? rows : columns
+            let masses = kind == .rowProfiles || kind == .columnProfiles
+            let totals = kind == .observed || kind == .expected
+            var values: [[Cell]] = vertical.indices.map { i in
+                var cells: [Cell] = [.text(vertical[i].name)]
+                for j in horizontal.indices {
+                    cells.append(.number(value(kind, row: transpose ? j : i, column: transpose ? i : j)))
+                }
+                if masses { cells.append(.number(vertical[i].mass)) }
+                if totals { cells.append(.number(vertical[i].mass * count)) }
+                return cells
+            }
+            if masses { values.append([.text("Масса")] + horizontal.map { .number($0.mass) } + [.missing]) }
+            if totals { values.append([.text("Итого")] + horizontal.map { .number($0.mass * count) } + [.number(count)]) }
+            let headers = ["Профиль"] + horizontal.map(\.name) + (masses ? ["Масса"] : totals ? ["Итого"] : [])
+            tables.append(.init(section: nil, title: kind.rawValue, headers: headers, rows: values))
+        }
+        return tables
+    }
+}
