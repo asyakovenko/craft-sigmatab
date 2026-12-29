@@ -2,6 +2,33 @@ import XCTest
 @testable import SigmaCore
 
 final class ToleranceIntervalsTests: XCTestCase {
+    func testToleranceLimitsAndStoredColumnsSurviveChangesOfUnits() throws {
+        for scale in [1.0, 0x1p-537, 0x1p-560, 0x1p515] {
+            let column = Column(id: "C1", name: "Readings", kind: .numeric,
+                                values: (0...4).map { .number(Double($0) * scale) })
+            let sheet = Worksheet(id: 1, name: "Limits", rowCount: 5, columns: [column])
+            let output = try SessionCommands.execute("""
+                TOLINTERVALS C1;
+                  SPTLIMITS C2 C3.
+                """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue, "Scale \(scale)")
+            guard output.issue == nil else { continue }
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let restored = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(restored, project)
+            let fit = try XCTUnwrap(restored.runs.first?.toleranceIntervals)
+            XCTAssertEqual(fit.sigma / scale, sqrt(2.5), accuracy: 1e-12)
+            // Independent integration of the conditional chi-square probability for n=5, 95%/95%.
+            let radius = 5.076874532059396 * sqrt(2.5)
+            let limits = try XCTUnwrap(fit.parametric)
+            for (id, value, target) in [("C2", limits.lower, 2 - radius), ("C3", limits.upper, 2 + radius)] {
+                let saved = restored.workbook.sheets[0].columns.first { $0.id == id }
+                XCTAssertEqual(try XCTUnwrap(saved?.values.first?.number), try XCTUnwrap(value))
+                XCTAssertEqual(try XCTUnwrap(value) / scale, target, accuracy: 1e-8)
+            }
+        }
+    }
+
     func testMPXRetainsToleranceSectionsAndLimits() throws {
         let column = Column(id: "C1", name: "Time", kind: .numeric,
                             values: [.number(1), .missing, .number(2), .number(4), .number(6)])

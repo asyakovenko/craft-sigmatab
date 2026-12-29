@@ -89,9 +89,7 @@ public struct ParallelCoordinates {
         let values: [Double?]
         let min: Double
         let max: Double
-        let magnitude: Double
-        let center: Double
-        let deviation: Double
+        let standardization: Statistics.PlotStandardization?
         let kurtosis: Double
 
         init(_ column: Column, scale: Scale, sort: Bool) throws {
@@ -105,37 +103,27 @@ public struct ParallelCoordinates {
             }
             min = low
             max = high
-            let magnitude = Swift.max(abs(low), abs(high), Double.leastNormalMagnitude)
-            self.magnitude = magnitude
-            if scale == .standard || sort, present.count > 1, low < high {
-                let scaled = present.map { $0 / magnitude }
-                let center = try Statistics.center(scaled)
-                let deviation = sqrt(try Statistics.sampleVariance(scaled, center: center))
-                self.center = center
-                self.deviation = deviation
-                let n = Double(present.count)
-                if scale == .shared && sort && n > 3 && deviation > 0 {
-                    let fourth = scaled.reduce(0.0) { $0 + pow(($1 - center) / deviation, 4) }
-                    kurtosis = (n * (n + 1) * fourth / (n - 1) - 3 * pow(n - 1, 2)) / ((n - 2) * (n - 3))
-                } else {
-                    kurtosis = -.infinity
-                }
+            standardization = scale == .standard || sort
+                ? try Statistics.PlotStandardization(present, minimum: low, maximum: high) : nil
+            let n = Double(present.count)
+            if scale == .shared, sort, n > 3, let standardization {
+                let fourth = Statistics.compensatedSum(present.map { pow(standardization.z($0), 4) })
+                kurtosis = (n * (n + 1) * fourth / (n - 1) - 3 * pow(n - 1, 2)) / ((n - 2) * (n - 3))
             } else {
-                center = low / magnitude
-                deviation = 0
                 kurtosis = -.infinity
             }
         }
 
-        func z(_ value: Double) -> Double { deviation > 0 ? (value / magnitude - center) / deviation : 0 }
+        func z(_ value: Double) -> Double { standardization?.z(value) ?? 0 }
 
         func bounds(scale: Scale, common: ClosedRange<Double>) throws -> ClosedRange<Double> {
             switch scale {
             case .minmax: return min...max
             case .shared: return common
             case .standard:
-                let low = (center + common.lowerBound * deviation) * magnitude
-                let high = (center + common.upperBound * deviation) * magnitude
+                guard let standardization else { return min...max }
+                let low = standardization.value(at: common.lowerBound)
+                let high = standardization.value(at: common.upperBound)
                 guard low.isFinite, high.isFinite else { throw Statistics.rangeError }
                 return Swift.min(low, min)...Swift.max(high, max)
             }
@@ -161,7 +149,7 @@ public struct ParallelCoordinates {
             return try Variable(column, scale: scale, sort: sort)
         }
         if sort {
-            let scores = variables.map { scale == .standard ? $0.deviation * $0.magnitude : $0.kurtosis }
+            let scores = variables.map { scale == .standard ? ($0.standardization?.standardDeviation ?? 0) : $0.kurtosis }
             variables = scores.indices.sorted { scores[$0] == scores[$1] ? $0 < $1 : scores[$0] > scores[$1] }
                 .map { variables[$0] }
         }

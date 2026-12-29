@@ -643,6 +643,18 @@ protocol TabularReport: Codable {
     var exportTables: [MinitabProjectTable] { get }
 }
 
+extension StoredGeneralizedModel: TabularReport {
+    var exportTables: [MinitabProjectTable] {
+        let rows: [[Cell]] = coefficients.map { coefficient in
+            let interval = bounds(for: coefficient)
+            return [.text(coefficient.term), .number(coefficient.estimate), .number(coefficient.standardError),
+                    interval.lower.map(Cell.number) ?? .missing, interval.upper.map(Cell.number) ?? .missing]
+        }
+        return [MinitabProjectTable(section: nil, title: "Коэффициенты",
+            headers: ["Член модели", "Оценка", "SE", "Нижняя ДГ", "Верхняя ДГ"], rows: rows)]
+    }
+}
+
 extension OneSampleNonparametrics.Report: TabularReport {}
 extension RankTests.Result: TabularReport {}
 extension FriedmanTest.Result: TabularReport {}
@@ -691,6 +703,7 @@ final class MinitabProjectOutput: Decodable {
         case moodMedian = "CraftSigmaTab.MoodMedian.v1"
         case oneSample = "CraftSigmaTab.OneSampleNonparametrics.v1"
         case rankTest = "CraftSigmaTab.RankTest.v1"
+        case generalizedModel = "CraftSigmaTab.GeneralizedModel.v1"
         case batchPrediction = "CraftSigmaTab.BatchPrediction.v1"
         case mixedPrediction = "CraftSigmaTab.MixedPrediction.v1"
         case friedman = "CraftSigmaTab.Friedman.v1"
@@ -1956,6 +1969,7 @@ final class MinitabProjectOutput: Decodable {
     private(set) var normalCapability: Snapshot<NormalCapability.Result>?
     private(set) var moodMedian: Snapshot<MoodMedianTest.Result>?
     private(set) var oneSample: Snapshot<TableSnapshot<OneSampleNonparametrics.Report>>?
+    private(set) var generalizedModel: Snapshot<TableSnapshot<StoredGeneralizedModel>>?
     private(set) var batchPrediction: Snapshot<TableSnapshot<GeneralizedPredictionBatch>>?
     private(set) var mixedPrediction: Snapshot<TableSnapshot<MixedEffectsModel.PredictionReport>>?
     private(set) var rankTest: Snapshot<TableSnapshot<RankTests.Result>>?
@@ -2052,7 +2066,7 @@ final class MinitabProjectOutput: Decodable {
             || kMeans != nil || correlations != nil || movingAverage != nil || singleExponential != nil || holtWinters != nil || arima != nil || marsRegression != nil
             || nativeMARSAlternative != nil || automaticRegression != nil || automaticClassification != nil
             || normalCapability != nil || moodMedian != nil || oneSample != nil || factorialAnalysis != nil || oneWayANOVA != nil
-            || rankTest != nil || friedman != nil || batchPrediction != nil || mixedPrediction != nil
+            || rankTest != nil || friedman != nil || generalizedModel != nil || batchPrediction != nil || mixedPrediction != nil
             || responseOptimization != nil || predictiveOptimization != nil || predictiveModelDiagram != nil || mixedEffectsModel != nil || binaryDesign != nil
             || surfaceGrid != nil || surfaceAnalysis != nil || binaryFactorial != nil || reliability != nil
             || cartClassification != nil || treeNetRegression != nil || treeNetClassification != nil || treeNetGraphs != nil
@@ -2130,6 +2144,7 @@ final class MinitabProjectOutput: Decodable {
         normalCapability = decodeSnapshot(.normalCapability, in: extra) { try $0.validate() }
         moodMedian = decodeSnapshot(.moodMedian, in: extra) { try $0.validate() }
         oneSample = decodeSnapshot(.oneSample, in: extra) { try $0.report.validate() }
+        generalizedModel = decodeSnapshot(.generalizedModel, in: extra) { try $0.report.validate() }
         batchPrediction = decodeSnapshot(.batchPrediction, in: extra) {
             guard $0.report.inputs == $0.inputs else { throw WorkbookReading.archiveError }
             try $0.report.validate()
@@ -2233,6 +2248,7 @@ final class MinitabProjectOutput: Decodable {
             || extra?.contains(.normalCapability) == true && normalCapability == nil
             || extra?.contains(.moodMedian) == true && moodMedian == nil
             || extra?.contains(.oneSample) == true && oneSample == nil
+            || extra?.contains(.generalizedModel) == true && generalizedModel == nil
             || extra?.contains(.batchPrediction) == true && batchPrediction == nil
             || extra?.contains(.mixedPrediction) == true && mixedPrediction == nil
             || extra?.contains(.rankTest) == true && rankTest == nil

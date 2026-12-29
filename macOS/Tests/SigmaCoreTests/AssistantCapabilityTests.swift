@@ -3,6 +3,49 @@ import XCTest
 @testable import SigmaCore
 
 final class AssistantCapabilityTests: XCTestCase {
+    func testMPXRestoresAssistantScoresFromSavedModelEvenWhenSheetChanges() throws {
+        let data = [-1.0, 0, 1, -1, 1, -1, 1, -1, 1]
+        let col = Column(id: "C1", name: "X", kind: .numeric, values: data.map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "W", rowCount: data.count, columns: [col])
+        let book = Workbook(name: "Z", sheets: [sheet])
+        let session = try SessionCommands.execute("""
+            XOCAPA;
+              RESPONSE C1;
+              USPEC -9.
+            XCAPA;
+              BASELINE;
+              ONECOLUMN C1 1;
+              USPEC -9.
+            CAPA C1 1;
+              USPEC -9;
+              OVERALL.
+            """, workbook: book, sheetID: 1)
+        XCTAssertNil(session.issue)
+        let runs = session.reports
+        XCTAssertEqual(runs.count, 3)
+        for run in runs.prefix(2) {
+            XCTAssertEqual(run.metrics.first { $0.name == "Z процесса" }?.value, -9)
+        }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var project = SigmaProject(workbook: book, runs: runs)
+        for pass in 0...2 {
+            let historical = pass > 0
+            if pass == 1 {
+                project.workbook.sheets[0].columns[0].values[0] = .number(1000)
+                project.workbook.sheets[0].dataRevision = UUID()
+            }
+            try MinitabProjectWriting.encode(project).write(to: url)
+            let saved = try WorkbookReading.openProject(url)
+            XCTAssertEqual(saved.runs.map(\.title), runs.map(\.title))
+            XCTAssertEqual(saved.runs.prefix(2).map(\.inputs), runs.prefix(2).map(\.inputs))
+            XCTAssertEqual(saved.runs.map(\.metrics), runs.map(\.metrics))
+            XCTAssertEqual(saved.runs.map(\.normalCapability), runs.map(\.normalCapability))
+            XCTAssertTrue(saved.runs.allSatisfy { saved.isOutdated($0) == historical })
+            project = saved
+        }
+    }
+
     func testCompleteAndSnapshotUsePublishedRingData() throws {
         let folder = ProcessInfo.processInfo.environment["MINITAB_NORMAL_CAPABILITY_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/normal-capability"
@@ -124,6 +167,20 @@ final class AssistantCapabilityTests: XCTestCase {
         XCTAssertNil(result.issue)
         XCTAssertEqual(result.reports.compactMap { $0.normalCapability?.count }, [8, 4])
         XCTAssertEqual(result.reports.compactMap { $0.normalCapability?.subgroups }, [4, 2])
+        let snapshot = try AssistantCapability.continuous(Array(columns.prefix(2)), grouping: .size(1), snapshot: true,
+                                                          options: .init(lower: 1, upper: 5), in: sheet)
+        let runs = result.reports + [snapshot]
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let project = SigmaProject(workbook: book, runs: runs)
+        try MinitabProjectWriting.encode(project).write(to: url)
+        let saved = try WorkbookReading.openProject(url)
+        XCTAssertEqual(saved.runs.map(\.inputs), [["C1", "C2"], ["C1", "C3"], ["C1", "C2"]])
+        XCTAssertEqual(saved.runs.map(\.metrics), runs.map(\.metrics))
+        let card = try XCTUnwrap(snapshot.minitabTables?.first)
+        let other = MinitabProjectTable(section: nil, title: card.title, headers: card.headers, rows: [[.text("Размер подгрупп"), .number(0), .text("Проверено")]])
+        let fit = try XCTUnwrap(snapshot.normalCapability)
+        XCTAssertNil(AssistantCapability.savedContinuousTitle(fit, tables: [other]))
     }
 
     private func sample(_ folder: String, _ name: String) throws -> Worksheet {

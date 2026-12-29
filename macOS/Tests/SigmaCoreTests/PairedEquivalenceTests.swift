@@ -3,6 +3,20 @@ import XCTest
 @testable import SigmaCore
 
 final class PairedEquivalenceTests: XCTestCase {
+    func testFiellerSmallRootNearUnboundedInterval() throws {
+        // At df = 2, the squared one-sided critical t is 162/19.
+        let x = [0.633400152057351, 1, 1.3665998479426489]
+        let y = [0.4068289859982943, 1, 1.5931710140017057]
+        let columns = [x, y].enumerated().map { index, values in
+            Column(id: "C\(index+1)", name: "X\(index+1)", kind: .numeric, values: values.map(Cell.number))
+        }
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: x.count, columns: columns)
+        let result = try SessionCommands.execute("TOST C1 C2;\nPAIRED;\nRATIO;\nLLIMIT 0.8;\nGINTERVAL.",
+            workbook: Workbook(name: "Study", sheets: [sheet]), sheetID: 1)
+        let plot = try XCTUnwrap(result.reports.first?.minitabTables?.first { $0.section == OneSampleEquivalence.plotSection }?.rows.first)
+        XCTAssertEqual(try XCTUnwrap(plot[1].number), 0.8090169945000054, accuracy: 1e-12)
+    }
+
     func testPublishedContactLensAndMPX() throws {
         let folder = ProcessInfo.processInfo.environment["MINITAB_EQUIVALENCE_PAIRED_SAMPLES"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/REA/Minitab-22/20261125-analysis-components/paired-equivalence")

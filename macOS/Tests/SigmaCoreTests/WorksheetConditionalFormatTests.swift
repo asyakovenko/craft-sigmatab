@@ -2,6 +2,77 @@ import XCTest
 @testable import SigmaCore
 
 final class WorksheetConditionalFormatTests: XCTestCase {
+    func testControlHighlightAndSubsetKeepSourceRowsAtLargeOffsets() throws {
+        for origin in [0.0, 0x1p53, -0x1p53] {
+            for size in [1, 4] {
+                let offsets: [Double] = size == 1 ? [0, 0, 0, 0, 2]
+                    : Array(repeating: [0.0, 0, 0, 2], count: 9).flatMap { $0 } + [2, 2, 2, 4]
+                let rows = Array(offsets.indices.suffix(size))
+                let ids = offsets.indices.map { Cell.number(Double($0 + 1)) }
+                let sheet = Worksheet(id: 1, name: "Study", rowCount: offsets.count, columns: [
+                    Column(id: "C1", name: "X", kind: .numeric, values: offsets.map { .number(origin + $0) }),
+                    Column(id: "C2", name: "ID", kind: .numeric, values: ids)
+                ])
+                let formatted = try SessionCommands.execute("CFORMAT C1;\nCONTROL 1 \(size).",
+                    workbook: Workbook(name: "Study", sheets: [sheet]), sheetID: 1)
+                XCTAssertNil(formatted.issue)
+                let reopened = try SigmaProject.decode(SigmaProject(workbook: formatted.workbook).encode())
+                let highlighted = reopened.workbook.sheets[0].columns[0].conditionalFormatting(cancellation: {})
+                XCTAssertEqual(highlighted.keys.sorted(), rows)
+                let subset = try SessionCommands.execute("SUBSET;\nINCLUDE;\nCFORMAT C1;\nNAME 'Highlighted'.",
+                    workbook: reopened.workbook, sheetID: 1)
+                XCTAssertNil(subset.issue)
+                XCTAssertEqual(subset.workbook.sheets.first { $0.name == "Highlighted" }?.columns[1].values,
+                               rows.map { ids[$0] })
+            }
+        }
+    }
+
+    func testOutlierRowsWhenOnlyTheStandardDeviationIsRepresentable() throws {
+        for unit in [1.0, 0x1p-537, 0x1p-560, 0x1p515] {
+            let cells: [Cell] = [.number(0), .number(unit), .missing, .number(2 * unit), .number(3 * unit), .number(4 * unit)]
+            for cutoff in [1.0, 1.3] {
+                var column = Column(id: "C1", name: "X", kind: .numeric, values: cells)
+                try column.addConditionalFormat(.init(.outlier, values: [.number(cutoff)]))
+                XCTAssertEqual(column.conditionalFormatting(cancellation: {}).keys.sorted(), cutoff == 1 ? [0, 5] : [])
+            }
+        }
+    }
+
+    func testOutliersKeepTheirOriginalRowsWhenTheColumnHasALargeOffset() throws {
+        for shift in [0.0, 1e16, -1e16] {
+            let offsets: [Double] = [6, -14, 12, -46, -2, -8, -2, 16, 12]
+            let data = offsets.map { Cell.number(shift + $0) }
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: data)
+            let sheet = Worksheet(id: 0, name: "Study", rowCount: data.count, columns: [column])
+            let result = try SessionCommands.execute("BOXPLOT C1.\nCFORMAT C1;\nOUTLIER;\nBOXPLOT.",
+                                                     workbook: Workbook(name: "Study", sheets: [sheet]), sheetID: 0)
+            XCTAssertNil(result.issue)
+            let plot = try XCTUnwrap(result.reports.first?.minitabGraphs?.first?.boxplots?.first)
+            XCTAssertEqual(plot.panels.first?.groups.first?.summary?.outliers, [shift - 46])
+            XCTAssertEqual(Set(result.worksheet.columns[0].conditionalFormatting(cancellation: {}).keys), [3])
+
+            let readings: [Double] = [-14, -12, 2, -6, 8, 14, 8, 14]
+            var sample = Column(id: "C1", name: "X", kind: .numeric,
+                                values: [.missing] + readings.map { .number(shift + $0) })
+            try sample.addConditionalFormat(.init(.outlier, values: [.number(1)]))
+            XCTAssertEqual(Set(sample.conditionalFormatting(cancellation: {}).keys), [1, 2, 6, 8])
+        }
+    }
+
+    func testStandardDeviationBoundaryIsInclusiveAndLargeSamplesStayFinite() throws {
+        let offsets: [Double] = [-16, 12, -16, 2, -2, -42, -8, -10]
+        for shift in [0.0, 1e16, -1e16] {
+            var column = Column(id: "C1", name: "X", kind: .numeric, values: offsets.map { .number(shift + $0) })
+            try column.addConditionalFormat(.init(.outlier, values: [.number(2)]))
+            XCTAssertTrue(column.conditionalFormatting(cancellation: {}).isEmpty)
+        }
+        let large = 1e154
+        let variance = try Statistics.sampleMoments([-large, large, -large, large]).summary.variance
+        XCTAssertEqual(variance / 1e308, 4.0 / 3, accuracy: 1e-14)
+        XCTAssertThrowsError(try Statistics.sampleMoments([-1e155, 1e155]))
+    }
+
     func testMissingAndInclusiveBoundsSurviveMWX() throws {
         let book = fixture()
         let result = try SessionCommands.execute("""

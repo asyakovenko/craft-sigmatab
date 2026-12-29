@@ -123,8 +123,10 @@ public enum AssistantHypothesis {
             case .oneSD, .twoSD, .manySD:
                 let measured = try samples.map { name, data in
                     let values = try Statistics.observations(data)
-                    let variance = try Statistics.sampleVariance(values, center: Statistics.center(values))
-                    return OneVariance.Sample(label: name, count: values.count, variance: variance, observations: values)
+                    return try OneVariance.Sample(label: name, values: values)
+                }
+                guard let alpha = Decimal(string: String(options.alpha), locale: Locale(identifier: "en_US_POSIX")) else {
+                    throw Statistics.rangeError
                 }
                 if kind == .oneSD {
                     var settings = OneVariance.Options()
@@ -136,16 +138,16 @@ public enum AssistantHypothesis {
                                                  command: lines, cancellation: cancellation)
                 } else if kind == .twoSD {
                     var settings = TwoVariances.Options()
-                    settings.confidence = confidence
+                    settings.alpha = alpha
                     settings.alternative = options.alternative
                     settings.standardDeviation = true
                     settings.hypothesis = .init(value: 1, usesStandardDeviation: true)
                     settings.plots = [.summary, .individual]
                     run = try TwoVariances.report(measured[0], measured[1], options: settings, sheet: sheet,
-                                                   columns: ids, valueAxis: columns[0].name, command: lines)
+                                                   columns: ids, valueAxis: columns[0].name, command: lines, cancellation: cancellation)
                 } else {
                     var settings = EqualVariances.Options()
-                    settings.confidence = confidence
+                    settings.alpha = alpha
                     settings.plots = [.summary, .box]
                     run = try EqualVariances.fit(measured, levels: measured.map { [.text($0.label)] },
                                                 factors: [factor?.name ?? "Выборка"], axis: "Измерение", sheet: sheet,
@@ -153,7 +155,7 @@ public enum AssistantHypothesis {
                 }
                 p = probability(run, method: kind == .manySD ? "Множественные сравнения" : "Бонетт")
                 if let effect, kind != .manySD {
-                    let reference = kind == .oneSD ? options.target ?? 1 : sqrt(measured[1].variance)
+                    let reference = kind == .oneSD ? options.target ?? 1 : measured[1].deviation
                     let delta = options.alternative == .less ? -effect : effect
                     let ratio = (reference + delta) / reference
                     if ratio > 0, ratio.isFinite {

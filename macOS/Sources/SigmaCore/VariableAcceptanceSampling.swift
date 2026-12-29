@@ -155,6 +155,55 @@ public enum VariableAcceptanceSampling {
         }
     }
 
+    // Only used at a decision boundary. A common floating-point scale can
+    // erase the small term that decides a tie. Each signed digit is smaller
+    // than 2^28, so a product plus one digit fits in Int64, even across the
+    // entire range of binary64 exponents. The highest nonzero digit sets the sign.
+    private struct Exact {
+        private static let base: Int64 = 1 << 28
+        private var digits: [Int: Int64] = [:]
+        var sign: Int64 { digits.keys.max().map { digits[$0]!.signum() } ?? 0 }
+
+        init(_ value: Double = 0) {
+            guard value != 0 else { return }
+            let significand = Int64(value.significand * 0x1p52) * (value < 0 ? -1 : 1)
+            let exponent = value.exponent - 52
+            let shift = (exponent % 28 + 28) % 28
+            let index = (exponent - shift) / 28
+            add((significand % Self.base) << shift, at: index)
+            add((significand / Self.base) << shift, at: index + 1)
+        }
+
+        private mutating func add(_ term: Int64, at index: Int) {
+            var carry = term, i = index
+            while carry != 0 {
+                carry += digits[i] ?? 0
+                let digit = carry % Self.base
+                digits[i] = digit == 0 ? nil : digit
+                carry /= Self.base
+                i += 1
+            }
+        }
+
+        static func += (lhs: inout Self, rhs: Self) {
+            for (i, digit) in rhs.digits { lhs.add(digit, at: i) }
+        }
+
+        static func - (lhs: Self, rhs: Self) -> Self {
+            var result = lhs
+            for (i, digit) in rhs.digits { result.add(-digit, at: i) }
+            return result
+        }
+
+        static func * (lhs: Self, rhs: Self) -> Self {
+            var result = Self()
+            for (i, a) in lhs.digits {
+                for (j, b) in rhs.digits { result.add(a * b, at: i + j) }
+            }
+            return result
+        }
+    }
+
     public static func decide(_ column: Column, specifications: Specifications, criticalDistance: Double) throws -> Decision {
         try specifications.validate()
         guard column.kind == .numeric, criticalDistance.isFinite, criticalDistance > 0 else {
@@ -165,11 +214,49 @@ public enum VariableAcceptanceSampling {
             throw SigmaError.invalid("Недостаточно измерений для проверки партии.")
         }
         let (mean, residual) = try Statistics.sampleCenter(values)
-        let deviation = try specifications.sigma ?? sqrt(Statistics.sampleVariance(values, center: mean, residual: residual))
+        let deviation = try specifications.sigma ?? Statistics.sampleDeviation(values, center: mean, residual: residual)
         let plan = Plan(sampleSize: values.count, criticalDistance: criticalDistance)
         let maximum = try maximumDeviation(plan, specifications)
-        let lowerZ = deviation == 0 ? nil : specifications.lower.map { ((mean - $0) + residual) / deviation }
-        let upperZ = deviation == 0 ? nil : specifications.upper.map { (($0 - mean) - residual) / deviation }
+        func distance(_ limit: Double, direction: Double) throws -> Double {
+            let sum = Statistics.MeanResidual(values, mean: limit)
+            let parts = sum.distance
+            let signed = (parts.shift, direction * parts.high, direction * parts.low)
+            let n = Double(values.count)
+            var sigma = deviation, divisor = n
+            if specifications.sigma == nil && deviation.isSubnormal {
+                let scaled = values.map { $0 * 0x1p512 }
+                let center = try Statistics.sampleCenter(scaled)
+                sigma = try Statistics.sampleDeviation(scaled, center: center.mean, residual: center.residual)
+                divisor *= 0x1p-512
+            }
+            let z = try NormalCapability.index(signed, sigma: sigma, divisor: divisor)
+            let slack = max(64, n) * Double.ulpOfOne * criticalDistance
+            guard abs(z - criticalDistance) <= slack else { return z }
+
+            // D = Σ(x − limit) on the lower side. For an estimated σ compare
+            // (n−1)D² against n k² (n Σx² − (Σx)²) before rounding the root.
+            let count = Exact(n), k = Exact(criticalDistance)
+            var total = Exact(), squares = Exact()
+            for value in values {
+                let x = Exact(value)
+                total += x
+                if specifications.sigma == nil { squares += x * x }
+            }
+            let bound = count * Exact(limit)
+            let d = direction > 0 ? total - bound : bound - total
+            let gap: Exact
+            if specifications.sigma != nil {
+                gap = d - count * k * Exact(deviation)
+            } else {
+                let dispersion = count * squares - total * total
+                gap = Exact(n - 1) * d * d - count * k * k * dispersion
+            }
+            // Preserve the decision in the stored Z as well as in the live report.
+            if gap.sign == 0 { return criticalDistance }
+            return gap.sign > 0 ? max(z, criticalDistance) : min(z, criticalDistance.nextDown)
+        }
+        let lowerZ = deviation == 0 ? nil : try specifications.lower.map { try distance($0, direction: 1) }
+        let upperZ = deviation == 0 ? nil : try specifications.upper.map { try distance($0, direction: -1) }
         guard [lowerZ, upperZ].compactMap({ $0 }).allSatisfy(\.isFinite) else { throw Statistics.rangeError }
         let accepted = specifications.accepts(plan, mean: mean, deviation: deviation,
                                                lowerZ: lowerZ, upperZ: upperZ, maximum: maximum)

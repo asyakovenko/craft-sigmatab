@@ -67,6 +67,69 @@ final class AttributeChartTests: XCTestCase {
         }
     }
 
+    func testRuleOneDoesNotFlagExactIntegerControlLimits() throws {
+        // Symmetric counts fix the estimated center. Both three-sigma limits
+        // fall on the count grid. Only the two exterior neighbours signal.
+        let cases: [(ControlChartKind, Double, Double, Double)] = [
+            (.p, 81, 27, 54), (.p, 288, 72, 120), (.np, 72, 12, 36),
+            (.u, 75, 10, 40), (.c, 1, 4, 28),
+            (.p, 100_020_001, 49_994_999, 50_025_002),
+            (.np, 10_000_000_000, 4_999_850_000, 5_000_150_000),
+            (.u, 300_120_012, 100_009_998, 100_070_010)
+        ]
+        for (kind, n, low, high) in cases {
+            let counts: [Double?] = [low - 1, low, low + 1, nil, high - 1, high, high + 1]
+            let sizes: [Double?]? = kind == .c ? nil : Array(repeating: n, count: counts.count)
+            let result = try ControlCharts.attributes(kind, counts: counts, sizes: sizes)
+            let limits = try XCTUnwrap(result.series.points[0].limits)
+            let divisor = kind == .np ? 1 : n
+            XCTAssertEqual(result.series.signals.map(\.index), [1, 7], "\(kind), n=\(n)")
+            XCTAssertEqual(limits.lower, low / divisor, "\(kind), n=\(n)")
+            XCTAssertEqual(limits.upper, high / divisor, "\(kind), n=\(n)")
+        }
+        // 576/960 = 0.6. For 96 items, 57.6 + 3*4.8 = 72 exactly.
+        let np = try ControlCharts.attributes(.np, counts: [71, 72, 73, 51, 51, 52, 52, 52, 51, 51],
+                                              sizes: Array(repeating: 96, count: 10))
+        XCTAssertEqual(np.series.signals.map(\.index), [3])
+    }
+
+    func testAttributeLimitsAreInvariantToAnExtraSubgroupAtTheMean() throws {
+        // For t² items at a rate of 1/2 both (t² ± 3t)/2 are exact count limits.
+        // One extra event in two items leaves the rate and previous limits unchanged.
+        let t = 100_087.0
+        let n = t * t
+        let low = (n - 3 * t) / 2, high = (n + 3 * t) / 2
+        let x: [Double?] = [low - 1, low, low + 1, high - 1, high, high + 1]
+        let sizes = Array<Double?>(repeating: n, count: x.count)
+        for kind in [ControlChartKind.p, .np] {
+            let base = try ControlCharts.attributes(kind, counts: x, sizes: sizes)
+            let extended = try ControlCharts.attributes(kind, counts: x + [1], sizes: sizes + [2])
+            XCTAssertEqual(extended.series.signals.map(\.index), [1, 6])
+            XCTAssertEqual(base.series.points, Array(extended.series.points.dropLast()))
+            let divisor = kind == .np ? 1.0 : n
+            XCTAssertEqual(extended.series.points[0].limits?.lower, low / divisor)
+            XCTAssertEqual(extended.series.points[0].limits?.upper, high / divisor)
+        }
+    }
+
+    func testUChartKeepsCountLimitsAcrossExposureUnits() throws {
+        // With rate 1/(b*unit), each of the first six rows expects t² events.
+        // The extra row keeps the rate fixed. At 1.5 the total loses half a unit.
+        for (t, b, unit) in [(10_003.0, 3.0, 0.125), (10_000_307.0, 7.0, 1.5)] {
+            let n = b * t * t * unit
+            let low = t*t - 3*t, high = t*t + 3*t
+            let x: [Double?] = [low-1, low, low+1, high-1, high, high+1, 1]
+            let sizes = Array<Double?>(repeating: n, count: 6) + [b*unit]
+            for length in [6, 7] {
+                let chart = try ControlCharts.attributes(.u, counts: Array(x.prefix(length)),
+                                                         sizes: Array(sizes.prefix(length))).series
+                XCTAssertEqual(chart.signals.map(\.index), [1, 6])
+                XCTAssertEqual(chart.points[0].limits?.lower, low / n)
+                XCTAssertEqual(chart.points[0].limits?.upper, high / n)
+            }
+        }
+    }
+
     func testPublishedAttributeCharts() throws {
         let examples: [(String, ControlChartKind, String, String?, Double?, Double, Double, [Int])] = [
             ("UnansweredCalls", .p, "Unanswered Calls", "Total Calls", nil, 0.09565705728191688, 0.15146247143024943, []),
@@ -400,7 +463,8 @@ final class AttributeChartTests: XCTestCase {
         try MinitabProjectWriting.encode(project).write(to: url)
         let reopened = try WorkbookReading.openProject(url)
         XCTAssertEqual(reopened.runs.map(\.controlCharts), result.reports.map(\.controlCharts))
-        XCTAssertEqual(reopened.runs.first?.metrics.first?.value, coefficient.value)
+        XCTAssertEqual(reopened.runs.map(\.metrics), result.reports.map(\.metrics))
+        XCTAssertEqual(reopened.runs.first?.metrics.last, coefficient)
         XCTAssertEqual(reopened.runs.last?.minitabTables?.last, summary)
     }
 

@@ -6,6 +6,84 @@ import XCTest
 
 @MainActor
 final class WorkspaceNavigationTests: XCTestCase {
+    func testCapabilityReportsDistinguishTinyScoresFromZero() {
+        for digits in [6, 7] {
+            func display(_ value: Double?) -> String { NormalCapabilityReport.display(value, digits: digits) }
+            XCTAssertEqual(display(nil), "—")
+            XCTAssertEqual(display(-0.0), display(0))
+            XCTAssertEqual(display(-4.5), (-4.5).formatted())
+            for z in [9.201747670412302e-51, Double.leastNonzeroMagnitude] {
+                XCTAssertNotEqual(display(-z), display(z))
+                XCTAssertNotEqual(display(z), display(0))
+                XCTAssertEqual(display(-z), (-z).formatted(.number.notation(.scientific).precision(.significantDigits(1...8))))
+            }
+            XCTAssertLessThan(display(.greatestFiniteMagnitude).count, 24)
+        }
+    }
+
+    func testProbabilityColumnOnlyInTestAndModelTables() {
+        func table(_ title: String) -> MinitabProjectTable {
+            MinitabProjectTable(section: nil, title: title, headers: ["p", "p-value"], rows: [])
+        }
+        XCTAssertEqual(table("ANOVA").probabilityColumn(generalLinear: true), 0)
+        XCTAssertEqual(table("Проверка гипотезы").probabilityColumn(generalLinear: false), 1)
+        XCTAssertEqual(table("Критерии равенства дисперсий").probabilityColumn(generalLinear: false), 1)
+        XCTAssertNil(table("Данные").probabilityColumn(generalLinear: false))
+    }
+
+    func testRegressionPDFKeepsCoefficientsAndANOVAOnBothSidesOfThreshold() throws {
+        // M4-rank: the last slope is within 2e-9 of the decision boundary.
+        let x: [Double] = [1,1,-1,1,-1,-1,1,-1]
+        let delta: [Double] = [-1,1,1,-1,-1,-1,1,1]
+        let residual: [Double] = [-1,-1,1,1,-1,1,1,-1]
+        let z = x.indices.map { x[$0] + delta[$0] * 0x1p-26 }
+        for (amplitude, sign) in [(1.1495991337458071, ">"), (1.1495991567377899, "<")] {
+            let y = x.indices.map { 2*x[$0] + amplitude*delta[$0] + residual[$0] }
+            let columns = [y,x,z].enumerated().map { j, values in
+                Column(id: "C\(j+1)", name: "C\(j+1)", kind: .numeric, values: values.map(Cell.number))
+            }
+            let sheet = Worksheet(id: 1, name: "W", rowCount: 8, columns: columns)
+            let book = Workbook(name: "W", sheets: [sheet])
+            for verb in ["REGRESS", "GLM"] {
+                let script = "\(verb);\nRESPONSE C1;\nCONTINUOUS C2 C3;\nTERMS C2 C3."
+                let output = try SessionCommands.execute(script, workbook: book, sheetID: 1)
+                XCTAssertNil(output.issue)
+                let project = try SigmaProject.decode(SigmaProject(workbook: book, runs: output.reports).encode())
+                let run = try XCTUnwrap(project.runs.first)
+                let workspace = Workspace()
+                workspace.project = project
+                let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: project)
+                let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+                let tables = text.components(separatedBy: "ANOVA")
+                XCTAssertEqual(tables.count, 2, verb)
+                XCTAssertTrue(tables.first?.contains("VIF") == true && tables.last?.contains("DF") == true, verb)
+                // C2 stays above 0.05. Only the last slope (C3) changes sides.
+                let boundary = 0.05.formatted(.number.precision(.significantDigits(1...6)))
+                for table in tables {
+                    let signs = table.components(separatedBy: boundary).dropLast().compactMap(\.last)
+                    XCTAssertEqual(String(signs), ">" + sign, verb)
+                }
+            }
+        }
+    }
+
+    func testReportedPValuesKeepSideOfRoundedBoundary() {
+        for locale in ["ru_RU", "en_US"] {
+            for digits in [5, 6, 9] {
+                func format(_ p: Double?) -> String {
+                    p?.formatted(.number.precision(.significantDigits(1...digits))
+                        .locale(Locale(identifier: locale))) ?? "—"
+                }
+                let boundary = format(0.05)
+                XCTAssertEqual(reportedPValue(0.05.nextDown, format: format), "< " + boundary)
+                XCTAssertEqual(reportedPValue(0.05.nextUp, format: format), "> " + boundary)
+                XCTAssertEqual(reportedPValue(0.05, format: format), boundary)
+                XCTAssertEqual(reportedPValue(0.04999, format: format), format(0.04999))
+                XCTAssertEqual(reportedPValue(nil, format: format), "—")
+            }
+        }
+    }
+
     func testAlternativeUsesSelectedRunAndKeepsOtherModelNumbers() throws {
         let runs = ["First", "Other", "Selected"].map {
             AnalysisRun(title: $0, worksheet: "Sheet", worksheetID: 1, inputs: [], parameters: [], metrics: [])

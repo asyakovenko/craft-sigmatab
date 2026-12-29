@@ -3,6 +3,36 @@ import Foundation
 enum OneSampleZ {
     static let title = "Одновыборочный Z-тест"
 
+    private static let settingsSection = "Craft SigmaTab · ONEZ"
+    private static let estimateHeaders = ["N", "Среднее", "Стандартное отклонение выборки", "Стандартная ошибка",
+                                          "Нижняя граница", "Верхняя граница"]
+
+    static func exportSettings(_ report: AnalysisRun) -> MinitabProjectTable? {
+        guard report.title == title, report.inputs.count == 1, [2, 4].contains(report.parameters.count)
+        else { return nil }
+        return .init(section: settingsSection, title: "Параметры теста", headers: ["Тип", "Описание"],
+                     rows: [[.text("Вход"), .text(report.inputs[0])]]
+                         + report.parameters.map { [.text("Параметр"), .text($0)] })
+    }
+
+    static func savedDetails(in tables: [MinitabProjectTable]) -> (inputs: [String], parameters: [String], settings: MinitabProjectTable?)? {
+        let estimates = tables.filter { $0.section == title && $0.title == "Оценка среднего" && $0.headers == estimateHeaders }
+        let tests = tables.filter { $0.section == title && $0.title == "Проверка гипотезы" && $0.headers == ["Z", "p-value"] }
+        let candidates = tables.filter { $0.section == settingsSection }
+        guard estimates.count == 1, tests.count <= 1,
+              (estimates + tests).allSatisfy({ $0.rows.count == 1 && (try? $0.validate()) != nil }),
+              candidates.count == 1, let settings = candidates.first, settings.title == "Параметры теста",
+              settings.headers == ["Тип", "Описание"], settings.rows.count == (tests.isEmpty ? 3 : 5),
+              (try? settings.validate()) != nil, settings.rows[0][0] == .text("Вход"),
+              case .text(let label) = settings.rows[0][1] else { return nil }
+        var parameters = [String]()
+        for row in settings.rows.dropFirst() {
+            guard row[0] == .text("Параметр"), case .text(let value) = row[1] else { return nil }
+            parameters.append(value)
+        }
+        return ([label], parameters, settings)
+    }
+
     struct Options {
         let sigma: Double
         let confidence: Double
@@ -27,8 +57,7 @@ enum OneSampleZ {
                               "Доверие \(options.confidence.formatted(.percent))"]
             var tables = [MinitabProjectTable(
                 section: title, title: "Оценка среднего",
-                headers: ["N", "Среднее", "Стандартное отклонение выборки", "Стандартная ошибка",
-                          "Нижняя граница", "Верхняя граница"],
+                headers: estimateHeaders,
                 rows: [[.number(Double(count)), .number(mean), number(stdev), .number(standardError),
                         number(lower), number(upper)]])]
             if let reference = options.hypothesis {
@@ -51,11 +80,13 @@ enum OneSampleZ {
         let se = options.sigma / sqrt(Double(count))
         let alpha = 1 - options.confidence
         let tail = options.alternative == .twoSided ? alpha / 2 : alpha
-        let margin = -Statistics.normalQuantile(tail) * se
-        let lower = options.alternative == .less ? nil : mean + (residual - margin)
-        let upper = options.alternative == .greater ? nil : mean + (residual + margin)
+        let critical = -Statistics.normalQuantile(tail)
+        let lower = options.alternative == .less ? nil :
+            Statistics.confidenceLimit(mean, residual: residual, multiple: -critical, se: se)
+        let upper = options.alternative == .greater ? nil :
+            Statistics.confidenceLimit(mean, residual: residual, multiple: critical, se: se)
         guard se.isFinite, se > 0, lower?.isFinite != false, upper?.isFinite != false else { throw Statistics.rangeError }
-        let z = options.hypothesis.map { ((mean - $0) + residual) / se }
+        let z = try options.hypothesis.map { try Statistics.testStatistic(mean, null: $0, residual: residual, se: se) }
         let p = z.map { score in
             switch options.alternative {
             case .twoSided: erfc(abs(score) / sqrt(2))
@@ -64,6 +95,6 @@ enum OneSampleZ {
             }
         }
         return Result(count: count, mean: mean, stdev: stdev, standardError: se,
-                      lower: lower, upper: upper, z: z?.isFinite == true ? z : nil, p: p)
+                      lower: lower, upper: upper, z: z, p: p)
     }
 }

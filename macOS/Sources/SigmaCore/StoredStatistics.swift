@@ -144,11 +144,11 @@ enum StoredStatistics {
             return try Statistics.sampleCenter(Array(sorted[trim..<(sorted.count - trim)])).mean
         }
         guard sorted.count > 1 else { return nil }
+        if key == "VARIANCE" { return try Statistics.reportedVariance(sorted) }
         let stats = try DistributionIdentification.describe(sorted, missing: 0)
         switch key {
         case "SEMEAN": return stats.sigma / sqrt(Double(sorted.count))
         case "STDEV": return stats.sigma
-        case "VARIANCE": return stats.sigma * stats.sigma
         case "CVARIATION": return stats.mean == 0 ? nil : 100 * stats.sigma / stats.mean
         case "SKEWNESS": return stats.skewness
         case "KURTOSIS": return stats.kurtosis

@@ -154,8 +154,8 @@ public enum AssistantControlComparison {
             throw SigmaError.invalid("Для карты X̄ нужны подгруппы с несколькими наблюдениями.")
         }
         let data = try Statistics.observations(layout.data)
-        let center = try Statistics.center(data)
-        let overall = sqrt(try Statistics.sampleVariance(data, center: center))
+        let (center, residual) = try Statistics.sampleCenter(data)
+        let overall = try Statistics.sampleDeviation(data, center: center, residual: residual)
         var options = NormalCapability.Options()
         var charts = CapabilitySixpack.Options()
         charts.assistantStability = true
@@ -165,8 +165,11 @@ public enum AssistantControlComparison {
         let within = try NormalCapabilityDispersion.estimate(layout, transform: { $0 }, method: estimator, options: options,
                                                              cancellation: cancellation).sigma
         options.historicalSigma = within
-        let series = try CapabilitySixpack.controlCharts(layout: layout, groups: layout.groups, center: center, transform: { $0 },
-                                                          capability: options, options: charts, cancellation: cancellation)
+        let location = try ControlCharts.location(data, baseline: nil, historicalMean: nil)
+        let series = try CapabilitySixpack.controlCharts(layout: layout, groups: layout.groups, center: location.center,
+                                                          origin: location.origin, centerResidual: location.residual,
+                                                          transform: { $0 }, capability: options,
+                                                          options: charts, cancellation: cancellation)
         return Result(charts: series, center: center, count: data.count, observations: data, within: within, overall: overall)
     }
 
@@ -195,17 +198,8 @@ public enum AssistantControlComparison {
         let first = results[0], second = results[1]
         if !kind.usesCounts {
             let mean = try? Statistics.twoSample(first.observations.map(Optional.some), second.observations.map(Optional.some))
-            var options = TwoVariances.Options()
-            options.standardDeviation = true
-            options.hypothesis = .init(value: 1, usesStandardDeviation: true)
-            options.tables = [.test]
-            let samples = zip(labels, results).map { name, result in
-                OneVariance.Sample(label: name, count: result.count, variance: pow(result.overall ?? 0, 2),
-                                   observations: result.observations)
-            }
-            let variance = try? TwoVariances.report(samples[0], samples[1], options: options, sheet: sheet,
-                                                    columns: [], valueAxis: "Измерение", command: [])
-                .minitabTables?.first?.rows.first { $0.first == .text("Бонетт") }?.last?.number
+            let variance = try TwoVariances.bonettProbability(first.observations, second.observations,
+                deviations: (first.overall, second.overall), alternative: .twoSided)
             return [[.text("Изменение среднего (Уэлч)"), number(mean?.p)],
                     [.text("Изменение стандартного отклонения (Бонетт)"), number(variance)]]
         }

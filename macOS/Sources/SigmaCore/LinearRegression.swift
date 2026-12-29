@@ -1,3 +1,4 @@
+import Accelerate
 import Foundation
 
 public enum RegressionFactorCoding: String, Codable, Sendable {
@@ -100,6 +101,23 @@ public struct RegressionANOVARow: Codable, Equatable, Sendable {
     public let f: Double?
     public let p: Double?
     public internal(set) var sequentialSumSquares: Double? = nil
+
+    // Common scale for custom F ratios when dividing rounded MS would change the test.
+    internal var scaledMeanSquare: Double? = nil
+
+    fileprivate func inWorksheetUnits(_ scale: Double, resolution: Double = 0) throws -> Self {
+        guard scale != 1 else { return self }
+        func restored(_ x: Double) -> Double? {
+            x > 0 && x / scale == 0 ? nil : x / scale
+        }
+        let ss = sumSquares / scale
+        guard ss > 0 || sumSquares <= resolution else {
+            throw SigmaError.invalid("Сумма квадратов выходит за числовой диапазон. Измените единицы отклика.")
+        }
+        return Self(source: source, df: df, sumSquares: ss, meanSquare: meanSquare.flatMap(restored),
+                    f: f, p: p, sequentialSumSquares: sequentialSumSquares.flatMap(restored),
+                    scaledMeanSquare: meanSquare)
+    }
 }
 
 public struct RegressionMarginalMean: Codable, Equatable, Sendable {
@@ -124,6 +142,11 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         let midpoint: Double
         let halfSpan: Double
 
+        init(origin: Double) {
+            midpoint = origin
+            halfSpan = 1
+        }
+
         init?(low: Double, high: Double) {
             midpoint = low / 2 + high / 2
             halfSpan = high / 2 - low / 2
@@ -141,7 +164,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
     }
 
     public let response: String
-    public let predictors: [RegressionPredictor]
+    public internal(set) var predictors: [RegressionPredictor]
     public let confidence: Double
     public let additionalTerms: [RegressionTerm]?
     public let explicitTerms: [RegressionTerm]?
@@ -163,6 +186,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
     var factorialProjection: FactorialAnalysis.PredictionProjection? = nil
     var variabilityCountsColumnID: String? = nil
     var variabilityUsesMLE: Bool? = nil
+    fileprivate var refinement: RegressionCorrection? = nil
     public var hasConstant: Bool { omitsConstant != true }
     public var intervalKind: PredictionIntervalKind { savedIntervalKind ?? .twoSided }
     public var acceptsSurfaceInputs: Bool { surfaceCoding != nil }
@@ -180,11 +204,13 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
 
     func leastSquaresExportParameters() -> (estimates: [Double], covariance: MixedMatrix, variance: Double)? {
         let width = coefficients.count
-        guard hasConstant, width > 1, width <= LikelihoodRegression.maxParameters, centers.count == width, scales.count == width,
+        // A native least-squares record cannot retain the low coefficient and
+        // direction parts. Export data and the report with the usual warning.
+        guard refinement == nil, hasConstant, width > 1, width <= LikelihoodRegression.maxParameters, centers.count == width, scales.count == width,
               scales.allSatisfy({ $0.isFinite && $0 > 0 }), inverse.count == width,
               inverse.allSatisfy({ $0.count == width }) else { return nil }
         var estimates = zip(coefficients, scales).map { $0 / $1 }
-        estimates[0] += yCenter - LinearRegression.dot(centers, estimates)
+        estimates[0] = Statistics.compensatedSum([yCenter, estimates[0], -LinearRegression.dot(centers, estimates)])
         var factor = MixedMatrix(rows: width, columns: width)
         for i in 0..<width {
             for j in 0..<width { factor[i, j] = inverse[i][j] / scales[i] }
@@ -329,10 +355,12 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
                 measured = power == 0 ? log(measured) : pow(measured, power) * (power < 0 ? -1 : 1)
             }
             let scaled = raw.indices.map { (raw[$0] - centers[$0]) / scales[$0] }
-            let fitted = yCenter + LinearRegression.dot(scaled, coefficients)
-            let residual = measured - fitted
-            let leverage = min(1, weightsValue * LinearRegression.leverage(scaled, inverse: inverse))
-            guard fitted.isFinite, residual.isFinite, leverage.isFinite else { return nil }
+            let (fitted, low) = fittedParts(scaled, raw: raw)
+            let residual = (measured - fitted) - low
+            let h = refinement?.leverage(scaled, subtractionTail(raw), inverse: inverse)
+                ?? LinearRegression.leverage(scaled, inverse: inverse)
+            guard fitted.isFinite, residual.isFinite, h.isFinite else { return nil }
+            let leverage = min(1, weightsValue * h)
             let remainder = 1 - leverage
             let standardized = remainder > 1e-12 && s > 0 ? residual * sqrt(weightsValue) / (s * sqrt(remainder)) : nil
             diagnostics.append(RegressionObservation(row: row + 1, fitted: fitted, residual: residual,
@@ -348,7 +376,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         return { values in
             let row = try encode(values)
             let scaled = row.indices.map { (row[$0] - centers[$0]) / scales[$0] }
-            return try originalResponse(yCenter + LinearRegression.dot(scaled, coefficients))
+            return try originalResponse(fittedParts(scaled, raw: row).0)
         }
     }
 
@@ -381,6 +409,45 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         return original
     }
 
+    // Native models keep an offset in yCenter. Imported models can carry it in
+    // the intercept. Preserve the low part until a residual or bound is formed.
+    // Refined scales are powers of two. Subtraction is exact for training
+    // points in the local coordinates, but extrapolation can lose a bit.
+    private func subtractionTail(_ raw: [Double]) -> [Double] {
+        raw.indices.map { i in
+            let a = raw[i], b = centers[i], d = a - b
+            return (abs(a) >= abs(b) ? (a - d) - b : (-b - d) + a) / scales[i]
+        }
+    }
+
+    private func fittedParts(_ design: [Double], raw: [Double]) -> (Double, Double) {
+        if let refinement { return refinement.projection(design, subtractionTail(raw), coefficients, refinement.coefficients) }
+        var sum = yCenter
+        var low = 0.0
+        var normalization = Statistics.Expansion()
+        for i in design.indices {
+            let x = design[i], coefficient = coefficients[i]
+            // Carry the error of centering and dividing through the dot
+            // product. A large slope magnifies even one lost bit in x.
+            let delta = raw[i] - centers[i]
+            let tail = abs(raw[i]) >= abs(centers[i]) ? (raw[i] - delta) - centers[i] : (-centers[i] - delta) + raw[i]
+            let remainder = delta.addingProduct(-x, scales[i]) + tail
+            if remainder != 0 { normalization.addProduct(remainder / scales[i], coefficient) }
+            let product = x * coefficient
+            // Recover multiplication error as well as addition error when terms cancel.
+            low += (-product).addingProduct(x, coefficient)
+            let next = sum + product
+            low += abs(sum) >= abs(product) ? (sum - next) + product : (product - next) + sum
+            sum = next
+        }
+        // Opposite corrections can be far larger than the intercept.
+        // Leave nearly dependent designs on the same path as the fit.
+        if normalization.parts.isEmpty || !LinearRegression.canRefine(inverse) {
+            return Statistics.sumParts([sum, low])
+        }
+        return Statistics.sumParts([sum, low] + normalization.parts)
+    }
+
     func predict(raw: [Double], critical quantile: Double? = nil, weight: Double = 1) throws -> RegressionPrediction {
         let width = raw.count
         guard coefficients.count == width, centers.count == width, scales.count == width,
@@ -388,14 +455,17 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
             throw SigmaError.invalid("Сохранённая модель повреждена.")
         }
         let design = raw.indices.map { (raw[$0] - centers[$0]) / scales[$0] }
-        let value = yCenter + LinearRegression.dot(design, coefficients)
-        let h = LinearRegression.leverage(design, inverse: inverse)
+        let (value, residual) = fittedParts(design, raw: raw)
+        let h = refinement?.leverage(design, subtractionTail(raw), inverse: inverse)
+            ?? LinearRegression.leverage(design, inverse: inverse)
         let se = s * sqrt(h)
         guard weight.isFinite, weight > 0 else { throw Statistics.rangeError }
         let t = quantile ?? critical
-        let marginMean = t * se
-        let marginPrediction = t * s * sqrt(1 / weight + h)
-        let bounds = [value - marginMean, value + marginMean, value - marginPrediction, value + marginPrediction]
+        let predictionSE = s * sqrt(1 / weight + h)
+        let bounds = [Statistics.confidenceLimit(value, residual: residual, multiple: -t, se: se),
+                      Statistics.confidenceLimit(value, residual: residual, multiple: t, se: se),
+                      Statistics.confidenceLimit(value, residual: residual, multiple: -t, se: predictionSE),
+                      Statistics.confidenceLimit(value, residual: residual, multiple: t, se: predictionSE)]
         guard bounds.allSatisfy(\.isFinite), se.isFinite, value.isFinite else { throw Statistics.rangeError }
         return RegressionPrediction(value: value, standardError: se, meanLower: bounds[0], meanUpper: bounds[1],
                                     predictionLower: bounds[2], predictionUpper: bounds[3])
@@ -448,7 +518,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
             let raw = design.row(inputs)
             let row = factorialProjection?.project(raw, center: center) ?? raw
             let scaled = row.indices.map { (row[$0] - centers[$0]) / scales[$0] }
-            return try originalResponse(yCenter + LinearRegression.dot(scaled, coefficients))
+            return try originalResponse(fittedParts(scaled, raw: row).0)
         }
     }
 
@@ -490,7 +560,13 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
               inverse.count == width, inverse.allSatisfy({ $0.count == width }) else { throw error }
         let design = try RegressionDesign(predictors: predictors, terms: additionalTerms ?? [], limit: width,
                                           limitError: error, explicitTerms: explicitTerms, includeConstant: hasConstant)
-        let means = try comparisonMeans(in: sheet, fitted: fitted, errorDF: df)
+        var means = try comparisonMeans(in: sheet, fitted: fitted, errorDF: df)
+        if surfaceCoding != nil, let fitted {
+            means = try designMeans(means, columns: sheet.columns, rows: fitted.observations.map {
+                guard $0.row > 0 else { throw Statistics.rangeError }
+                return $0.row - 1
+            })
+        }
         let families = try terms.flatMap { term -> [MixedEffectsModel.ComparisonFamily] in
             let rows = try LinearRegression.marginalMeanRows(design, model: self, averages: means, terms: [term], cancellation: cancellation)
             let count = rows.count
@@ -502,7 +578,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
             if withControl, control == nil { throw SigmaError.invalid("Контрольная комбинация уровней отсутствует в модели.") }
             let normalized = rows.map { row in row.design.indices.map { (row.design[$0] - centers[$0]) / scales[$0] } }
             let estimates = zip(rows, normalized).map { row, normalized in
-                (value: yCenter + LinearRegression.dot(normalized, coefficients), level: Optional(row.label))
+                (value: fittedParts(normalized, raw: row.design).0, level: Optional(row.label))
             }
             var contrasts: [MixedEffectsModel.ComparisonContrast] = []
             var directions: [[Double]] = []
@@ -529,6 +605,23 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
             }
         }
         return .init(families: families, showIntervals: showIntervals)
+    }
+
+    // Subtract the origin before averaging. A mean between two adjacent
+    // worksheet values may be exactly representable only in the shifted basis.
+    fileprivate func designMeans(_ averages: [String: Double], columns: [Column], rows: [Int]) throws -> [String: Double] {
+        guard let surfaceCoding, !surfaceCoding.isEmpty else { return averages }
+        var result = averages
+        for (id, coding) in surfaceCoding where averages[id] != nil {
+            guard let source = columns.first(where: { $0.id == id }) else { throw Statistics.rangeError }
+            let values = try rows.map { row -> Double in
+                guard source.values.indices.contains(row),
+                      let value = try coding.encode(source.values[row]).number else { throw Statistics.rangeError }
+                return value
+            }
+            result[id] = try Statistics.sampleCenter(values).mean
+        }
+        return result
     }
 
     private func comparisonMeans(in sheet: Worksheet, fitted: LinearRegressionResult?, errorDF: Int) throws -> [String: Double] {
@@ -596,6 +689,12 @@ public struct LinearRegressionResult: Codable, Equatable, Sendable {
         let formula = terms.isEmpty ? (model.hasConstant ? "1" : "0")
             : terms.map { $0.predictorIDs.map { termsNames[$0] ?? $0 }.joined(separator: " × ") }.joined(separator: " + ")
         var parameters = ["Доверие \(model.confidence.formatted(.percent))"]
+        if anova.contains(where: { $0.scaledMeanSquare != nil && $0.meanSquare == nil }) {
+            parameters.append("Средний квадрат слишком мал для отображения. F и p вычислены до округления.")
+        }
+        if anova.contains(where: { $0.sumSquares == 0 && ($0.scaledMeanSquare ?? 0) > 0 }) {
+            parameters.append("Сумма квадратов в пределах погрешности расчёта округлена до нуля в единицах листа.")
+        }
         if generalLinear, model.predictors.contains(where: \.isCategorical) {
             parameters.append(model.predictors.contains { $0.coding == .effects }
                 ? "Кодирование факторов −1, 0, +1" : "Кодирование факторов 0, 1")
@@ -670,8 +769,12 @@ public struct LinearRegressionResult: Codable, Equatable, Sendable {
     }
 
     func adjustedANOVA(_ name: String, coefficientIndices: [Int]) throws -> RegressionANOVARow {
-        let squares = try LinearRegression.adjustedSS(coefficientIndices, coefficients: model.coefficients, inverse: model.inverse)
-        return try LinearRegression.anovaRow(name, df: coefficientIndices.count, ss: squares, errorMS: s * s, errorDF: errorDF)
+        let scale: Double = s > 0 && s < 0x1p-480 ? 0x1p511 : 1
+        let squares = try LinearRegression.adjustedSS(coefficientIndices, coefficients: model.coefficients,
+                                                      inverse: model.inverse, scale: scale)
+        return try LinearRegression.anovaRow(name, df: coefficientIndices.count, ss: squares,
+                                              errorMS: (s * scale) * (s * scale), errorDF: errorDF)
+            .inWorksheetUnits(scale * scale)
     }
 
     public var residualQuantiles: [RegressionQuantile] {
@@ -827,6 +930,7 @@ public enum LinearRegression {
                            sequentialSS: Bool = false, referenceLevels: [String: Cell] = [:],
                            categoricalLevels: [String: [Cell]] = [:],
                            selection: Selection? = nil, validation: Validation? = nil, means: [RegressionTerm]? = nil,
+                           worksheetProducts: Bool = false,
                            cancellation: () throws -> Void = {}) throws -> LinearRegressionResult {
         guard response.kind == .numeric, !predictors.isEmpty, confidence > 0, confidence < 1,
               Set(predictors.map(\.id)).count == predictors.count,
@@ -865,7 +969,8 @@ public enum LinearRegression {
             zeroWeightRows = nil
         }
         var n = rows.count
-        let missing = response.values.count - n - (zeroWeightRows ?? 0)
+        let inputs = [response] + predictors + [weights, splitColumn].compactMap { $0 }
+        let missing = (inputs.map(\.dataRowCount).max() ?? 0) - n - (zeroWeightRows ?? 0)
         let minimumErrorDF = allowSaturated && selection == nil ? 0 : 1
         let constantCount = includeConstant ? 1 : 0
         let minimumTerms = selection == nil ? explicitTerms?.count ?? predictors.count : 0
@@ -896,9 +1001,28 @@ public enum LinearRegression {
         let yCenter = includeConstant ? try center(y) : 0
         var centeredY = y.map { $0 - yCenter }
         var weightedY = zip(centeredY, roots).map { $0 * $1 }
-        var total = dot(weightedY, weightedY)
+        // Keep squared residuals in range, including the QR and selection paths.
+        // Return linear quantities and ANOVA entries in worksheet units only once.
+        let responseScale: Double = weightedY.allSatisfy { abs($0) < 0x1p-480 } ? 0x1p511 : 1
+        if responseScale != 1 { weightedY = weightedY.map { $0 * responseScale } }
+        let squareScale = responseScale * responseScale
+        func coefficients(_ values: [Double]) -> [Double] {
+            responseScale == 1 ? values : values.map { $0 / responseScale }
+        }
+        // A stored response center can round to an observation. QR fits the
+        // remaining intercept, so remove that offset from the total SS as well.
+        let correction = includeConstant ? try center(centeredY) : 0
+        let squares = zip(centeredY, roots).lazy.map { value, root in
+            let delta = (value - correction) * root * responseScale
+            return delta * delta
+        }
+        let (sum, low) = Statistics.sumParts(squares)
+        var total = sum + low
         guard total.isFinite else { throw Statistics.rangeError }
-        guard total > 0 else { throw SigmaError.invalid("Значения отклика должны различаться.") }
+        guard total > 0 else {
+            if centeredY.contains(where: { $0 != 0 }) { throw Statistics.rangeError }
+            throw SigmaError.invalid("Значения отклика должны различаться.")
+        }
         let factors = predictors.map { $0.kind != .numeric || categorical.contains($0.id) }
         var predictorsInModel = try modelPredictors(predictors, rows: rows, factors: factors,
                                                     nesting: nesting, factorCoding: factorCoding, referenceLevels: referenceLevels,
@@ -910,11 +1034,25 @@ public enum LinearRegression {
                                           limit: min(degreesLimit, cellLimit),
                                           limitError: selection != nil || cellLimit < degreesLimit ? sizeError : degreesError,
                                           explicitTerms: explicitTerms, includeConstant: includeConstant)
+        // A translation preserves every candidate space only if the parents
+        // of each product must be present at every selection step.
+        let keepsParents = selection.map { $0.hierarchy == .always && !$0.categoricalOnly } ?? true
+        var origins = worksheetProducts && keepsParents
+            ? try productOrigins(design, columns: predictors, rows: rows, sequential: sequentialSS, cancellation: cancellation) : [:]
+        let shifts = predictors.map { origins[$0.id] ?? 0 }
+        let sourceDesign = design, shifted = !origins.isEmpty
+        func encodedRow(_ row: Int) throws -> [Double] {
+            var encoded = try sourceDesign.encode(predictors.map { $0.values[row] })
+            if shifted {
+                for i in encoded.indices { encoded[i][0] -= shifts[i] }
+            }
+            return sourceDesign.row(encoded)
+        }
         var columns = design.names.map { _ in [Double]() }
         for column in columns.indices { columns[column].reserveCapacity(n) }
         for (index, row) in rows.enumerated() {
             if index.isMultiple(of: 256) { try cancellation() }
-            let raw = try design.row(design.encode(predictors.map { $0.values[row] }))
+            let raw = try encodedRow(row)
             guard raw.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
             for column in raw.indices { columns[column].append(raw[column]) }
         }
@@ -934,37 +1072,172 @@ public enum LinearRegression {
                 columns[column] = deltas.map { $0 / scale }
             }
         }
+        let sourceRows = rows, sourceWeights = activeWeights, sourceColumns = columns, sourceY = weightedY
+        let numeric = !shifted && !factors.contains(true) && design.groups.allSatisfy { $0.predictors.count == 1 }
+        var previous: (indices: [Int], fit: RegressionRefinement?)?
+        func refinement(_ indices: [Int], _ training: [Int]?, _ factor: QRFactor? = nil) throws -> RegressionRefinement? {
+            guard numeric, indices.count >= constantCount + 2, sourceRows.count > indices.count else { return nil }
+            if let previous, previous.indices == indices, training == nil { return previous.fit }
+            if includeConstant, indices.count == 3 {
+                guard RegressionRefinement.needed(sourceColumns[indices[1]], sourceColumns[indices[2]],
+                                                  intercept: sourceColumns[0]) else { return nil }
+            } else {
+                // A column can be close to a linear combination without being
+                // close to any single predictor. Inspect the normalized QR pivots.
+                let qr = try factor ?? qrFactor(indices.map { sourceColumns[$0] }, rhs: sourceY, cancellation: cancellation)
+                guard qr.rank < indices.count || indices.indices.contains(where: { abs(qr.columns[$0][$0]) < 0x1p-7 })
+                else { return nil }
+            }
+            guard partition == nil else { throw RegressionRefinement.unreliable }
+            let terms = indices.dropFirst(constantCount)
+            var raw = Array(repeating: [Double](), count: terms.count)
+            for (i, row) in sourceRows.enumerated() {
+                if i.isMultiple(of: 256) { try cancellation() }
+                let d = try encodedRow(row)
+                for (j, index) in terms.enumerated() { raw[j].append(d[index]) }
+            }
+            raw.append(y)
+            let fit = try RegressionRefinement.fit(raw, includeConstant: includeConstant, weights: sourceWeights,
+                                                   responseScale: responseScale, cancellation: cancellation)
+            if fit == nil, selection == nil { throw collinearityError }
+            previous = (indices, fit)
+            return fit
+        }
+        func preciseSquares(_ order: [Int], _ training: [Int]?) throws -> SumsOfSquares? {
+            var raw = Array(repeating: [Double](), count: order.count + 1)
+            for i in 0..<(training?.count ?? sourceRows.count) {
+                if i.isMultiple(of: 256) { try cancellation() }
+                let index = training?[i] ?? i
+                let designRow = try encodedRow(sourceRows[index])
+                for j in order.indices { raw[j].append(designRow[order[j]]) }
+                raw[order.count].append(y[index])
+            }
+            let w = sourceWeights.map { weights in training.map { $0.map { weights[$0] } } ?? weights }
+            return try crossProducts(raw, weights: w, cancellation: cancellation)
+        }
+        func boundary(_ indices: [Int], _ tested: [Int], _ training: [Int]?, sequential: Bool = false) throws -> Contrast? {
+            guard !tested.isEmpty else { return nil }
+            if tested.count == 1, let term = tested.first, !sequential || term == indices.last,
+               let i = indices.firstIndex(of: term), i >= constantCount,
+               let refined = try refinement(indices, training) {
+                let t = refined.estimates[i] / refined.errors[i]
+                let df = refined.residuals.count - indices.count
+                let sums = SumsOfSquares(terms: [t*t], error: Decimal(df), df: df, unit: 1)
+                return try contrast(sums, tested: [0], cancellation: cancellation)
+            }
+            guard includeConstant, !tested.contains(0), indices.first == 0 else { return nil }
+            // Translating a product's parents leaves the highest-order
+            // coefficient unchanged but can change the main effects.
+            if shifted, !sequential, sourceDesign.groups.contains(where: {
+                $0.predictors.count == 1 && tested.contains(where: $0.range.contains)
+            }) { return nil }
+            let group = Set(tested)
+            let order = sequential ? Array(indices.dropFirst()) : indices.filter { $0 != 0 && !group.contains($0) } + tested
+            guard let sums = try preciseSquares(order, training) else { return nil }
+            let positions = order.indices.filter { group.contains(order[$0]) }
+            return try contrast(sums, tested: positions, cancellation: cancellation)
+        }
+        let sourceCenters = centers, sourceScales = scales, sourceRoots = roots
+        typealias Fit = (coefficients: [Double], inverse: [[Double]], sse: Double, projected: [Double])
+        func solve(_ indices: [Int], _ training: [Int]?, _ input: [[Double]], _ target: [Double], total: Double)
+            throws -> (fit: Fit, residuals: [Double]?, refinement: RegressionRefinement?) {
+            let factor = try qrFactor(input, rhs: target, cancellation: cancellation)
+            if let refined = try refinement(indices, training, factor) {
+                return ((refined.coefficients, refined.inverse, refined.sse, refined.projected), refined.residuals, refined)
+            }
+            var fit = try solveQR(factor)
+            // A dominant fitted effect can erase the small terms and residuals
+            // during Householder reflections, even for an orthogonal design.
+            // Subtract a fitted linear combination in worksheet coordinates,
+            // then solve the small correction with the same QR and rank test.
+            guard includeConstant, target.count > indices.count, needsCorrection(fit.sse, total: total),
+                  canRefine(fit.inverse) else { return (fit, nil, nil) }
+            let base = indices.enumerated().map { fit.coefficients[$0.offset] / sourceScales[$0.element] }
+            var rhs = [Double]()
+            rhs.reserveCapacity(target.count)
+            for i in target.indices {
+                if i.isMultiple(of: 256) { try cancellation() }
+                let index = training?[i] ?? i
+                let designRow = try encodedRow(sourceRows[index])
+                var residual = Statistics.Expansion()
+                residual.add(y[index] * responseScale)
+                residual.add(-yCenter * responseScale)
+                for (j, column) in indices.enumerated() {
+                    residual.addProduct(-base[j], designRow[column])
+                    residual.addProduct(base[j], sourceCenters[column])
+                }
+                let value = residual.leading * sourceRoots[index]
+                guard value.isFinite else { return (fit, nil, nil) }
+                rhs.append(value)
+            }
+            let delta = try qr(input, rhs: rhs, cancellation: cancellation)
+            for j in indices.indices {
+                fit.coefficients[j] = delta.coefficients[j].addingProduct(base[j], sourceScales[indices[j]])
+            }
+            fit.sse = delta.sse
+            for i in rhs.indices {
+                if i.isMultiple(of: 256) { try cancellation() }
+                for j in indices.indices { rhs[i] = rhs[i].addingProduct(-input[j][i], delta.coefficients[j]) }
+                rhs[i] /= sourceRoots[training?[i] ?? i] * responseScale
+            }
+            return (fit, rhs, nil)
+        }
+        var finalIndices = Array(columns.indices)
+        var finalTraining: [Int]?
         var selectionReport: SelectionReport?
         var usedPredictors = predictors
         var finalTerms = explicitTerms
         if let selection {
             let result = try select(selection, design: design, columns: columns, rhs: weightedY, total: total,
-                                    weights: activeWeights, roots: roots, validation: partition,
-                                    details: { indices, training, s, df in
+                                    weights: activeWeights, roots: roots, validation: partition, responseScale: responseScale,
+                                    refinedFit: { try refinement($0, $1, $2)?.sse },
+                                    refinedSSE: { indices, training, inputs, targets, sampleTotal in
+                try solve(indices, training, inputs, targets, total: sampleTotal).fit.sse
+            }, boundary: { indices, tested, training in
+                try boundary(indices, tested, training)?.p
+            }, details: { indices, training, s, df, sampleTotal in
                 let inputs = indices.map { index in training.map { $0.map { columns[index][$0] } } ?? columns[index] }
                 let targets = training.map { $0.map { weightedY[$0] } } ?? weightedY
-                let fit = try qr(inputs, rhs: targets, cancellation: cancellation)
+                let (fit, _, refined) = try solve(indices, training, inputs, targets, total: sampleTotal)
                 var model = LinearRegressionModel(response: response.name, predictors: [], confidence: confidence,
                                                   additionalTerms: nil, explicitTerms: nil, weightColumn: nil,
-                                                  yCenter: yCenter, centers: indices.map { centers[$0] },
-                                                  scales: indices.map { scales[$0] }, coefficients: fit.coefficients,
+                                                  yCenter: refined == nil ? yCenter : 0,
+                                                  centers: refined?.centers ?? indices.map { centers[$0] },
+                                                  scales: refined?.scales ?? indices.map { scales[$0] },
+                                                  coefficients: coefficients(fit.coefficients),
                                                   inverse: fit.inverse, s: s, critical: 0)
+                model.refinement = refined?.correction
                 model.omitsConstant = includeConstant ? nil : true
-                return try coefficientTable(indices.map { design.names[$0] }, model: model, df: df)
-                    .map { SelectionReport.Coefficient(term: $0.term, estimate: $0.estimate, p: $0.p) }
+                if !origins.isEmpty && indices.count > 1 {
+                    // Show the coefficients in worksheet units, including interim steps.
+                    let active = Set(indices)
+                    let terms = design.groups.filter { active.contains($0.range.lowerBound) }.map { group in
+                        RegressionTerm(group.predictors.map { predictors[$0].id })
+                    }
+                    let step = try RegressionDesign(predictors: design.predictors, terms: [], limit: design.names.count,
+                                                    limitError: sizeError, explicitTerms: terms)
+                    model.surfaceCoding = origins.mapValues { .init(origin: $0) }
+                    model = try worksheetParameters(model, design: step, columns: inputs, cancellation: cancellation)
+                }
+                return try coefficientTable(indices.map { design.names[$0] }, model: model, df: df, refined: refined) { i in
+                    try boundary(indices, [indices[i]], training)
+                }.map { SelectionReport.Coefficient(term: $0.term, estimate: $0.estimate, p: $0.p) }
             }, cancellation: cancellation)
             let chosen = result.groups.map { group in
                 RegressionTerm(design.groups[group].predictors.map { predictors[$0].id })
             }
             let used = Set(chosen.flatMap(\.predictorIDs))
+            origins = origins.filter { used.contains($0.key) }
             usedPredictors = predictors.filter { used.contains($0.id) }
             predictorsInModel = predictorsInModel.filter { used.contains($0.id) }
             finalTerms = chosen
+            finalIndices = result.columns
             columns = result.columns.map { columns[$0] }
             centers = result.columns.map { centers[$0] }
             scales = result.columns.map { scales[$0] }
             if let partition, partition.holdout {
                 let training = partition.training(excluding: partition.testing[0], count: n)
+                finalTraining = training
                 rows = training.map { rows[$0] }
                 activeWeights = activeWeights.map { values in training.map { values[$0] } }
                 roots = training.map { roots[$0] }
@@ -979,19 +1252,21 @@ public enum LinearRegression {
             selectionReport = result.report
         }
         let p = columns.count
-        let decomposition = try qr(columns, rhs: weightedY, cancellation: cancellation)
+        let (decomposition, residuals, refined) = try solve(finalIndices, finalTraining, columns, weightedY, total: total)
         let errorDF = n - p
         let sse = decomposition.sse
         let mse = errorDF > 0 ? sse / Double(errorDF) : 0
-        let s = sqrt(mse)
+        let s = sqrt(mse) / responseScale
         let tail = (1 - confidence) / (interval == .twoSided ? 2 : 1)
         let critical = errorDF > 0 ? try StudentT.inverseSurvival(tail, df: Double(errorDF)) : 0
         var model = LinearRegressionModel(response: response.name, predictors: predictorsInModel, confidence: confidence,
                                           additionalTerms: selection != nil || additionalTerms.isEmpty ? nil : additionalTerms,
                                           explicitTerms: finalTerms,
                                           weightColumn: weights?.name,
-                                          yCenter: yCenter, centers: centers, scales: scales, coefficients: decomposition.coefficients,
+                                          yCenter: refined == nil ? yCenter : 0, centers: refined?.centers ?? centers,
+                                          scales: refined?.scales ?? scales, coefficients: coefficients(decomposition.coefficients),
                                           inverse: decomposition.inverse, s: s, critical: critical)
+        model.refinement = refined?.correction
         model.responseColumnID = response.id
         model.omitsConstant = includeConstant ? nil : true
         model.savedIntervalKind = interval == .twoSided ? nil : interval
@@ -1003,28 +1278,76 @@ public enum LinearRegression {
             }
             if !averages.isEmpty { model.comparisonCovariateMeans = averages }
         }
-        let fit = try coefficientTable(design.names, model: model, df: errorDF)
-        let checked = try observations(rows, y: centeredY, roots: roots, columns: columns, model: model, cancellation: cancellation)
+        if !origins.isEmpty { model.surfaceCoding = origins.mapValues { .init(origin: $0) } }
+        let parameters = try worksheetParameters(model, design: design, columns: columns, cancellation: cancellation)
+        var partial: [Int: Double] = [:]
+        var refinedBounds: [(Double,Double)]?
+        if let refined, critical > 0, let level = Decimal(string: String(confidence)) {
+            let alpha = (1 - level) * (interval == .twoSided ? 1 : 2)
+            refinedBounds = try refined.limits(critical: critical, df: errorDF, alpha: alpha, cancellation: cancellation)
+        }
+        let fit = try coefficientTable(design.names, model: parameters, df: errorDF, refined: refined, refinedBounds: refinedBounds) { i in
+            let result = try boundary(finalIndices, [finalIndices[i]], finalTraining)
+            partial[i] = result?.p
+            return result
+        }
+        let checked = try observations(rows, y: refined == nil ? centeredY : y, roots: roots, columns: columns, model: model,
+                                       residuals: residuals, refinedLeverage: refined?.leverage,
+                                       pressScale: responseScale, cancellation: cancellation)
         let modelSource = factorCoding == .effects ? "Модель" : "Регрессия"
         var anova: [RegressionANOVARow] = []
+        // Use the fitted projections directly even when SSE rounds to total SS.
+        var contributions = decomposition.projected.map { $0 * $0 }
+        if refined == nil, residuals != nil, let sums = try preciseSquares(Array(finalIndices.dropFirst()), finalTraining) {
+            // Recover each projected SS directly in its original order.
+            // Back substitution through the rounded inverse can leak a
+            // dominant later effect into a much smaller earlier term.
+            for (j, value) in sums.terms.enumerated() {
+                if let ss = Double(value.description) {
+                    let scaled = sqrt(ss) * sums.unit * responseScale
+                    if (scaled * scaled).isFinite { contributions[j+1] = scaled * scaled }
+                }
+            }
+        }
+        let modelSS = contributions.dropFirst(constantCount).reduce(0, +)
         if p > constantCount {
-            anova.append(try anovaRow(modelSource, df: p - constantCount, ss: max(0, total - sse), errorMS: mse, errorDF: errorDF))
+            var overall = try anovaRow(modelSource, df: p - constantCount, ss: modelSS, errorMS: mse, errorDF: errorDF,
+                                       refined: p - constantCount == 1 ? partial[constantCount] : nil)
+            if p - constantCount > 1, let area = overall.p, abs(area - 0.05) < 5e-10,
+               let test = try boundary(finalIndices, Array(finalIndices.dropFirst(constantCount)), finalTraining, sequential: true) {
+                overall = try anovaRow(modelSource, df: p - constantCount, ss: modelSS, errorMS: mse,
+                                       errorDF: errorDF, refined: test.p)
+            }
+            anova.append(overall)
         }
         for term in design.groups {
-            let seq = term.range.reduce(0.0) { $0 + decomposition.projected[$1] * decomposition.projected[$1] }
+            let seq = contributions[term.range].reduce(0, +)
             let ss = sequentialSS ? seq
-                : try adjustedSS(Array(term.range), coefficients: decomposition.coefficients, inverse: decomposition.inverse)
-            var row = try anovaRow(term.name, df: term.range.count, ss: ss, errorMS: mse, errorDF: errorDF)
+                : try adjustedSS(Array(term.range), coefficients: parameters.coefficients, inverse: parameters.inverse, scale: responseScale)
+            let single = term.range.count == 1 && (!sequentialSS || term.range.upperBound == p)
+            var row = try anovaRow(term.name, df: term.range.count, ss: ss, errorMS: mse, errorDF: errorDF,
+                                   refined: single ? partial[term.range.lowerBound] : nil)
+            if !single, let area = row.p, abs(area - 0.05) < 5e-10,
+               let test = try boundary(finalIndices, Array(finalIndices[term.range]), finalTraining, sequential: sequentialSS) {
+                row = try anovaRow(term.name, df: term.range.count, ss: ss, errorMS: mse, errorDF: errorDF, refined: test.p)
+            }
             row.sequentialSumSquares = seq
             anova.append(row)
         }
         if errorDF > 0 {
             anova.append(try anovaRow("Ошибка", df: errorDF, ss: sse))
-            anova += try lackOfFit(y: centeredY, rows: rows, predictors: usedPredictors, weights: activeWeights, sse: sse, errorDF: errorDF)
+            let scaledY = responseScale == 1 ? centeredY : centeredY.map { $0 * responseScale }
+            anova += try lackOfFit(y: scaledY, rows: rows, predictors: usedPredictors, weights: activeWeights, sse: sse, errorDF: errorDF)
         } else {
             anova.append(RegressionANOVARow(source: "Ошибка", df: 0, sumSquares: sse, meanSquare: nil, f: nil, p: nil))
         }
         anova.append(RegressionANOVARow(source: "Всего", df: n - 1, sumSquares: total, meanSquare: nil, f: nil, p: nil))
+        if squareScale != 1 {
+            // An exact zero projection or residual may contain QR roundoff. Allow
+            // underflow only within the squared relative tolerance used for rank.
+            let resolution = total * pow(Double.ulpOfOne * Double(n) * 8, 2)
+            anova = try anova.map { try $0.inWorksheetUnits(squareScale, resolution: resolution) }
+        }
         let histogram = try HistogramAnalysis.automaticHistogram(checked.rows.map { Optional($0.residual) })
         let meanTerms = means ?? (factorCoding == .effects
             ? predictorsInModel.filter(\.isCategorical).map { RegressionTerm([$0.id]) } : [])
@@ -1033,8 +1356,10 @@ public enum LinearRegression {
         return LinearRegressionResult(model: model, coefficients: fit, anova: anova, observations: checked.rows,
                                       missing: missing, excludedZeroWeights: zeroWeightRows,
                                       errorDF: errorDF, s: s,
-                                      rSquared: max(0, 1 - sse / total), adjustedRSquared: 1 - mse / (total / Double(n - constantCount)),
-                                      predictedRSquared: checked.press.map { max(0, 1 - $0 / total) }, press: checked.press,
+                                      rSquared: modelSS < sse ? modelSS / total : max(0, 1 - sse / total),
+                                      adjustedRSquared: 1 - mse / (total / Double(n - constantCount)),
+                                      predictedRSquared: checked.press.map { max(0, 1 - $0 / total) },
+                                      press: checked.press.flatMap { $0 > 0 && $0 / squareScale == 0 ? nil : $0 / squareScale },
                                       residualHistogram: histogram, marginalMeans: requestedMeans.isEmpty ? nil : requestedMeans,
                                       selection: selectionReport)
     }
@@ -1122,6 +1447,7 @@ public enum LinearRegression {
         for (predictor, column) in zip(model.predictors, columns) where !predictor.isCategorical {
             averages[predictor.id] = try Statistics.center(rows.compactMap { column.values[$0].number })
         }
+        averages = try model.designMeans(averages, columns: columns, rows: rows)
         return try marginalMeanRows(design, model: model, averages: averages, terms: terms, cancellation: cancellation).map { row in
             RegressionMarginalMean(factor: row.factor, level: row.level, context: row.context, prediction: try model.predict(raw: row.design))
         }
@@ -1199,46 +1525,249 @@ public enum LinearRegression {
         return means
     }
 
+    // A translated product spans the same model only with the intercept and
+    // both parent terms. Sequential SS additionally needs the parents first.
+    private static func productOrigins(_ design: RegressionDesign, columns: [Column], rows: [Int],
+                                       sequential: Bool, cancellation: () throws -> Void) throws -> [String: Double] {
+        let products = design.groups.filter { $0.predictors.count == 2 }
+        guard !products.isEmpty, design.includeConstant,
+              design.predictors.allSatisfy({ $0.nested == nil }),
+              design.groups.allSatisfy({ $0.predictors.count <= 2 }) else { return [:] }
+        var parents: [Int: Int] = [:]
+        for group in design.groups where group.predictors.count == 1 {
+            parents[group.predictors[0]] = group.range.lowerBound
+        }
+        var origins: [String: Double] = [:]
+        var seen = Set<Int>()
+        for product in products {
+            for i in product.predictors {
+                guard let main = parents[i], !sequential || main < product.range.lowerBound else { return [:] }
+                guard !design.predictors[i].isCategorical, seen.insert(i).inserted else { continue }
+                try cancellation()
+                let data = rows.compactMap { columns[i].values[$0].number }
+                guard data.count == rows.count, let low = data.min(), let high = data.max() else { return [:] }
+                if needsProductCentering(low: low, high: high) {
+                    origins[columns[i].id] = try Statistics.sampleCenter(data).mean
+                }
+            }
+        }
+        return origins
+    }
+
+    static func needsProductCentering(low: Double, high: Double) -> Bool {
+        // More than 2^10 spans from zero, squaring can erase over 20 bits
+        // of the quadratic variation before the QR decomposition.
+        let origin = Statistics.origin(minimum: low, maximum: high)
+        return abs(origin) > 1024 * (high - low)
+    }
+
+    // Expand the fitted polynomial back into worksheet units for inference.
+    // Apply each change of basis to the estimate and to the corresponding row
+    // of R⁻¹ together. Keep the well-conditioned model for actual prediction.
+    private static func worksheetParameters(_ model: LinearRegressionModel, design: RegressionDesign,
+                                            columns: [[Double]], cancellation: () throws -> Void) throws -> LinearRegressionModel {
+        guard let coding = model.surfaceCoding else { return model }
+        let count = model.coefficients.count
+        var rows = (0..<count).map { i in
+            (model.inverse[i] + [model.coefficients[i]]).map { $0 / model.scales[i] }
+        }
+        var scales = model.scales
+        scales[0] = 1
+        func add(_ i: Int, to j: Int, times factor: Double) {
+            guard factor != 0 else { return }
+            for k in 0...count { rows[j][k] = rows[j][k].addingProduct(factor, rows[i][k]) }
+        }
+        for i in 1..<count { add(i, to: 0, times: -model.centers[i]) }
+        let origins = design.predictors.map { coding[$0.id]?.midpoint ?? 0 }
+        var main = Array(repeating: 0, count: origins.count)
+        for group in design.groups where group.predictors.count == 1 {
+            let i = group.predictors[0]
+            main[i] = group.range.lowerBound
+            add(main[i], to: 0, times: -origins[i])
+        }
+        for group in design.groups where group.predictors.count == 2 {
+            try cancellation()
+            let i = group.predictors[0], j = group.predictors[1]
+            let a = origins[i], b = origins[j]
+            guard a != 0 || b != 0 else { continue }
+            // A factor contributes one column per contrast. Each product
+            // changes only the matching parent column, in either term order.
+            for (product, offsets) in zip(group.range, group.offsets) {
+                let left = main[i] + offsets[0], right = main[j] + offsets[1]
+                add(product, to: 0, times: a * b)
+                add(product, to: left, times: -b)
+                add(product, to: right, times: -a)
+                // VIF uses the norm of the original centered, weighted product.
+                var spread = 0.0
+                for r in columns[product].indices {
+                    if r.isMultiple(of: 4096) { try cancellation() }
+                    let delta = columns[product][r] * scales[product]
+                    let first = columns[left][r] * scales[left]
+                    let second = columns[right][r] * scales[right]
+                    spread = hypot(spread, delta.addingProduct(b, first).addingProduct(a, second))
+                }
+                guard spread.isFinite, spread > 0 else { throw Statistics.rangeError }
+                scales[product] = spread
+            }
+        }
+        var estimates: [Double] = []
+        for i in rows.indices {
+            estimates.append(rows[i].removeLast() * scales[i])
+            for j in rows[i].indices { rows[i][j] *= scales[i] }
+        }
+        return LinearRegressionModel(response: model.response, predictors: model.predictors, confidence: model.confidence,
+                                     additionalTerms: model.additionalTerms, explicitTerms: model.explicitTerms,
+                                     weightColumn: model.weightColumn, yCenter: model.yCenter,
+                                     centers: Array(repeating: 0, count: count), scales: scales, coefficients: estimates,
+                                     inverse: rows, s: model.s, critical: model.critical,
+                                     savedIntervalKind: model.savedIntervalKind)
+    }
+
+    fileprivate static func canRefine(_ inverse: [[Double]]) -> Bool {
+        inverse.indices.allSatisfy { inverse[$0].indices.contains($0) && abs(inverse[$0][$0]) < 10_000 }
+    }
+
+    // A one-column partial F is t². Near 5%, recompute the tested block from
+    // the worksheet, before QR centering, weight roots or SSE subtraction
+    // round it. Keep the existing QR for fitting, prediction and rank.
+    private struct Contrast {
+        let p: Double
+        let magnitude: Double
+        let gap: Double
+    }
+
+    private struct SumsOfSquares {
+        let terms: [Decimal]
+        let error: Decimal
+        let df: Int
+        let unit: Double
+    }
+
+    private static func crossProducts(_ columns: [[Double]], weights: [Double]?,
+                                      cancellation: () throws -> Void) throws -> SumsOfSquares? {
+        // For adjusted SS, test the final block. For sequential SS,
+        // test at its original position. Both use the full residual SS.
+        // Eliminate the intercept by centering the cross-products. Scaling
+        // each column by a power of two does not change the F ratio.
+        let width = columns.count, n = columns[0].count
+        let scales = columns.map { $0.lazy.map(abs).max()?.binade ?? 0 }
+        guard scales.allSatisfy({ $0 > 0 }), n > width else { return nil }
+        let weightUnit = weights?.max()?.binade ?? 1
+        let origin = columns.indices.map { EqualVariances.decimal(columns[$0][0] / scales[$0]) }
+        var gram = Array(repeating: Array(repeating: Decimal(0), count: width), count: width)
+        var sums = Array(repeating: Decimal(0), count: width)
+        var row = sums, mass = Decimal(0)
+        for i in 0..<n {
+            if i.isMultiple(of: 256) { try cancellation() }
+            let w = weights.map { EqualVariances.decimal($0[i] / weightUnit) } ?? 1
+            guard w > 0 else { return nil }
+            mass += w
+            for j in 0..<width {
+                row[j] = EqualVariances.decimal(columns[j][i] / scales[j]) - origin[j]
+                let weighted = row[j] * w
+                sums[j] += weighted
+                for k in 0...j { gram[j][k] += row[k] * weighted }
+            }
+        }
+        for j in 0..<width {
+            for k in 0...j { gram[j][k] -= sums[j] * sums[k] / mass }
+        }
+        let diagonal = gram.indices.map { gram[$0][$0] }
+        let last = width - 1
+        var terms = [Decimal]()
+        for k in 0..<last {
+            try cancellation()
+            // Restrict refinement to well-conditioned models. A tiny
+            // remaining pivot requires a separate rank decision.
+            guard gram[k][k] > 0, gram[k][k] > diagonal[k] / 100_000_000 else { return nil }
+            // Decimal can return NaN when a tiny covariance is divided
+            // by a pivot. Compute the reciprocal at the pivot's scale.
+            let reciprocal = 1 / gram[k][k]
+            terms.append(gram[last][k] * gram[last][k] * reciprocal)
+            for j in (k+1)...last {
+                let multiplier = gram[j][k] * reciprocal
+                for i in (k+1)...j { gram[j][i] -= multiplier * gram[i][k] }
+            }
+        }
+        return SumsOfSquares(terms: terms, error: gram[last][last], df: n - width, unit: scales[last] * sqrt(weightUnit))
+    }
+
+    private static func contrast(_ sums: SumsOfSquares, tested: [Int],
+                                 cancellation: () throws -> Void) throws -> Contrast? {
+        let between = tested.reduce(Decimal(0)) { $0 + sums.terms[$1] }, within = sums.error
+        guard between > 0, within > 0 else { return nil }
+        let alpha = Decimal(1) / 20
+        let result = try EqualVariances.fBoundary(between: between, within: within,
+            m: tested.count, n: sums.df, alpha: alpha, cancellation: cancellation)
+        guard let area = result.area, let gap = Double((alpha - area).description), abs(gap) <= 1e-8 else { return nil }
+        // Backward elimination uses strict >, forward entry uses strict <.
+        let p = result.p == 0.05 && area > alpha ? result.p.nextUp : result.p
+        return Contrast(p: p, magnitude: sqrt(result.statistic), gap: gap)
+    }
+
     private static func coefficientTable(_ names: [String], model: LinearRegressionModel,
-                                         df: Int) throws -> [RegressionCoefficient] {
+                                         df: Int, refined: RegressionRefinement? = nil, refinedBounds: [(Double,Double)]? = nil,
+                                         boundary: (Int) throws -> Contrast?) throws -> [RegressionCoefficient] {
         let raw = model.coefficients.indices.map { model.coefficients[$0] / model.scales[$0] }
         let correction = dot(raw, model.centers)
-        let intercept = model.hasConstant ? model.yCenter + raw[0] - correction : 0
+        func intercept(_ margin: Double) -> Double {
+            Statistics.compensatedSum([model.yCenter, raw[0], -correction, margin])
+        }
         let interceptWeights = model.centers.indices.map { index in
             index == 0 ? 1 / model.scales[0] : -model.centers[index] / model.scales[index]
         }
         return try names.indices.map { index in
             let constant = index == 0 && model.hasConstant
-            let estimate = constant ? intercept : raw[index]
+            let accurate = try refined?.parameter(index)
+            let estimate = accurate?.estimate ?? (constant ? intercept(0) : raw[index])
             let variance = constant ? leverage(interceptWeights, inverse: model.inverse) : dot(model.inverse[index], model.inverse[index])
-            let se = constant ? model.s * sqrt(variance) : model.s * sqrt(variance) / model.scales[index]
+            let se = accurate?.error ?? (constant ? model.s * sqrt(variance) : model.s * sqrt(variance) / model.scales[index])
             let t = se > 0 ? estimate / se : nil
-            let statistic = t.flatMap { $0.isFinite ? $0 : nil }
-            let probability = try t.map { 2 * (try StudentT.survival(abs($0), df: Double(df))) }
+            var statistic = t.flatMap { $0.isFinite ? $0 : nil }
+            var probability = try t.map { 2 * (try StudentT.survival(abs($0), df: Double(df))) }
             let margin = model.critical * se
-            let lower = estimate - margin, upper = estimate + margin
+            var lower = constant ? intercept(-margin) : estimate - margin
+            var upper = constant ? intercept(margin) : estimate + margin
+            if !constant, let area = probability, abs(area - 0.05) < 5e-10, let test = try boundary(index) {
+                probability = test.p
+                statistic = copysign(test.magnitude, estimate)
+                if model.critical > 0, model.confidence == 0.95, model.intervalKind == .twoSided {
+                    // Invert the small tail difference locally. Subtracting
+                    // two rounded numbers here can give the opposite sign.
+                    let density = try ContinuousDistribution.student.calculate("PDF", x: test.magnitude,
+                                                                               first: Double(df), second: 0, third: 0)
+                    let endpoint = test.gap / (2 * density) * se
+                    if estimate > 0 { lower = endpoint } else { upper = -endpoint }
+                }
+            }
+            if let refinedBounds { (lower, upper) = refinedBounds[index] }
             guard [estimate, se, lower, upper, variance].allSatisfy(\.isFinite) else { throw Statistics.rangeError }
             return RegressionCoefficient(term: names[index], estimate: estimate, standardError: se, t: statistic,
-                                         p: probability, lower: lower, upper: upper, vif: constant || !model.hasConstant ? nil : max(1, variance))
+                                         p: probability, lower: lower, upper: upper, vif: constant || !model.hasConstant ? nil : max(1, refined?.vifs[index] ?? variance))
         }
     }
 
     private static func observations(_ indices: [Int], y: [Double], roots: [Double], columns: [[Double]], model: LinearRegressionModel,
-                                     cancellation: () throws -> Void) throws -> (rows: [RegressionObservation], press: Double?) {
+                                     residuals: [Double]?, refinedLeverage: [Double]?, pressScale: Double, cancellation: () throws -> Void) throws -> (rows: [RegressionObservation], press: Double?) {
         var press: Double? = 0
         let rows = try indices.indices.map { row in
             if row.isMultiple(of: 256) { try cancellation() }
             let x = columns.map { $0[row] }
-            let centered = dot(x, model.coefficients) / roots[row]
+            let centered: Double
+            if refinedLeverage != nil, let residuals {
+                centered = y[row] - residuals[row]
+            } else {
+                centered = dot(x, model.coefficients) / roots[row]
+            }
             let fitted = model.yCenter + centered
-            let residual = y[row] - centered
-            let h = min(1, leverage(x, inverse: model.inverse))
+            let residual = residuals?[row] ?? (y[row] - centered)
+            let h = min(1, refinedLeverage?[row] ?? leverage(x, inverse: model.inverse))
             let remainder = 1 - h
             let weightedResidual = residual * roots[row]
             let standardized = remainder > 1e-12 && model.s > 0 ? weightedResidual / (model.s * sqrt(remainder)) : nil
             let cooks = columns.isEmpty ? nil : standardized.map { $0 * $0 * h / (Double(columns.count) * remainder) }
             if remainder > 1e-12, let previous = press {
-                let sum = previous + pow(weightedResidual / remainder, 2)
+                let sum = previous + pow(weightedResidual * pressScale / remainder, 2)
                 press = sum.isFinite ? sum : nil
             } else { press = nil }
             guard fitted.isFinite, residual.isFinite, h.isFinite else { throw Statistics.rangeError }
@@ -1249,8 +1778,16 @@ public enum LinearRegression {
         return (rows, press)
     }
 
-    fileprivate static func adjustedSS(_ term: [Int], coefficients: [Double], inverse: [[Double]]) throws -> Double {
+    fileprivate static func adjustedSS(_ term: [Int], coefficients: [Double], inverse: [[Double]], scale: Double) throws -> Double {
         // The adjusted sum of squares is the Wald quadratic form for the term's coefficient block.
+        if term.count == 1, let i = term.first {
+            // With large weights a row of R⁻¹ can be representable even when
+            // its squared norm rounds to a subnormal or zero. Divide first.
+            let length = norm(inverse[i])
+            guard length > 0, length.isFinite else { throw collinearityError }
+            let effect = coefficients[i] * scale / length
+            return effect * effect
+        }
         var cholesky = Array(repeating: Array(repeating: 0.0, count: term.count), count: term.count)
         var transformed = Array(repeating: 0.0, count: term.count)
         for i in 0..<term.count {
@@ -1264,7 +1801,7 @@ public enum LinearRegression {
                     cholesky[i][j] = value / cholesky[j][j]
                 }
             }
-            var right = coefficients[term[i]]
+            var right = coefficients[term[i]] * scale
             for j in 0..<i { right -= cholesky[i][j] * transformed[j] }
             transformed[i] = right / cholesky[i][i]
         }
@@ -1274,12 +1811,13 @@ public enum LinearRegression {
     private struct Replicates {
         var weight = 0.0
         var mean = 0.0
-        var error = 0.0
     }
 
     private static func lackOfFit(y: [Double], rows: [Int], predictors: [Column], weights: [Double]?, sse: Double,
                                   errorDF: Int) throws -> [RegressionANOVARow] {
         var groups: [[Cell]: Replicates] = [:]
+        // Accumulate in worksheet order, independent of the dictionary hash seed.
+        var pure = 0.0, correction = 0.0
         for row in y.indices {
             let key = predictors.map { $0.values[rows[row]] }
             var group = groups[key, default: Replicates()]
@@ -1290,12 +1828,15 @@ public enum LinearRegression {
             let delta = y[row] - group.mean
             group.mean += delta * (weight / group.weight)
             let contrast = delta * (sqrt(weight) * sqrt(previous / group.weight))
-            group.error += contrast * contrast
+            let increment = contrast * contrast - correction
+            let next = pure + increment
+            guard next.isFinite else { throw Statistics.rangeError }
+            correction = (next - pure) - increment
+            pure = next
             groups[key] = group
         }
         let pureDF = y.count - groups.count
         guard pureDF > 0 else { return [] }
-        let pure = max(0, groups.values.reduce(0) { $0 + $1.error })
         let lackDF = errorDF - pureDF
         var result: [RegressionANOVARow] = []
         if lackDF > 0 {
@@ -1307,12 +1848,12 @@ public enum LinearRegression {
     }
 
     static func anovaRow(_ name: String, df: Int, ss: Double, errorMS: Double? = nil,
-                                errorDF: Int = 0) throws -> RegressionANOVARow {
+                                errorDF: Int = 0, refined: Double? = nil) throws -> RegressionANOVARow {
         let ms = ss / Double(df)
         guard ss.isFinite, ms.isFinite else { throw Statistics.rangeError }
         if let errorMS, errorMS > 0 {
             let f = ms / errorMS
-            let p = try Statistics.fSurvival(f, numeratorDF: Double(df), denominatorDF: Double(errorDF))
+            let p = try refined ?? Statistics.fSurvival(f, numeratorDF: Double(df), denominatorDF: Double(errorDF))
             return RegressionANOVARow(source: name, df: df, sumSquares: ss, meanSquare: ms, f: f.isFinite ? f : nil, p: p)
         }
         return RegressionANOVARow(source: name, df: df, sumSquares: ss, meanSquare: ms, f: nil, p: nil)
@@ -1320,7 +1861,14 @@ public enum LinearRegression {
 
     static func qr(_ columns: [[Double]], rhs: [Double], cancellation: () throws -> Void)
         throws -> (coefficients: [Double], inverse: [[Double]], sse: Double, projected: [Double]) {
-        let (columns, rhs, rank) = try qrFactor(columns, rhs: rhs, cancellation: cancellation)
+        try solveQR(qrFactor(columns, rhs: rhs, cancellation: cancellation))
+    }
+
+    typealias QRFactor = (columns: [[Double]], rhs: [Double], rank: Int)
+
+    private static func solveQR(_ factor: QRFactor)
+        throws -> (coefficients: [Double], inverse: [[Double]], sse: Double, projected: [Double]) {
+        let (columns, rhs, rank) = factor
         let p = columns.count
         guard rank == p else { throw collinearityError }
         var inverse = Array(repeating: Array(repeating: 0.0, count: p), count: p)
@@ -1341,7 +1889,7 @@ public enum LinearRegression {
 
     static func qrFactor(_ columns: [[Double]], rhs: [Double], reflection: ((Int, [Double]) -> Void)? = nil,
                          cancellation: () throws -> Void)
-        throws -> (columns: [[Double]], rhs: [Double], rank: Int) {
+        throws -> QRFactor {
         var columns = columns, rhs = rhs
         let p = columns.count, n = rhs.count
         let tolerance = Double.ulpOfOne * Double(max(n, p)) * 8
@@ -1363,6 +1911,16 @@ public enum LinearRegression {
     }
 
     static func reflect(_ vector: [Double], from start: Int, in column: inout [Double]) {
+        if vector.count >= 128 {
+            precondition(start >= 0 && start <= column.count - vector.count)
+            let n = Int32(vector.count)
+            column.withUnsafeMutableBufferPointer { buffer in
+                let tail = buffer.baseAddress!.advanced(by: start)
+                let product = cblas_ddot(n, vector, 1, tail, 1)
+                cblas_daxpy(n, -2 * product, vector, 1, tail, 1)
+            }
+            return
+        }
         var product = 0.0
         for i in vector.indices { product += vector[i] * column[start + i] }
         for i in vector.indices { column[start + i] -= 2 * product * vector[i] }

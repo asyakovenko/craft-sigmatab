@@ -3,6 +3,7 @@ import Foundation
 enum BinaryLogisticSelection {
     static func select(_ options: RegressionSelection, design: RegressionDesign, matrix: MixedMatrix,
                        initial: Double, limit: Int, cancellation: () throws -> Void,
+                       centeredScore: LikelihoodRegression.CenteredScore?,
                        evaluate: (Int, Double) -> LikelihoodRegression.Row,
                        validationRank: (([RegressionDesign.Group], LikelihoodRegression.Fit, () throws -> Void) throws -> Double?)? = nil) throws
         -> (groups: [RegressionDesign.Group], fit: LikelihoodRegression.Fit) {
@@ -44,7 +45,7 @@ enum BinaryLogisticSelection {
         }
         func fit(_ x: MixedMatrix) throws -> LikelihoodRegression.Fit {
             try LikelihoodRegression.fit(x: x, initial: initial, noConvergence: BinaryLogistic.noConvergence,
-                                        cancellation: cancellation, evaluate: evaluate)
+                                        cancellation: cancellation, centeredScore: centeredScore, evaluate: evaluate)
         }
         func candidateFit(_ x: MixedMatrix) throws -> LikelihoodRegression.Fit? {
             do {
@@ -93,7 +94,7 @@ enum BinaryLogisticSelection {
             }
             if removed { continue }
 
-            let evaluations = current.eta.enumerated().map { evaluate($0.offset, $0.element) }
+            let evaluations = current.finalRows ?? current.eta.enumerated().map { evaluate($0.offset, $0.element) }
             let residuals = MixedMatrix(column: evaluations.map(\.score))
             let activeScore = active.multiply(residuals, transpose: true)
             var additions: [(index: Int, p: Double)] = []

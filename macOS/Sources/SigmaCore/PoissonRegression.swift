@@ -18,15 +18,23 @@ public enum PoissonRegression {
 
         func inverse(_ eta: Double) -> Double {
             switch self {
-            case .log: exp(eta)
-            case .sqrt: eta * eta
-            case .identity: eta
+            case .log: return inverseCount(exp(eta), eta)
+            case .sqrt: return inverseCount(eta * eta, eta)
+            case .identity: return eta
             }
+        }
+
+        // A count on its own link scale must give zero deviance and
+        // Pearson residual, even after multiplication by a large weight.
+        private func inverseCount(_ mean: Double, _ eta: Double) -> Double {
+            let count = mean.rounded()
+            if count > 0, count <= Double(Int32.max), count != mean, transform(count) == eta { return count }
+            return mean
         }
 
         func slope(_ eta: Double) -> Double {
             switch self {
-            case .log: exp(eta)
+            case .log: inverse(eta)
             case .sqrt: 2 * eta
             case .identity: 1
             }
@@ -188,17 +196,28 @@ public enum PoissonRegression {
             limit: min(n, LikelihoodRegression.maxParameters, WorkbookReading.maxCells / n),
             limitError: .invalid("Слишком мало полных строк или слишком много параметров модели Пуассона."), explicitTerms: explicitTerms)
         let sample = try LikelihoodRegression.designMatrix(design, predictors: predictors, rows: data.map(\.row), cancellation: cancellation)
-        let initial = link.transform(total / mass)
+        // A rounded weighted sum can move even a constant series away
+        // from its exact mean. Use the same corrected center for the null fit.
+        let center = total / mass
+        let (delta, remainder) = Statistics.sumParts(data.lazy.map { ($0.value - center) * $0.weight })
+        let average = center + (delta + remainder) / mass
+        guard average.isFinite, average > 0 else { throw Statistics.rangeError }
+        let initial = link.transform(average)
         let failure = SigmaError.invalid("У модели нет устойчивой оценки с положительными ожиданиями. Проверьте функцию связи и предикторы.")
-        let fit = try LikelihoodRegression.fit(x: sample.matrix, initial: initial, noConvergence: failure, cancellation: cancellation) {
+        let centeredScore: LikelihoodRegression.CenteredScore? = link == .log ? { index, offset in
+            let row = data[index]
+            return row.weight * (row.value - average).addingProduct(-average, expm1(offset))
+        } : nil
+        let fit = try LikelihoodRegression.fit(x: sample.matrix, initial: initial, noConvergence: failure,
+                                               cancellation: cancellation, centeredScore: centeredScore) {
             data[$0].evaluate($1, link: link)
         }
         var model = Model(response: response.name, predictors: definitions, confidence: confidence, link: link, terms: additionalTerms,
                           explicitTerms: explicitTerms, centers: sample.centers, scales: sample.scales, estimates: fit.estimates,
                           covariance: fit.covariance.packed, responseColumnID: response.id, savedIntervalKind: nil)
         model.hasUnweightedRows = frequency == nil && weights == nil
-        return try summarize(model, fit: fit, design: design, x: sample.matrix, data: data, nullMean: total / mass,
-                             missing: response.values.count - n, cancellation: cancellation)
+        return try summarize(model, fit: fit, design: design, x: sample.matrix, data: data, nullMean: average,
+                             missing: (inputs.map(\.dataRowCount).max() ?? 0) - n, cancellation: cancellation)
     }
 
     private struct Count {
@@ -230,7 +249,20 @@ public enum PoissonRegression {
                 curvature = value / mean / mean
                 logMean = log(mean)
             }
-            let loss = value > 0 ? max(0, mean - value + value * (log(value) - logMean)) : mean
+            let loss: Double
+            if value == 0 {
+                loss = mean
+            } else {
+                // Avoid cancellation of the linear terms in the Poisson deviance.
+                let delta = (mean - value) / value
+                if abs(delta) < 0.001 {
+                    loss = value * delta * delta * (0.5 + delta * (-1.0 / 3 + delta * (0.25 - delta / 5)))
+                } else if abs(delta) <= 0.5 {
+                    loss = value * (delta - log1p(delta))
+                } else {
+                    loss = max(0, mean - value + value * (log(value) - logMean))
+                }
+            }
             return .init(loss: weight * loss, score: weight * score, weight: weight * curvature)
         }
     }

@@ -73,6 +73,9 @@ public enum OneProportion {
                 (options.continuityCorrection ? " с поправкой на непрерывность" : "")
             var parameters = [method, "Доверие \(options.confidence.formatted(.percent))",
                               "Альтернатива: p \(options.alternative.symbol) p₀"]
+            if options.effectiveMethod == .wald, estimates.contains(where: { $0.sample.hasSmallCount }) {
+                parameters.append(TwoProportions.Sample.approximationNote)
+            }
             if options.usesLikelihoodRatio { parameters.append("Точный тест отношения правдоподобия") }
             if let hypothesis = options.hypothesis {
                 parameters.append(contentsOf: ["H₀ p = \(hypothesis)", "H₁ p \(options.alternative.symbol) \(hypothesis)"])
@@ -139,10 +142,11 @@ public enum OneProportion {
                 return try binomial.exactLower(tail: alpha)
             case .wald:
                 let p = binomial.proportion
-                return p - critical * sqrt(p * (1 - p) / Double(binomial.n))
+                return min(1, max(0, p - critical * sqrt(p * (1 - p) / Double(binomial.n))))
             case .wilson, .agrestiCoull:
                 if binomial.x == 0 { return 0 }
-                return max(0, binomial.approximateLower(z: critical, method: method, correction: options.continuityCorrection))
+                let bound = binomial.approximateLower(z: critical, method: method, correction: options.continuityCorrection)
+                return min(1, max(0, bound))
             }
         }
         let lower = options.alternative == .less ? nil : try lowerBound(distribution)
@@ -171,7 +175,7 @@ public enum OneProportion {
                     p = try binomial.upperTail(at: target)
                 } else {
                     let score = bisect(-39, 39) { binomial.approximateLower(z: $0, method: method) <= target }
-                    p = (options.alternative == .twoSided ? 1 : 0.5) * erfc(score / sqrt(2))
+                    p = Statistics.normalTestProbability(score, alternative: options.alternative == .twoSided ? .twoSided : .greater)
                 }
             case .wald, .wilson:
                 let n = Double(sample.trials)
@@ -187,11 +191,7 @@ public enum OneProportion {
                 let error = sqrt(hypothesis * (1 - hypothesis) / n)
                 let score = error > 0 ? difference / error : (difference == 0 ? 0 : copysign(.infinity, difference))
                 if !options.continuityCorrection, score.isFinite { z = score }
-                switch options.alternative {
-                case .twoSided: p = erfc(abs(score) / sqrt(2))
-                case .less: p = 0.5 * erfc(-score / sqrt(2))
-                case .greater: p = 0.5 * erfc(score / sqrt(2))
-                }
+                p = Statistics.normalTestProbability(score, alternative: options.alternative)
             }
         }
         return Estimate(sample: sample, lower: lower, upper: upper, z: z, p: p)

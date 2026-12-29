@@ -311,7 +311,7 @@ public enum DistributionIdentification {
         }
         let n = Double(sorted.count)
         let (center, residual) = try Statistics.sampleCenter(sorted)
-        let sigma = sqrt(try Statistics.sampleVariance(sorted, center: center, residual: residual))
+        let sigma = try Statistics.sampleDeviation(sorted, center: center, residual: residual)
         let median = sorted[(sorted.count - 1) / 2] / 2 + sorted[sorted.count / 2] / 2
         if sigma == 0 {
             return Sample(count: sorted.count, missing: missing, mean: center, sigma: 0, median: median,

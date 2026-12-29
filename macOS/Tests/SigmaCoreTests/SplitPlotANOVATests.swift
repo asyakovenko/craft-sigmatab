@@ -106,6 +106,18 @@ final class SplitPlotANOVATests: XCTestCase {
         XCTAssertEqual(table.rows[0][4], .number(187.5))
     }
 
+    func testLargeOriginPreservesBothErrorTerms() throws {
+        let sample = mainFixture()
+        var shifted = sample.response
+        shifted.values = try sample.response.values.map { .number(-1e16 + 2 * (try XCTUnwrap($0.number))) }
+        let rows = try SplitPlotANOVA.fit(response: shifted, wholePlots: sample.wholePlots,
+                                           hardFactor: sample.hard, easyFactor: sample.easy).rows
+        for (row, ss) in zip(rows, [1875.0, 40, 961.0 / 3, 169.0 / 3, 40.0 / 3, 2305]) {
+            XCTAssertEqual(row.sumSquares, ss, accuracy: 1e-10)
+        }
+        XCTAssertEqual(try XCTUnwrap(rows.first?.p), 0.00016476418087291167, accuracy: 1e-12)
+    }
+
     func testBalancedRepeatedWholePlotsMatchesHandCalculatedANOVA() throws {
         let data = mainFixture()
         let result = try SplitPlotANOVA.fit(response: data.response, wholePlots: data.wholePlots,

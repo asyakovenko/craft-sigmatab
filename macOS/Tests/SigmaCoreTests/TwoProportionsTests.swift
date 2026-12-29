@@ -3,6 +3,46 @@ import XCTest
 @testable import SigmaCore
 
 final class TwoProportionsTests: XCTestCase {
+    func testNormalTailsRoundOnceAtTheSmallestDouble() throws {
+        for (x,n,y,m) in [(1,1,1,39), (1,39,1,1), (0,1,38,39), (38,39,0,1)] {
+            let a = TwoProportions.Sample(label: "A", trials: n, events: x)
+            let b = TwoProportions.Sample(label: "B", trials: m, events: y)
+            let result = try TwoProportions.test(.summary(a,b))
+            // Z² = 1482. The two tails together are 0.64599277 units of 2⁻¹⁰⁷⁴.
+            XCTAssertEqual(result.p, Double.leastNonzeroMagnitude)
+            XCTAssertEqual(result.fisherP, 0.05)
+        }
+        let unit = Double.leastNonzeroMagnitude
+        for (n,two,one) in [(1479,3,1), (1480,2,1), (1481,1,1), (1482,1,0), (1483,0,0)] {
+            for sign in [1,-1] {
+                let sample = TwoProportions.Sample(label: "S", trials: n, events: sign == 1 ? n : 0)
+                var options = OneProportion.Options()
+                options.method = .wilson
+                options.hypothesis = 0.5
+                XCTAssertEqual(try OneProportion.estimate(sample, options: options, cancellation: {}).p, Double(two)*unit)
+                options.alternative = sign == 1 ? .greater : .less
+                XCTAssertEqual(try OneProportion.estimate(sample, options: options, cancellation: {}).p, Double(one)*unit)
+                options.alternative = sign == 1 ? .less : .greater
+                XCTAssertEqual(try OneProportion.estimate(sample, options: options, cancellation: {}).p, 1)
+            }
+        }
+    }
+
+    func testPTWOSavesLeastSubnormalAndKeepsExactFisherTie() throws {
+        let sheet = Worksheet(id: 1, name: "W", rowCount: 0, columns: [])
+        let command = "PTWO 1 1 39 1;\nSPVALUE C1;\nSFISHER C2."
+        let output = try SessionCommands.execute(command, workbook: Workbook(name: "W", sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(output.issue)
+        let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+        let native = try SigmaProject.decode(project.encode())
+        XCTAssertEqual(native, project)
+        let mpx = try WorkbookReading.readMinitab(MinitabProjectWriting.encode(native), isProject: true)
+        for book in [output.workbook, native.workbook, mpx] {
+            let columns = try XCTUnwrap(book.sheets.first).columns
+            XCTAssertEqual(columns.compactMap { $0.values.first?.number }, [Double.leastNonzeroMagnitude, 0.05])
+        }
+    }
+
     func testPublishedSummaryAndMPXTransfer() throws {
         let sheet = Worksheet(id: 1, name: "Summer jobs", rowCount: 0, columns: [])
         let workbook = Workbook(name: "Summer jobs", sheets: [sheet])
@@ -54,6 +94,70 @@ final class TwoProportionsTests: XCTestCase {
             ])
             XCTAssertEqual(try XCTUnwrap(tables[2].rows[0][2].number), 0.037090217635866, accuracy: 1e-14)
             XCTAssertEqual(try XCTUnwrap(tables[2].rows[1][2].number), 0.065241266770117, accuracy: 1e-14)
+        }
+    }
+
+    func testExactFisherAtAlphaAndAssistantConclusion() throws {
+        let sheet = Worksheet(id: 1, name: "Counts", rowCount: 0, columns: [])
+        let workbook = Workbook(name: "Counts", sheets: [sheet])
+        // For these tables the exact selected mass is 1/20 of the total.
+        for counts in ["1 0 19 19", "19 19 1 0", "2 2 14 2", "2 2 23 4"] {
+            let result = try SessionCommands.execute("PTWO \(counts);\nSFISHER C1.\nXPTWO \(counts).",
+                                                     workbook: workbook, sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.reports.count, 2)
+            XCTAssertEqual(result.worksheet.columns.first?.values.first?.number, 0.05, counts)
+            let summary = try XCTUnwrap(result.reports.last?.minitabTables?.first?.rows.first)
+            XCTAssertEqual(summary[1].number, 0.05, counts)
+            XCTAssertEqual(summary[2].text, "Нулевая гипотеза отклонена", counts)
+        }
+    }
+
+    func testProportionLimitsStayInRangeInReportsAndStoredColumns() throws {
+        let sheet = Worksheet(id: 1, name: "Bounds", rowCount: 0, columns: [])
+        let workbook = Workbook(name: "Bounds", sheets: [sheet])
+        // Minitab 22.6, SCONF: both orderings of the two samples and complementary event counts.
+        for (command, boundary, index) in [
+            ("PTWO 2 2 14 2", 1.0, 1), ("PTWO 14 2 2 2", -1.0, 0),
+            ("PONE 10 1;\nUSEZ", 0.0, 0), ("PONE 10 9;\nUSEZ", 1.0, 1)
+        ] {
+            for sided in [false, true] {
+                let tail = sided ? ";\nALTERNATIVE \(index == 0 ? 1 : -1)" : ""
+                let save = sided && command.hasPrefix("PONE") ? "C1" : "C1 C2"
+                let result = try SessionCommands.execute("\(command)\(tail);\nSCONF \(save).",
+                                                         workbook: workbook, sheetID: sheet.id)
+                XCTAssertNil(result.issue)
+                let stored = result.worksheet.columns.compactMap { $0.values.first?.number }
+                XCTAssertEqual(stored.count, sided ? 1 : 2)
+                XCTAssertEqual(sided || index == 0 ? stored.first : stored.last, boundary, command)
+                let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+                XCTAssertTrue(result.reports[0].parameters.contains(TwoProportions.Sample.approximationNote))
+                let table = try XCTUnwrap(tables.first { $0.headers.last == "Верхняя граница" }?.rows.first)
+                XCTAssertEqual(table.suffix(2).compactMap(\.number), stored, command)
+            }
+        }
+    }
+
+    func testOneSidedLimitsAtLowConfidenceStayInRange() throws {
+        for tail in [Alternative.greater, .less] {
+            var one = OneProportion.Options()
+            one.method = .wald
+            one.confidence = 0.01
+            one.alternative = tail
+            let half = TwoProportions.Sample(label: "A", trials: 2, events: 1)
+            let all = TwoProportions.Sample(label: "B", trials: 2, events: 2)
+            let single = try OneProportion.estimate(half, options: one, cancellation: {})
+            var two = TwoProportions.Options()
+            two.confidence = one.confidence
+            two.alternative = tail
+            let pair = try TwoProportions.test(tail == .greater ? .summary(all, half) : .summary(half, all), options: two)
+            if tail == .greater {
+                XCTAssertEqual(single.lower, 1)
+                XCTAssertEqual(pair.lower, 1)
+            } else {
+                XCTAssertEqual(single.upper, 0)
+                XCTAssertEqual(pair.upper, -1)
+            }
         }
     }
 

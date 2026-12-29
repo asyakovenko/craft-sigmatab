@@ -3,6 +3,71 @@ import XCTest
 @testable import SigmaCore
 
 final class AssistantControlComparisonTests: XCTestCase {
+    func testStageDeviationAndBonettDecisionAfterChangesOfUnits() throws {
+        // Symmetric samples, case 21 of the stage verification series.
+        let a = [-8, 8, -2, 2, -3, 3, -2, 2, -1, 1, -8, 8]
+        let b = [-2, 4, -7, 9, -8, 10, -3, 5, -8, 10, -8, 10]
+        for unit in [1.0, 0x1p-537, 0x1p-560, 0x1p515] {
+            let columns = zip(["C1", "C2"], [a, b]).map { id, sample in
+                Column(id: id, name: id, kind: .numeric, values: sample.map { .number(Double($0) * unit) })
+            }
+            let sheet = Worksheet(id: 1, name: "Study", rowCount: a.count, columns: columns)
+            let book = Workbook(name: sheet.name, sheets: [sheet])
+            let result = try SessionCommands.execute("""
+                XBIMRCHART C1 C2.
+                XCAPA;
+                  BASELINE;
+                  ONECOLUMN C2 1;
+                  IMPROVED;
+                  ONECOLUMN C1 1;
+                  LSPEC \(-20 * unit);
+                  USPEC \(20 * unit).
+                """, workbook: book, sheetID: 1)
+            XCTAssertNil(result.issue)
+            guard result.issue == nil else { continue }
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let saved = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(saved, project)
+            let charts = try XCTUnwrap(saved.runs.first?.minitabTables)
+            let capability = try XCTUnwrap(saved.runs.dropFirst().first?.minitabTables)
+            XCTAssertEqual(try XCTUnwrap(charts[0].rows[0].last?.number) / unit, sqrt(292.0 / 11), accuracy: 1e-12)
+            let p = try XCTUnwrap(charts[1].rows[1].last?.number)
+            XCTAssertEqual(p, 0.04840529623557753, accuracy: 1e-12)
+            XCTAssertLessThan(p, 0.05)
+            // Reversed stages with a one-sided reduction test.
+            XCTAssertEqual(try XCTUnwrap(capability[1].rows[1].last?.number), p / 2, accuracy: 1e-12)
+        }
+    }
+
+    func testSubgroupSignalRulesAndStageResetAtLargeOffsets() throws {
+        // Nine groups with mean 0.5 followed by one at 2.5. Each group has range 2.
+        let x: [Double] = Array(repeating: [0.0, 0, 0, 2], count: 9).flatMap { $0 } + [2, 2, 2, 4]
+        for offset in [0.0, 0x1p53, -0x1p53] {
+            let columns = ["C1", "C2"].map { id in
+                Column(id: id, name: id, kind: .numeric, values: x.map { .number(offset + $0) })
+            }
+            let sheet = Worksheet(id: 1, name: "Lots", rowCount: x.count, columns: columns)
+            let output = try SessionCommands.execute("""
+                XBXRCHART C1 C2;
+                  SUBGROUPS 4 4.
+                XBXSCHART C1 C2;
+                  SUBGROUPS 4 4.
+                """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue)
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let restored = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(restored, project)
+            XCTAssertEqual(restored.runs.count, 2)
+            for run in restored.runs {
+                let points = try XCTUnwrap(run.controlCharts?.first?.points)
+                XCTAssertEqual(points.filter { $0.startsStage == true }.map(\.index), [1, 11])
+                let signals = points.filter(\.isSignal)
+                XCTAssertEqual(signals.map(\.index), [9, 10, 19, 20])
+                XCTAssertEqual(signals.map(\.tests), [[2], [1], [2], [1]])
+            }
+        }
+    }
+
     func testStagesAcrossAllFiveChartTypes() throws {
         let before: [Double] = [10, 12, 11, 14, 10, 15, 13, 11, 12, 16, 11, 13]
         let after: [Double] = [5, 6, 5, 8, 6, 7, 7, 5, 7, 6, 7, 5]

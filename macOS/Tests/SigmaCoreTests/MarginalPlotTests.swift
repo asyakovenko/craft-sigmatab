@@ -381,6 +381,18 @@ final class MarginalPlotTests: XCTestCase {
         XCTAssertTrue(equal.allSatisfy { $0.lower.isFinite && $0.upper.isFinite && $0.lower < $0.upper })
     }
 
+    func testAutomaticHistogramContainsExtremeValuesAfterDecimalRounding() throws {
+        // CAPA 9039. The outside edge rounded one ULP inside the data.
+        for sign in [1.0, -1.0] {
+            let values = Array(repeating: [-2.7e-151, 2.8e-151, 0, 1e-152], count: 6)
+                .flatMap { $0 }.map { $0 * sign }
+            let bins = try HistogramAnalysis.automaticHistogram(values)
+            XCTAssertLessThanOrEqual(try XCTUnwrap(bins.first).lower, try XCTUnwrap(values.min()))
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(bins.last).upper, try XCTUnwrap(values.max()))
+            XCTAssertEqual(bins.reduce(0) { $0 + $1.count }, values.count)
+        }
+    }
+
     func testHistogramBoundariesRemainDistinctAtLargeOffset() throws {
         let base = 1e15
         let values: [Double?] = [base, base + 0.5, base + 1, base + 1.5, base + 2]

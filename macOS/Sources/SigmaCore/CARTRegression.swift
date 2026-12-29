@@ -2040,8 +2040,8 @@ public enum CARTRegression {
         func describe(_ sample: [Int]) throws -> [Cell] {
             let values = sample.map { records[$0].value }.sorted()
             guard let minimum = values.first, let maximum = values.last else { throw Statistics.rangeError }
-            let mean = try Statistics.center(values)
-            let stdev: Cell = values.count > 1 ? .number(sqrt(try Statistics.sampleVariance(values, center: mean))) : .missing
+            let (mean, deviation) = try Statistics.meanAndDeviation(values)
+            let stdev = deviation.map(Cell.number) ?? .missing
             let quartiles = [0.25, 0.5, 0.75].map { Cell.number(Statistics.empiricalPercentile($0, in: values)) }
             return [.number(mean), stdev, .number(minimum)] + quartiles + [.number(maximum)]
         }

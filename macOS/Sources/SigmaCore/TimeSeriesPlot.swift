@@ -363,9 +363,8 @@ public enum TimeSeriesPlot {
             let deviations = try series.map { column -> Double in
                 try cancellation()
                 let values = column.values.compactMap(\.number)
-                guard values.count > 1, let maximum = values.lazy.map(abs).max(), maximum > 0 else { return 0 }
-                let scaled = values.map { $0 / maximum }
-                let deviation = sqrt(try Statistics.sampleVariance(scaled, center: Statistics.center(scaled))) * maximum
+                guard let low = values.min(), let high = values.max() else { return 0 }
+                let deviation = try Statistics.PlotStandardization(values, minimum: low, maximum: high)?.standardDeviation ?? 0
                 guard deviation.isFinite else { throw Statistics.rangeError }
                 return deviation
             }

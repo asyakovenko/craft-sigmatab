@@ -100,6 +100,78 @@ final class ControlChartStageTests: XCTestCase {
         XCTAssertNotNil(invalid.issue)
     }
 
+    func testChartMetricsDoNotReplaceAnUnrelatedTable() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n3\n2\n4".utf8), name: "Study")
+        let result = try SessionCommands.execute("XSCHART C1 2.", workbook: book, sheetID: 0)
+        var run = try XCTUnwrap(result.reports.first)
+        run.minitabTables?.append(.init(section: nil, title: nil, headers: ["Показатель", "Значение"],
+                                        rows: [[.text("Стоимость"), .number(12)]]))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(SigmaProject(workbook: book, runs: [run])).write(to: file)
+        let copy = try XCTUnwrap(WorkbookReading.openProject(file).runs.first)
+        XCTAssertEqual(copy.minitabTables, run.minitabTables)
+        XCTAssertEqual(copy.metrics, run.metrics)
+    }
+
+    func testChartSummaryMustAgreeWithPlottedValues() throws {
+        let book = try DelimitedWorkbook.read(Data("X\n1\n3\n2\n4".utf8), name: "Study")
+        let result = try SessionCommands.execute("PCHART C1 25.", workbook: book, sheetID: 0)
+        let run = try XCTUnwrap(result.reports.first)
+        let lines = try XCTUnwrap(run.minitabCommandLines)
+        func restored(_ counts: [Double]) -> [AnalysisMetric]? {
+            let table = MinitabProjectTable(section: nil, title: ControlChartTables.summaryTitle, headers: ["Показатель", "Значение"],
+                                            rows: zip(run.metrics, counts).map { [.text($0.name), .number($1)] })
+            return ControlChartTables.summary(in: [table], charts: run.controlCharts, lines: lines)?.metrics
+        }
+        XCTAssertEqual(restored([4, 0, 0.1]), run.metrics)
+        XCTAssertNil(restored([999, 0, 0.1]))
+        XCTAssertNil(restored([4, 999, 0.1]))
+        XCTAssertNil(restored([4, 0, 1.5]))
+        XCTAssertNil(restored([4, 0, 0.2]))
+        XCTAssertNil(restored([3.5, 0.5, 0.1]))
+        XCTAssertNil(restored([4, 0]))
+        XCTAssertNil(restored([4, 0, .nan]))
+        for options in [".", ";\nSUBGROUP 10."] {
+            let count = try SessionCommands.execute("NPCHART C1 25" + options, workbook: book, sheetID: 0)
+            let sample = try XCTUnwrap(count.reports.first)
+            let commands = try XCTUnwrap(sample.minitabCommandLines)
+            for p in [0, 0.1, 0.2] {
+                let table = MinitabProjectTable(section: nil, title: ControlChartTables.summaryTitle,
+                                                headers: ["Показатель", "Значение"],
+                                                rows: zip(sample.metrics, [4.0, 0, p]).map { [.text($0.name), .number($1)] })
+                let saved = ControlChartTables.summary(in: [table], charts: sample.controlCharts, lines: commands)
+                XCTAssertEqual(saved?.metrics, p == 0.1 ? sample.metrics : nil)
+            }
+        }
+    }
+
+    func testMeasurementAndAttributeChartMetricsSurviveTwoMPXRoundTrips() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Stage\n1,A\n3,A\n,A\n2,A\n5,B\n4,B\n2,B\n4,B".utf8), name: "Study")
+        let types = ["XSCHART C1 4", "XRCHART C1 4", "XBARCHART C1 4", "RCHART C1 4", "SCHART C1 4",
+                     "ICHART C1", "MRCHART C1", "IMRCHART C1", "IMRC C1;\nHPROCESS C2",
+                     "PCHART C1 25", "NPCHART C1 25", "CCHART C1", "UCHART C1 25", "PPRI C1 25", "UPRI C1 25",
+                     "PCHART C1 25;\nHPROCESS C2", "UCHART C1 2.5", "UPRI C1 2.5;\nZSIGMA 1",
+                     "UPRI C1 2.5;\nZSIGMA 1;\nHPROCESS C2"]
+        let result = try SessionCommands.execute(types.map { $0 + "." }.joined(separator: "\n"), workbook: book, sheetID: 0)
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.reports.count, types.count)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var project = SigmaProject(workbook: book, runs: result.reports)
+        for _ in 1...2 {
+            try MinitabProjectWriting.encode(project).write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, types.count)
+            for (name, (before, after)) in zip(types, zip(result.reports, project.runs)) {
+                XCTAssertFalse(before.metrics.isEmpty, name)
+                XCTAssertEqual(after.metrics, before.metrics, name)
+                XCTAssertEqual(after.controlCharts, before.controlCharts, name)
+                XCTAssertEqual(after.minitabTables, before.minitabTables, name)
+            }
+        }
+    }
+
     func testStageLimitsAndBoundarySurviveMPX() throws {
         let book = try DelimitedWorkbook.read(Data("Value,Process,Week\n1,old,32\n2,old,33\n4,old,34\n10,new,35\n14,new,36\n15,new,37".utf8), name: "Process")
         let result = try SessionCommands.execute("IMRCHART C1;\nHPROCESS C2;\nSTAMP C3.", workbook: book, sheetID: 0)

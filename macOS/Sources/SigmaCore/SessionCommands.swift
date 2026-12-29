@@ -4607,6 +4607,13 @@ public enum SessionCommands {
                                          command: command.text.components(separatedBy: .newlines), cancellation: cancellation)
     }
 
+    // Preserve the decimal percentage before dividing by 100 in both variance commands.
+    private static func varianceSignificance(_ value: Double) -> Decimal? {
+        guard value > 0, value < 100,
+              let percent = Decimal(string: String(value), locale: Locale(identifier: "en_US_POSIX")) else { return nil }
+        return (100 - percent) / 100
+    }
+
     private static func twoVariances(_ command: Command, arguments: [Token], sheet: Worksheet,
                                      cancellation: () throws -> Void) throws -> AnalysisRun {
         var options = TwoVariances.Options()
@@ -4636,7 +4643,9 @@ public enum SessionCommands {
             case "CONF", "CONFIDENCE", "ALTE", "ALTERNATIVE", "STES", "STEST", "VTES", "VTEST":
                 guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
                 switch key {
-                case "CONF": options.confidence = value / 100
+                case "CONF":
+                    guard let alpha = varianceSignificance(value) else { throw error }
+                    options.alpha = alpha
                 case "ALTE":
                     guard [-1, 0, 1].contains(value) else { throw error }
                     options.alternative = value == 0 ? .twoSided : (value < 0 ? .less : .greater)
@@ -4688,8 +4697,7 @@ public enum SessionCommands {
                 let secondLevel = firstLevel == levels[0] ? levels[1] : levels[0]
                 samples = try [firstLevel, secondLevel].map { level in
                     let values = try Statistics.observations(groups[level, default: []].map(Optional.some))
-                    let variance = try Statistics.sampleVariance(values, center: Statistics.center(values))
-                    return .init(label: level.text, count: values.count, variance: variance, observations: values)
+                    return try .init(label: level.text, values: values)
                 }
             } else {
                 samples = try [OneVariance.Sample(first), OneVariance.Sample(second)]
@@ -4702,7 +4710,7 @@ public enum SessionCommands {
                     throw SigmaError.invalid("Укажите положительный выборочный разброс.")
                 }
                 return .init(label: labels?[offset / 2] ?? "Выборка \(offset / 2 + 1)", count: n,
-                             variance: stdev ? spread * spread : spread)
+                             spread: spread, isDeviation: stdev)
             }
             ids = []
         default:
@@ -4710,7 +4718,7 @@ public enum SessionCommands {
         }
         try cancellation()
         return try TwoVariances.report(samples[0], samples[1], options: options, sheet: sheet, columns: ids, valueAxis: valueAxis,
-                                       command: command.text.components(separatedBy: .newlines))
+                                       command: command.text.components(separatedBy: .newlines), cancellation: cancellation)
     }
 
     private static func equalVariances(_ command: Command, arguments: [Token], sheet: inout Worksheet,
@@ -4739,7 +4747,8 @@ public enum SessionCommands {
                 switch clause.verb {
                 case "CONF", "CONFIDENCE":
                     guard args.count == 1, let value = try scalarArgument(args[0], sheet: sheet) else { throw error }
-                    options.confidence = value / 100
+                    guard let alpha = varianceSignificance(value) else { throw error }
+                    options.alpha = alpha
                 case "UNST", "UNSTACKED", "USEB", "USEBARTLETT", "NODE", "NODEFAULT":
                     guard args.isEmpty else { throw error }
                     switch key {
@@ -4785,9 +4794,7 @@ public enum SessionCommands {
             factors = grouping.map(\.name)
             samples = try levels.map { key in
                 let values = grouped[key, default: []]
-                let variance = try Statistics.sampleVariance(values, center: Statistics.center(values))
-                return .init(label: key.map(\.text).joined(separator: " · "), count: values.count,
-                             variance: variance, observations: values)
+                return try .init(label: key.map(\.text).joined(separator: " · "), values: values)
             }
         }
         let result = try EqualVariances.fit(samples, levels: levels, factors: factors,
@@ -6985,29 +6992,12 @@ public enum SessionCommands {
         guard count <= WorkbookReading.maxCells / (count + 1) else { throw Statistics.rangeError }
 
         var matrix = Array(repeating: Array<Double?>(repeating: nil, count: count), count: count)
-        let lengths = inputs.map(\.dataRowCount)
         for row in inputs.indices {
             for column in 0...row {
                 if count == 2, target == nil, row == column { continue }
-                var n = 0
-                var originX = 0.0, originY = 0.0, meanX = 0.0, meanY = 0.0, sum = 0.0
-                for index in 0..<min(lengths[row], lengths[column]) {
-                    if index.isMultiple(of: 1024) { try cancellation() }
-                    guard let x = inputs[row].values[index].number, let y = inputs[column].values[index].number else { continue }
-                    if n == 0 { originX = x; originY = y }
-                    n += 1
-                    let dx = x - originX - meanX
-                    let dy = y - originY - meanY
-                    meanX += dx / Double(n)
-                    meanY += dy / Double(n)
-                    sum += dx * (y - originY - meanY)
-                }
-                if n > 1 {
-                    let value = sum / Double(n - 1)
-                    guard value.isFinite else { throw Statistics.rangeError }
-                    matrix[row][column] = value
-                    matrix[column][row] = value
-                }
+                let value = try CorrelationAnalysis.covariance(inputs[row], inputs[column], cancellation: cancellation)
+                matrix[row][column] = value
+                matrix[column][row] = value
             }
         }
         if let target {
@@ -7441,7 +7431,7 @@ public enum SessionCommands {
             for key in groups.keys.sorted(by: { $0.lexicographicallyPrecedes($1, by: Cell.levelPrecedes) }) {
                 guard let observations = groups[key] else { continue }
                 let result = try OutlierTest.evaluate(observations, method: method, alternative: alternative,
-                                                     cancellation: cancellation)
+                                                     alpha: alpha, cancellation: cancellation)
                 let identity = [Cell.text(column.name)] + key
                 let outlier = result.outlier(alpha: alpha)
                 resultRows.append(identity + [Double(result.count), result.mean, result.deviation, result.minimum,
@@ -7604,8 +7594,7 @@ public enum SessionCommands {
                 throw SigmaError.invalid("Укажите объём выборки и неотрицательное значение разброса.")
             }
             let count = try seriesInteger(first, sheet: sheet)
-            let variance = options.usesStandardDeviation ? value * value : value
-            samples = [.init(label: "Выборка", count: count, variance: variance)]
+            samples = [.init(label: "Выборка", count: count, spread: value, isDeviation: options.usesStandardDeviation)]
             ids = []
         } else {
             let columns = try expandColumns(arguments).map { try column($0, in: sheet) }
@@ -7853,7 +7842,7 @@ public enum SessionCommands {
                 guard column.kind == .numeric else { throw SigmaError.invalid("Для ONEZ нужен числовой столбец.") }
                 let values = try Statistics.observations(column.sampleNumbers)
                 let (mean, residual) = try Statistics.sampleCenter(values)
-                let stdev = values.count > 1 ? try sqrt(Statistics.sampleVariance(values, center: mean, residual: residual)) : nil
+                let stdev = values.count > 1 ? try Statistics.sampleDeviation(values, center: mean, residual: residual) : nil
                 let result = try OneSampleZ.estimate(count: values.count, mean: mean, residual: residual,
                                                      stdev: stdev, options: options)
                 let plots = try TTestPlots.singleSample(kinds: graphKinds, label: column.name, values: values,
@@ -11884,7 +11873,8 @@ public enum SessionCommands {
         if multiple, options.showGraph {
             let scales = try CapabilityHistogramScale.scales(for: results.map {
                 CapabilityHistogramScale(bins: $0.bins, references: [$0.plotLower, $0.plotUpper, $0.plotTarget])
-            }, independent: used.contains("DSCALING"), minimum: lists["MINIMUM"], maximum: lists["MAXIMUM"])
+            }, independent: used.contains("DSCALING"), minimum: lists["MINIMUM"], maximum: lists["MAXIMUM"],
+               supportsRescaling: true)
             for index in results.indices { results[index].histogramScale = scales[index] }
         }
         let ids = try writes.map { try destination($0.1, in: &sheet) }
@@ -13531,6 +13521,7 @@ public enum SessionCommands {
         guard Set(destinations).count == destinations.count else {
             throw SigmaError.invalid("Выберите разные выходные столбцы.")
         }
+        let dataRows = max(response.dataRowCount, predictor.dataRowCount)
         let columns = try outputs.map { key, _ in
             var values = Array(repeating: Cell.missing, count: sheet.rowCount)
             if key == "COEFFICIENTS" {
@@ -13553,7 +13544,7 @@ public enum SessionCommands {
                 }
             }
             return Column(id: key, name: key, kind: .numeric, values: values,
-                          storedRowCount: key == "COEFFICIENTS" ? result.coefficients.count : nil)
+                          storedRowCount: key == "COEFFICIENTS" ? result.coefficients.count : dataRows)
         }
         if !columns.isEmpty { try sheet.storeNumericColumns(columns, replacing: destinations) }
         let export = file.map { GraphExport(path: $0, plot: .fittedLine(result, format: format ?? .png, dpi: dpi)) }
@@ -14020,8 +14011,10 @@ public enum SessionCommands {
             factorCoding: factorCoding, nesting: nesting, weights: weights, confidence: confidence, explicitTerms: terms,
             includeConstant: includeConstant, interval: interval, sequentialSS: sequentialSS, referenceLevels: references,
             selection: selectionMethod == nil ? nil : selection, validation: validation, means: generalLinear ? means : nil,
-            cancellation: cancellation)
+            worksheetProducts: true, cancellation: cancellation)
         result.model.responsePower = power == 1 ? nil : power
+        let inputs = [response] + active + [weights, validation?.column].compactMap { $0 }
+        let dataRows = inputs.map(\.dataRowCount).max() ?? 0
         let source = sheet
         let destinations = try outputs.map { try destination($0.1, in: &sheet) }
         guard Set(destinations).count == destinations.count else {
@@ -14035,7 +14028,7 @@ public enum SessionCommands {
             case "SVIF": values = result.coefficients.dropFirst(includeConstant ? 1 : 0).map { $0.vif.map(Cell.number) ?? .missing }
             case "SS": values = [.number(result.s)]
             case "SPRESS": values = [result.press.map(Cell.number) ?? .missing]
-            case "BCRESP": values = modeledResponse.values
+            case "BCRESP": values = Array(modeledResponse.values.prefix(modeledResponse.dataRowCount))
             case "SMEANS", "BSMEANS":
                 guard let means = result.marginalMeans else {
                     throw SigmaError.invalid("В итоговой модели нет рассчитанных средних для сохранения.")
@@ -14044,7 +14037,7 @@ public enum SessionCommands {
                     .number(kind == "SMEANS" ? mean.prediction.value : try result.model.originalResponse(mean.prediction.value))
                 }
             default:
-                var rows = Array(repeating: Cell.missing, count: sheet.rowCount)
+                var rows = Array(repeating: Cell.missing, count: min(sheet.rowCount, dataRows))
                 for row in result.observations {
                     if row.row.isMultiple(of: 256) { try cancellation() }
                     let standardized = row.standardizedResidual
@@ -14078,7 +14071,13 @@ public enum SessionCommands {
             }
             try sheet.storeNumericColumns(padded, replacing: destinations)
         }
-        if let mseDestination { try sheet.storeValue(.scalar(result.s * result.s), at: "K\(mseDestination)") }
+        if let mseDestination {
+            let mse = result.s * result.s
+            guard mse.isFinite, mse > 0 || result.s == 0 else {
+                throw SigmaError.invalid("MSE выходит за числовой диапазон. Измените единицы отклика.")
+            }
+            try sheet.storeValue(.scalar(mse), at: "K\(mseDestination)")
+        }
         if let designDestination {
             let design = try result.designColumns(in: source, cancellation: cancellation)
             let columns = zip(result.coefficients, design).enumerated().map { index, item in
@@ -22738,7 +22737,7 @@ public enum SessionCommands {
         guard sigmas.count <= 1 || sigmas.count == stages.count else {
             throw SigmaError.invalid("Задайте одно историческое σZ или по одному значению для каждой стадии.")
         }
-        let rateLabel = binomial ? "Доля дефектных изделий" : kind == .c ? "Среднее число дефектов" : "Дефекты на единицу"
+        let rateLabel = kind.attributeRateLabel
         if means.count == 1, let mean = means[0] {
             parameters.append("Историческое значение \(mean.formatted())")
         } else if means.contains(where: { $0 != nil }) {
@@ -25003,7 +25002,11 @@ public enum SessionCommands {
                 guard !columns.isEmpty, !fittedLine || columns.count == 1 else { throw error }
                 if keyword == "CONTINUOUS" {
                     guard columns.allSatisfy({ $0.kind != .text && (!fittedLine || $0.kind == .numeric) }) else { throw error }
-                    predictors = columns.map { Column(id: $0.id, name: $0.name, kind: .numeric, values: $0.values) }
+                    predictors = columns.map { column in
+                        var numeric = column
+                        numeric.kind = .numeric
+                        return numeric
+                    }
                 } else { factors = columns }
             case "FREQUENCY", "WEIGHT":
                 guard arguments.count == 1 else { throw error }
@@ -25123,6 +25126,8 @@ public enum SessionCommands {
                                          selection: useStepwise ? stepwise : nil) }
         }
         let storedObservations = observations + testObservations.map { ($0.row, $0.probability, $0.devianceResidual, $0.standardizedResidual) }
+        let inputs = columns + [response, trials, frequency, weights, foldIDs, testSet?.column].compactMap { $0 }
+        let dataRows = inputs.map(\.dataRowCount).max() ?? 0
         let outputColumns = outputs.map { (kind, _) -> Column in
             var values = Array(repeating: Cell.missing, count: max(original.rowCount, estimates.count))
             if kind == "COEFFICIENTS" {
@@ -25130,7 +25135,7 @@ public enum SessionCommands {
             } else if kind == "SSAMPLE", testSet != nil {
                 for observation in observations { values[observation.row - 1] = .text("Training") }
                 for observation in testObservations { values[observation.row - 1] = .text("Test") }
-                return Column(id: kind, name: kind, kind: .text, values: values)
+                return Column(id: kind, name: kind, kind: .text, values: values, storedRowCount: dataRows)
             } else if validationOutputs.contains(kind) {
                 for prediction in validation?.predictions ?? [] {
                     let number: Double? = switch kind {
@@ -25150,11 +25155,12 @@ public enum SessionCommands {
                     values[observation.row - 1] = number.map(Cell.number) ?? .missing
                 }
             }
-            return Column(id: kind, name: kind, kind: .numeric, values: values)
+            return Column(id: kind, name: kind, kind: .numeric, values: values,
+                          storedRowCount: kind == "COEFFICIENTS" ? estimates.count : dataRows)
         }
         let ids = try outputs.map { try destination($0.1, in: &sheet) }
         if !ids.isEmpty { try sheet.storeAnalysisColumns(outputColumns, replacing: ids) }
-        let inputIDs = [response.id, trials?.id, frequency?.id, weights?.id, foldIDs?.id, testSet?.column.id].compactMap { $0 } + columns.map(\.id)
+        let inputIDs = inputs.map(\.id)
         let source = inputIDs.contains(where: ids.contains) ? original : sheet
         return ([makeReport(source)], ids.last)
     }
@@ -27560,25 +27566,94 @@ public enum SessionCommands {
             try cancellation()
             let values = source.values.compactMap(\.number)
             func parameter(_ list: [Double]) -> Double? { list.count > 1 ? list[index] : list.first }
-            let shift: Double, divisor: Double
-            var lower = 0.0, upper = 1.0
+            let badScale = SigmaError.invalid("Нулевой или недопустимый масштаб в столбце «\(source.name)».")
+            let transform: (Double) throws -> Double
             if let bounds = options["MINMAX"] {
-                guard let min = values.min(), let max = values.max() else { throw invalid }
-                shift = min
-                divisor = max - min
-                lower = bounds.first ?? -1
-                upper = bounds.last ?? 1
+                guard let low = values.min(), let high = values.max() else { throw invalid }
+                guard low < high else { throw badScale }
+                let lower = bounds.first ?? -1, upper = bounds.last ?? 1
+                let unit = max(abs(low), abs(high)).binade
+                let width = high / unit - low / unit
+                // Keep the intercept separate. Forming a fraction first loses
+                // the sign of points near the middle of a very wide interval.
+                func power(_ a: Double, _ b: Double) -> Int {
+                    a == 0 || b == 0 ? 2 * Double.leastNonzeroMagnitude.exponent : a.exponent + b.exponent
+                }
+                let offset = max(power(lower, high), power(upper, low))
+                var intercept = Statistics.Expansion()
+                func add(_ a: Double, _ b: Double, at exponent: Int, to sum: inout Statistics.Expansion) {
+                    if a == 0 || b == 0 { return }
+                    sum.addProduct(a.significand, Double(sign: a.sign == b.sign ? .plus : .minus,
+                        exponent: power(a, b) - exponent, significand: b.significand))
+                }
+                add(lower, high, at: offset, to: &intercept)
+                add(-upper, low, at: offset, to: &intercept)
+                transform = { x in
+                    if x == low { return lower }
+                    if x == high { return upper }
+                    let products = max(power(x, upper), power(x, lower))
+                    let exponent = intercept.leading == 0 ? products : max(offset, products)
+                    var sum = Statistics.Expansion()
+                    for part in intercept.parts {
+                        sum.add(Double(sign: .plus, exponent: offset - exponent, significand: part))
+                    }
+                    add(x, upper, at: exponent, to: &sum)
+                    add(-x, lower, at: exponent, to: &sum)
+                    // Divide by the unrounded range. Keep its two terms separate
+                    // so an interior point cannot become an endpoint at a tie.
+                    let q = sum.leading / width
+                    let (major, minor) = abs(high) >= abs(low) ? (high, -low) : (-low, high)
+                    sum.addProduct(-q, major / unit)
+                    sum.addProduct(-q, minor / unit)
+                    var ratio = q + sum.leading / width
+                    let shift = exponent - unit.exponent
+                    if ratio != 0, shift + ratio.exponent < Double.leastNormalMagnitude.exponent {
+                        let units = scalbn(ratio, Int32(shift + 1074))
+                        if abs(units - units.rounded()) == 0.5 {
+                            sum.addProduct(q - ratio, major / unit)
+                            sum.addProduct(q - ratio, minor / unit)
+                            if sum.leading != 0 {
+                                ratio = sum.leading < 0 ? ratio.nextDown : ratio.nextUp
+                            } else if minor != 0, minor / unit == 0 {
+                                ratio = minor.sign == ratio.sign ? ratio.nextDown : ratio.nextUp
+                            }
+                        }
+                    }
+                    let value = scalbn(ratio, Int32(shift))
+                    return min(upper, max(lower, value))
+                }
             } else {
                 let location = options["LOCATION"], scale = options["SCALE"]
-                let mean = try location?.isEmpty == true || scale?.isEmpty == true ? Statistics.center(values) : 0
-                shift = location.map { parameter($0) ?? mean } ?? 0
-                divisor = try scale.map { try parameter($0) ?? sqrt(Statistics.sampleVariance(values, center: mean)) } ?? 1
+                let unit: Double, factor: Double
+                if scale?.isEmpty == true {
+                    guard let low = values.min(), let high = values.max(),
+                          let standardized = try Statistics.PlotStandardization(values, minimum: low, maximum: high)
+                    else { throw badScale }
+                    (unit, factor) = standardized.deviationParts
+                } else {
+                    unit = scale.flatMap(parameter) ?? 1
+                    factor = 1
+                }
+                if location?.isEmpty == true {
+                    guard !values.isEmpty else { throw invalid }
+                    // Divide n*x - sum only once. The mean may itself be
+                    // smaller than the smallest representable observation.
+                    let n = Double(values.count)
+                    let sum = Statistics.MeanResidual(values, mean: 0)
+                    transform = { x in
+                        var delta = sum
+                        delta.add(x, times: -n)
+                        return try -NormalCapability.index(delta.distance, sigma: unit, divisor: n * factor)
+                    }
+                } else {
+                    let shift = location.flatMap(parameter) ?? 0
+                    transform = { try NormalCapability.index(NormalCapability.distance($0, shift),
+                                                             sigma: unit, divisor: factor) }
+                }
             }
-            guard divisor.isFinite, divisor > 0 else { throw SigmaError.invalid("Нулевой или недопустимый масштаб в столбце «\(source.name)».") }
             let cells = try source.values.map { cell -> Cell in
                 guard let x = cell.number else { return .missing }
-                let scaled = (x - shift) / divisor
-                let y = options["MINMAX"] == nil ? scaled : lower * (1 - scaled) + upper * scaled
+                let y = try transform(x)
                 guard y.isFinite else { throw SigmaError.invalid("Результат CENTER вне числового диапазона.") }
                 return .number(y)
             }

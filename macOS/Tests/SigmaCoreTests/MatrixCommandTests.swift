@@ -159,6 +159,100 @@ final class MatrixCommandTests: XCTestCase {
         }
     }
 
+    func testCorrelationDecisionUsesUnroundedCrossProducts() throws {
+        for (copies, a, b, reject) in [(1, 1.328684105178863, 0.6713158948211372, true),
+                                       (16, 4.939029549404195, -2.939029549404195, false)] {
+            for order in [[0, 1, 2, 3], [1, 3, 2, 0], [2, 0, 3, 1]] {
+                let indices = Array(repeating: order, count: copies).flatMap { $0 }
+                let x = [-1.0, -1, 1, 1], y = [-a, -b, b, a]
+                let columns = [Column(id: "C1", name: "X", kind: .numeric, values: indices.map { .number(x[$0] * 0x1p600) }),
+                               Column(id: "C2", name: "Y", kind: .numeric, values: indices.map { .number(y[$0] * 0x1p-600) })]
+                let sheet = Worksheet(id: 1, name: "Data", rowCount: indices.count, columns: columns)
+                let cmd = "CORRELATION C1 C2;\nNODEFAULT;\nTPCORRELATION;\nSPVALUES M1."
+                let result = try SessionCommands.execute(cmd, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+                XCTAssertNil(result.issue)
+                let row = try XCTUnwrap(result.reports.first?.minitabTables?.first?.rows.first)
+                let p = try XCTUnwrap(row[6].number)
+                XCTAssertEqual(p < 0.05, reject)
+                XCTAssertEqual(p, 0.05, accuracy: 1e-16)
+                XCTAssertEqual(result.worksheet.matrices?[1]?[1][0], p)
+            }
+        }
+    }
+
+    func testCorrelationRetainsTailWhenReportedCoefficientRoundsToOne() throws {
+        let d = 0x1p-35
+        let x = Column(id: "C1", name: "X", kind: .numeric, values: [-1.0, -1, 1, 1].map(Cell.number))
+        for sign in [-1.0, 1] {
+            let y = Column(id: "C2", name: "Y", kind: .numeric, values: [-1-d, -1+d, 1-d, 1+d].map { .number(sign * $0) })
+            let pair = try CorrelationAnalysis.calculate(x, y, spearman: false, quantile: 1.96, cancellation: {})
+            XCTAssertEqual(pair.coefficient, sign)
+            // With n = 4 the two-sided probability is 1 - |r|.
+            let root = sqrt(1 + d*d)
+            XCTAssertEqual(try XCTUnwrap(pair.probability) / (d*d / (root * (1 + root))), 1, accuracy: 1e-12)
+        }
+    }
+
+    func testOrthogonalColumnsHaveZeroCovarianceInEitherOrder() throws {
+        for unit in [1.0, 0x1p511] {
+            let columns = [Column(id: "C1", name: "X", kind: .numeric, values: [-unit, -unit, unit, unit].map(Cell.number)),
+                           Column(id: "C2", name: "Y", kind: .numeric, values: [-unit, unit, -unit, unit].map(Cell.number))]
+            let sheet = Worksheet(id: 1, name: "Data", rowCount: 4, columns: columns)
+            let cmd = "COVARIANCE C1 C2.\nCOVARIANCE C2 C1 M1."
+            let result = try SessionCommands.execute(cmd, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.reports.first?.minitabTables?.first?.rows.first?.first?.number, 0)
+            let matrix = try XCTUnwrap(result.worksheet.matrices?[1])
+            XCTAssertEqual(matrix[1][0], 0)
+            XCTAssertEqual(matrix[0][1], 0)
+            XCTAssertEqual(try XCTUnwrap(matrix[0][0]) / unit / unit, 4.0/3, accuracy: 1e-14)
+        }
+    }
+
+    func testLargeOffsetsRetainAllCrossProductTerms() throws {
+        let a = 0x1p52
+        let x = Column(id: "C1", name: "X", kind: .numeric, values: [a, a, a+2, a+3].map(Cell.number))
+        let y = Column(id: "C2", name: "Y", kind: .numeric, values: [-a, -a, -a+1, -a+1].map(Cell.number))
+        let pair = try CorrelationAnalysis.calculate(x, y, spearman: false, quantile: 1.96, cancellation: {})
+        XCTAssertEqual(try XCTUnwrap(pair.coefficient), 10 / sqrt(108), accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(pair.probability), 1 - 10 / sqrt(108), accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(CorrelationAnalysis.covariance(x, y, cancellation: {})), 10.0 / 12)
+        let u = Column(id: "C1", name: "U", kind: .numeric, values: [a, a+1, a+3, a+3].map(Cell.number))
+        let v = Column(id: "C2", name: "V", kind: .numeric, values: [-a, -a+1, -a+2, -a+3].map(Cell.number))
+        let other = try CorrelationAnalysis.calculate(u, v, spearman: false, quantile: 1.96, cancellation: {})
+        XCTAssertEqual(try XCTUnwrap(other.probability), 0.05327073759374257, accuracy: 1e-14)
+    }
+
+    func testCovarianceRetainsProductsOfReciprocalScales() throws {
+        for a in [0x1p537, 0x1p600, 0x1p1023] {
+            let x = Column(id: "C1", name: "X", kind: .numeric, values: [-a, a, 0].map(Cell.number))
+            let y = Column(id: "C2", name: "Y", kind: .numeric, values: [1/a, 0, a].map(Cell.number))
+            let pair = try SessionCommands.execute("COVARIANCE C1 C2.",
+                workbook: Workbook(name: "Data", sheets: [Worksheet(id: 1, name: "Data", rowCount: 3, columns: [x, y])]), sheetID: 1)
+            XCTAssertNil(pair.issue)
+            XCTAssertEqual(pair.reports.first?.minitabTables?.first?.rows.first?.first?.number, -0.5)
+        }
+    }
+
+    func testSmallSampleTailsSurviveSquaringTinyResiduals() throws {
+        func p(_ x: [Double], _ y: [Double]) throws -> Double {
+            let a = Column(id: "C1", name: "X", kind: .numeric, values: x.map(Cell.number))
+            let b = Column(id: "C2", name: "Y", kind: .numeric, values: y.map(Cell.number))
+            return try XCTUnwrap(CorrelationAnalysis.calculate(a, b, spearman: false, quantile: 1.96, cancellation: {}).probability)
+        }
+        let d = 0x1p-600
+        XCTAssertEqual(try p([-1, 0, 1], [-1, d, 1]) / d, 2 / (.pi * sqrt(3)), accuracy: 1e-12)
+        let h = 0x1p-520
+        XCTAssertEqual(try p([-1, 0, 0, 1], [-1, h, -h, 1]), 0x1p-1041, accuracy: Double.leastNonzeroMagnitude)
+        XCTAssertEqual(try p([0, 0, 1, 1], [0, 0x1p-538, 1, 1]), 0)
+        let a = 0x1p52
+        for multiplier in [0.5, 2.5] {
+            let tiny = multiplier * 0x1p-510
+            let expected = (sqrt(3) / .pi * multiplier) * 0x1p-1022
+            XCTAssertEqual(try p([a, a, a+1], [0, tiny, 0x1p512]), expected, accuracy: 3 * Double.leastNonzeroMagnitude)
+        }
+    }
+
     func testCorrelationRanksCompletePairsAndStoresInference() throws {
         let source = """
             A,B,Constant

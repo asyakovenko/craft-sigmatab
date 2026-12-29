@@ -63,7 +63,7 @@ struct BinaryLogisticView: View {
             AnalysisResultsTable(header: ["Член модели", "Оценка", "SE", "Z", "p", "ДИ"],
                 rows: result.coefficients.map { row in
                     [row.term, show(row.estimate, digits: 7), show(row.standardError, digits: 6),
-                     show(row.z, digits: 5), show(row.p, digits: 5), bounds(row.interval, digits: 5)]
+                     show(row.z, digits: 5), reportedPValue(row.p) { show($0, digits: 5) }, bounds(row.interval, digits: 5)]
                 })
             if !odds.isEmpty {
                 AnalysisResultsTable(header: ["Член модели", "Отношение шансов", "Доверительный интервал"],
@@ -90,7 +90,7 @@ struct BinaryLogisticView: View {
                 Text("Девианс модели").font(.headline)
                 let totalDF = result.observations.count - 1
                 let errorDF = totalDF - 1
-                let tests = result.tests.map { [$0.name, String($0.df), show($0.statistic), show($0.statistic), show($0.statistic), show($0.p)] }
+                let tests = result.tests.map { [$0.name, String($0.df), show($0.statistic), show($0.statistic), show($0.statistic), reportedPValue($0.p) { show($0) }] }
                 AnalysisResultsTable(header: ["Источник", "Степени свободы", "Девианс", "Средний девианс", "χ²", "p"],
                     rows: tests + [["Ошибка", String(errorDF), show(line.errorDeviance),
                                     show(errorDF > 0 ? line.errorDeviance / Double(errorDF) : nil), "—", "—"],
@@ -104,7 +104,7 @@ struct BinaryLogisticView: View {
 
     private func statisticalTests(_ tests: [BinaryLogistic.Test]) -> some View {
         AnalysisResultsTable(header: ["Источник", "Степени свободы", "χ²", "p"], rows: tests.map {
-            [$0.name, String($0.df), show($0.statistic), show($0.p)]
+            [$0.name, String($0.df), show($0.statistic), reportedPValue($0.p) { show($0) }]
         })
     }
 

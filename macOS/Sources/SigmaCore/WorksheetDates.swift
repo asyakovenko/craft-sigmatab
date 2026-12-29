@@ -266,8 +266,8 @@ enum WorksheetDates {
             guard serial.isFinite, abs(serial) <= maximumDuration else { return nil }
             let ticks = Int64((serial * Double(dayMilliseconds)).rounded())
             let sign = ticks < 0 ? "-" : ""
-            let text = clock(abs(ticks), minutesOnly: display == .elapsedMinutes)
-            return sign + text.replacingOccurrences(of: ".", with: Locale.current.decimalSeparator ?? ".")
+            return sign + clock(abs(ticks), minutesOnly: display == .elapsedMinutes,
+                                decimal: Locale.current.decimalSeparator ?? ".")
         }
         guard contains(serial) else { return nil }
         var day = Int(floor(serial))
@@ -384,17 +384,22 @@ enum WorksheetDates {
         return (lo, month, dayOfYear - offset(lo, month) + 1)
     }
 
-    private static func dateString(_ day: Int) -> String {
-        let date = dateParts(day)
-        return String(format: "%04d-%02d-%02d", date.year, date.month, date.day)
+    private static func twoDigits(_ value: Int64) -> String {
+        value < 10 ? "0" + String(value) : String(value)
     }
 
-    private static func clock(_ ticks: Int64, minutesOnly: Bool = false) -> String {
+    private static func dateString(_ day: Int) -> String {
+        let date = dateParts(day)
+        return "\(date.year)-\(twoDigits(Int64(date.month)))-\(twoDigits(Int64(date.day)))"
+    }
+
+    private static func clock(_ ticks: Int64, minutesOnly: Bool = false, decimal: String = ".") -> String {
         let seconds = ticks / 1_000
-        let tail = String(format: "%02lld", seconds % 60)
+        let minutes = seconds / 60
+        let prefix = minutesOnly ? twoDigits(minutes) : twoDigits(minutes / 60) + ":" + twoDigits(minutes % 60)
+        let time = prefix + ":" + twoDigits(seconds % 60)
         let fraction = ticks % 1_000
-        let suffix = fraction == 0 ? "" : String(format: ".%03lld", fraction)
-        if minutesOnly { return String(format: "%02lld", seconds / 60) + ":" + tail + suffix }
-        return String(format: "%02lld:%02lld", seconds / 3_600, seconds / 60 % 60) + ":" + tail + suffix
+        guard fraction != 0 else { return time }
+        return time + decimal + (fraction < 100 ? "0" : "") + twoDigits(fraction)
     }
 }

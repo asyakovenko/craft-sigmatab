@@ -97,7 +97,7 @@ public enum ResultOutputExport {
     public static func prepare(_ run: AnalysisRun, source: Source) throws -> [Part] {
         let verb = run.minitabCommandLines?.first?.prefix(while: { $0.isLetter }).uppercased() ?? ""
         if let charts = run.controlCharts, let lines = run.minitabCommandLines,
-           ControlChartKind.attributeKind(command: verb) != nil ||
+           ControlChartTables.isShortRun(lines) || ControlChartKind.attributeKind(command: verb) != nil ||
            ControlCharts.MeasurementMethod.allCases.contains(where: { verb.count >= 4 && $0.rawValue.hasPrefix(verb) }) ||
            TimeWeightedCharts.Method(rawValue: verb) != nil {
             let summaries = ["Границы по стадиям", "Стадии процесса", ControlChartTables.laneySigmaTitle]

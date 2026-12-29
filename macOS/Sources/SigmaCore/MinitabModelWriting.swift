@@ -1,6 +1,10 @@
 import Foundation
 
 enum MinitabModelWriting {
+    static func responseID(_ response: (id: String?, name: String), in sheet: Worksheet) -> String? {
+        response.id ?? sheet.columns.first { $0.name.caseInsensitiveCompare(response.name) == .orderedSame }?.id
+    }
+
     private static func leastSquaresRecord(_ run: AnalysisRun, sheet: Worksheet) -> [String: Any]? {
         let fitted = run.regression ?? run.factorialAnalysis?.fit
         let stability = run.fixedBatchStabilityModel == true
@@ -620,14 +624,17 @@ enum MinitabModelWriting {
     }
 
     static func graph(_ runs: [AnalysisRun], sheet: Worksheet, uri: String,
+                      linkedDOEModels: Set<UUID> = [],
                       onStoredModel: ((AnalysisRun, [String: Any]) -> Void)? = nil) throws -> (nodes: [Any], regressions: [String], surfaces: [String], generalLinear: [String], binary: [String], poisson: [String], factorials: [String],
-                                                                           screenings: [String], stability: [String], screeningResponses: [Int]) {
+                                                                           screenings: [String], stability: [String], screeningResponses: [Int], unsupportedFactorial: Bool) {
         let columnOffsets = Dictionary(uniqueKeysWithValues: sheet.columns.enumerated().compactMap { index, column in
             Int(column.id.dropFirst()).map { ($0, index) }
         })
         var records: [Int: [String: Any]] = [:]
         var parents: [Int: [Int]] = [:]
         var responses: [Int] = []
+        var unsupported = Set<Int>()
+        var supplemental = Set<Int>()
         // A saved report can carry an older fit for the same response. Use it only
         // when neither a new calculation nor the worksheet supplies a model.
         var active: [Int] = [], snapshots: [Int] = []
@@ -637,8 +644,30 @@ enum MinitabModelWriting {
         for index in active + snapshots {
             let run = runs[index]
             if run.minitabGraphCommand != nil && run.factorialAnalysis?.isVariabilityAnalysis == true { continue }
+            // Ordinary regression records have no input transform. Never attach
+            // coefficients in shifted units to the original worksheet columns.
+            if let model = run.regression?.model, model.surfaceCoding?.isEmpty == false,
+               run.responseSurface != true, run.factorialPredictionModel == nil,
+               let id = responseID((model.responseColumnID, model.response), in: sheet),
+               let number = Int(id.dropFirst()), columnOffsets[number] != nil, records[number] == nil {
+                throw MinitabWorksheetWriting.LinearModelExportError()
+            }
             let saved = MinitabStoredModel.retainedRecord(run, sheet: sheet)
                 ?? randomStabilityRecord(run, sheet: sheet) ?? leastSquaresRecord(run, sheet: sheet) ?? generalizedRecord(run, sheet: sheet)
+            // A newer fit can be kept in the report but has no native worksheet record.
+            // Only MPX may need its predecessor, as a dependency of the original DOE report.
+            if saved == nil, run.minitabGraphCommand == nil, let model = run.factorialPredictionModel,
+               model.variabilityUsesMLE == true || (model.weightColumn != nil && model.variabilityCountsColumnID == nil),
+               let id = model.responseColumnID ?? sheet.columns.first(where: { $0.name == model.response })?.id,
+               let number = Int(id.dropFirst()), columnOffsets[number] != nil, records[number] == nil {
+                unsupported.insert(number)
+            }
+            // A report-only fit must not bring back a previous model of the same response.
+            if saved == nil, run.minitabGraphCommand == nil, let response = run.generalizedFit?.responseIdentity,
+               let id = responseID(response, in: sheet),
+               let number = Int(id.dropFirst()), columnOffsets[number] != nil, records[number] == nil {
+                supplemental.insert(number)
+            }
             if run.fixedBatchStabilityModel == true || run.randomBatchStabilityModel != nil,
                let id = run.randomBatchStabilityModel?.responseID ?? run.storedLinearRegression?.responseColumnID,
                let number = Int(id.dropFirst()), records[number] == nil,
@@ -649,6 +678,7 @@ enum MinitabModelWriting {
                   let response = record["ResponseVarId"] as? Int, columnOffsets[response] != nil, records[response] == nil,
                   let termList = record["ModelTermList"] as? [String: Any],
                   let predictors = termList["ModelPredictors"] as? [[String: Any]] else { continue }
+            if unsupported.contains(response) || supplemental.contains(response), !linkedDOEModels.contains(run.id) { continue }
             var dependencies = predictors.filter { $0["PredictorWasFit"] as? Bool == true }
                 .compactMap { $0["ColumnID"] as? Int }.filter { $0 != 0 }
             if record["ModelAnalysisType"] as? Int == 2, let counts = record["CountsVarId"] as? Int,
@@ -731,6 +761,6 @@ enum MinitabModelWriting {
                 .compactMap { written[modelKey($0)].map { $0 + "/ModelObject" } }
         }
         return (nodes, references(family: 5), references(family: 2), references(family: 8), references(family: 7), references(family: 9), references(family: 1), references(family: 11), references(family: 10),
-                responses.filter { records[$0]?["ModelType"] as? Int == 11 })
+                responses.filter { records[$0]?["ModelType"] as? Int == 11 }, !unsupported.isEmpty)
     }
 }

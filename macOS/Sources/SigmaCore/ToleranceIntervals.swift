@@ -102,7 +102,7 @@ public enum ToleranceIntervals {
         let values = try Statistics.observations(data).sorted()
         guard values.count >= 2 else { throw SigmaError.invalid("Нужны хотя бы два числовых наблюдения.") }
         let (mean, residual) = try Statistics.sampleCenter(values)
-        let sd = try sqrt(Statistics.sampleVariance(values, center: mean, residual: residual))
+        let sd = try Statistics.sampleDeviation(values, center: mean, residual: residual)
         return try calculate(count: values.count, mean: mean, residual: residual, sigma: sd, values: values,
                              missing: data.count - values.count, label: column.name, input: column.id,
                              options: options, cancellation: cancellation)

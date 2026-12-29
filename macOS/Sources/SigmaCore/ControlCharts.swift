@@ -191,9 +191,11 @@ public enum ControlCharts {
         case range, standardDeviation
     }
 
+    typealias MeanResidual = Statistics.MeanResidual
+
     // Test the unrounded distance to each limit before putting readings back on their original scale.
     static func location(_ values: [Double], baseline: [Double]?, historicalMean: Double?) throws
-        -> (origin: Double, center: Double) {
+        -> (origin: Double, center: Double, residual: MeanResidual) {
         var minimum = historicalMean ?? .infinity
         var maximum = historicalMean ?? -.infinity
         for value in values {
@@ -201,9 +203,11 @@ public enum ControlCharts {
             maximum = max(maximum, value)
         }
         let origin = Statistics.origin(minimum: minimum, maximum: maximum)
-        if let historicalMean { return (origin, historicalMean - origin) }
+        if let historicalMean { return (origin, historicalMean - origin, .init()) }
         let sample = baseline ?? values
-        return (origin, try Statistics.sampleCenter(origin == 0 ? sample : sample.map { $0 - origin }).mean)
+        let readings = origin == 0 ? sample : sample.map { $0 - origin }
+        let mean = try Statistics.center(readings)
+        return (origin, mean, MeanResidual(readings, mean: mean))
     }
 
     public static func individuals(_ data: [Double?], span: Int = 2,
@@ -215,7 +219,7 @@ public enum ControlCharts {
         let values = try Statistics.observations(data)
         guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
         let baseline = try options.estimationData.map(Statistics.observations)
-        let (origin, center) = try location(values, baseline: baseline, historicalMean: options.historicalMean)
+        let (origin, center, centerResidual) = try location(values, baseline: baseline, historicalMean: options.historicalMean)
         let constants = NormalCapabilityDispersion.rangeConstants(span)
         let ranges = try NormalCapabilityDispersion.movingRanges(data, span: span, cancellation: {})
         let estimationRanges = try options.estimationData.map { try NormalCapabilityDispersion.movingRanges($0, span: span, cancellation: {}) } ?? ranges
@@ -228,7 +232,9 @@ public enum ControlCharts {
         let movingLimits = try limits(rangeCenter, rangeSD, options.limitWidth, nonnegative: true)
         let individuals = data.map { Sample(value: $0.map { $0 - origin }, size: $0 == nil ? 0 : 1, limits: individualLimits, sd: sigma) }
         let movingRanges = ranges.map { Sample(value: $0, size: $0 == nil ? 0 : span, limits: movingLimits, sd: rangeSD) }
-        return ControlChartResult(series: [series(.individuals, individuals, tests: options.orderedTests, testLengths: options.testLengths, origin: origin),
+        return ControlChartResult(series: [series(.individuals, individuals, tests: options.orderedTests,
+                                                  testLengths: options.testLengths, origin: origin,
+                                                  locationWidth: options.limitWidth, centerResidual: centerResidual),
                                            series(.movingRange, movingRanges, tests: options.orderedTests, testLengths: options.testLengths)],
                                   observations: values.count, missing: data.count - values.count, sigma: sigma)
     }
@@ -239,14 +245,16 @@ public enum ControlCharts {
     }
 
     static func subgroups(_ groups: [Group], cells: Int, dispersion: Dispersion, options: ControlChartOptions,
-                          pooled: Bool = false, unbiasSigma: Bool = true, estimation: EstimationSelection? = nil) throws -> ControlChartResult {
+                          pooled: Bool = false, unbiasSigma: Bool = true, estimation: EstimationSelection? = nil,
+                          fixedMeanLimits: ControlLimits? = nil) throws -> ControlChartResult {
         try options.validate()
         let values = groups.flatMap(\.values)
         guard !values.isEmpty else { throw SigmaError.invalid("В столбце нет числовых наблюдений.") }
         guard values.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
         let selected = groups.indices.filter { estimation?.uses($0 + 1) ?? true }
         let baseline = estimation == nil ? nil : selected.flatMap { groups[$0].values }
-        let (origin, center) = try location(values, baseline: baseline, historicalMean: options.historicalMean)
+        let (shift, center, centerResidual) = try location(values, baseline: baseline, historicalMean: options.historicalMean)
+        let origin = fixedMeanLimits == nil ? shift : 0
         func readings(_ group: Group) -> [Double] {
             origin == 0 ? group.values : group.values.map { $0 - origin }
         }
@@ -256,6 +264,7 @@ public enum ControlCharts {
             let data = readings(group)
             let (mean, residual) = try Statistics.sampleCenter(data)
             guard size > 1 else { return GroupSummary(size: size, label: group.label, mean: mean) }
+            let remainder = MeanResidual(data, mean: mean)
             switch dispersion {
             case .range:
                 guard size < 100 else { throw SigmaError.invalid("Для карты размахов допустимо до 99 наблюдений в подгруппе.") }
@@ -263,13 +272,13 @@ public enum ControlCharts {
                     throw SigmaError.invalid("В подгруппе нет наблюдений.")
                 }
                 let constants = NormalCapabilityDispersion.rangeConstants(size)
-                return GroupSummary(size: size, label: group.label, mean: mean,
+                return GroupSummary(size: size, label: group.label, mean: mean, residual: remainder,
                                     spread: maximum - minimum,
                                     correction: constants.d2, spreadSD: constants.d3)
             case .standardDeviation:
                 let c4 = Statistics.c4(degreesOfFreedom: Double(size - 1))
-                let stdev = sqrt(try Statistics.sampleVariance(data, center: mean, residual: residual))
-                return GroupSummary(size: size, label: group.label, mean: mean, spread: stdev,
+                let stdev = try Statistics.sampleDeviation(data, center: mean, residual: residual)
+                return GroupSummary(size: size, label: group.label, mean: mean, residual: remainder, spread: stdev,
                                     correction: unbiasSigma ? c4 : 1, spreadSD: sqrt(1 - c4 * c4) / (unbiasSigma ? 1 : c4))
             }
         }
@@ -278,19 +287,22 @@ public enum ControlCharts {
         if let historical = options.historicalSigma {
             sigma = historical
         } else if pooled {
-            let df = spreads.reduce(0) { $0 + $1.size - 1 }
-            guard df > 0 else {
+            var estimate = Statistics.PooledDeviation()
+            for index in selected where groups[index].values.count > 1 {
+                let sd: Double
+                if dispersion == .standardDeviation, let spread = summary[index].spread {
+                    sd = spread
+                } else {
+                    let data = readings(groups[index])
+                    let (mean, residual) = try Statistics.sampleCenter(data)
+                    sd = try Statistics.sampleDeviation(data, center: mean, residual: residual)
+                }
+                estimate.add(sd, df: Double(groups[index].values.count - 1))
+            }
+            guard estimate.df > 0 else {
                 throw SigmaError.invalid("Для оценки σ нужна подгруппа хотя бы с двумя наблюдениями.")
             }
-            let pooledVariance = try selected.reduce(0.0) { sum, index in
-                let group = groups[index]
-                guard group.values.count > 1 else { return sum }
-                let data = readings(group)
-                let (mean, residual) = try Statistics.sampleCenter(data)
-                let variance = try Statistics.sampleVariance(data, center: mean, residual: residual)
-                return sum + variance * (Double(group.values.count - 1) / Double(df))
-            }
-            sigma = sqrt(pooledVariance) / (unbiasSigma ? Statistics.c4(degreesOfFreedom: Double(df)) : 1)
+            sigma = estimate.deviation / (unbiasSigma ? Statistics.c4(degreesOfFreedom: estimate.df) : 1)
         } else if dispersion == .standardDeviation && !unbiasSigma {
             sigma = try Statistics.center(spreads.compactMap(\.spread))
         } else {
@@ -299,8 +311,8 @@ public enum ControlCharts {
         let means = try summary.map { group -> Sample in
             guard group.size > 0 else { return Sample(label: group.label, size: 0) }
             let sd = sigma / sqrt(Double(group.size))
-            return Sample(value: group.mean, label: group.label, size: group.size,
-                          limits: try limits(center, sd, options.limitWidth, origin: origin), sd: sd)
+            return Sample(value: group.mean, residual: group.residual, label: group.label, size: group.size,
+                          limits: try fixedMeanLimits ?? limits(center, sd, options.limitWidth, origin: origin), sd: sigma)
         }
         let dispersionPoints = try summary.map { group -> Sample in
             guard let spread = group.spread else { return Sample(label: group.label, size: group.size) }
@@ -310,7 +322,10 @@ public enum ControlCharts {
                           limits: try limits(group.correction * sigma, sd, options.limitWidth, nonnegative: true), sd: sd)
         }
         let kind: ControlChartKind = dispersion == .range ? .range : .standardDeviation
-        return ControlChartResult(series: [series(.mean, means, tests: options.orderedTests, testLengths: options.testLengths, origin: origin),
+        return ControlChartResult(series: [series(.mean, means, tests: options.orderedTests,
+                                                  testLengths: options.testLengths, origin: origin,
+                                                  locationWidth: fixedMeanLimits == nil ? options.limitWidth : nil,
+                                                  centerResidual: centerResidual),
                                            series(kind, dispersionPoints, tests: options.orderedTests, testLengths: options.testLengths)],
                                   observations: values.count, missing: cells - values.count, sigma: sigma)
     }
@@ -325,6 +340,7 @@ public enum ControlCharts {
         let size: Int
         let label: String?
         var mean: Double?
+        var residual = MeanResidual()
         var spread: Double?
         var correction: Double = 0
         var spreadSD: Double = 0
@@ -332,11 +348,16 @@ public enum ControlCharts {
 
     struct Sample {
         var value: Double?
+        var residual = MeanResidual()
         var label: String?
         let size: Int
         var exposure: Double?
         var limits: ControlLimits?
+        // For subgroup means pass the process σ. The residual carries n.
         var sd: Double = 0
+        // Z-MR may distinguish readings that share a plotted coordinate.
+        var sideOfCenter: Int8?
+        var directionFromPrevious: Int8?
     }
 
     static func groups(_ data: [Double?], by grouping: Grouping) throws -> [Group] {
@@ -395,6 +416,68 @@ public enum ControlCharts {
                              upper: maximum.map { min($0, upper) } ?? upper)
     }
 
+    // A subgroup mean and a limit can round to the same coordinate on either
+    // side of the true boundary. Compare the distance before restoring the origin.
+    static func outside(_ value: Double, _ limits: ControlLimits, sd: Double, width: Double?,
+                        residual: MeanResidual = .init(), centerResidual: MeanResidual = .init()) -> Bool {
+        guard let width else {
+            return value < limits.lower || value > limits.upper ||
+                (value == limits.lower && residual.leading < 0) || (value == limits.upper && residual.leading > 0)
+        }
+        let gaps = zoneGaps(value, residual, limits.center, centerResidual, sd, multiple: width)
+        return gaps.upper > 0 || gaps.lower < 0
+    }
+
+    // Return signed distances for comparisons only. Near a tie, clear the
+    // denominators before comparing. No tolerance is applied to chart rules.
+    private static func zoneGaps(_ value: Double, _ residual: MeanResidual, _ center: Double,
+                                 _ centerResidual: MeanResidual, _ radius: Double,
+                                 multiple: Double = 1) -> (lower: Double, upper: Double) {
+        let delta = value - center
+        let error = abs(value) >= abs(center)
+            ? (value - delta) - center : (-center - delta) + value
+        let a = residual.leading, b = centerResidual.leading
+        let root = sqrt(residual.divisor)
+        func gap(_ edge: Double) -> Double {
+            let threshold = multiple * (edge / root)
+            let distance = delta.addingProduct(-multiple, edge / root)
+            if delta.isFinite && distance.isFinite {
+                if root == 1 && a == 0 && b == 0 && error == 0 && (edge == 0 || distance != 0 || abs(threshold) >= 0x1p-960) {
+                    return distance
+                }
+                let bound = abs(error) + abs(a / residual.divisor) + abs(b / centerResidual.divisor)
+                if distance.isNormal && abs(distance) > 2 * bound + 4 * threshold.ulp { return distance }
+            }
+            // Compare n*(mean − center) with width*σ*√n. Rounding σ/√n
+            // first breaks even the cancellation of 3/√9. Reserve exponent
+            // range for the low part of a subnormal product.
+            let scale = edge != 0 && abs(threshold) < 0x1p-960 ? 0x1p128 : 1.0
+            let factor = residual.divisor * scale
+            var left = MeanResidual()
+            left.add(residual, times: scale)
+            left.add(value, times: factor)
+            left.add(-center, times: factor)
+            let shrink = (edge * multiple).isFinite ? 1.0 : 0x1p-128
+            let unit = edge * scale * shrink
+            let product = unit * multiple
+            let low = product.addingProduct(-multiple, unit)
+            let rootLow = residual.divisor.addingProduct(-root, root) / (2 * root)
+            left.add(-product, times: root / shrink)
+            left.add(low, times: root / shrink)
+            if rootLow != 0 {
+                left.add(-product, times: rootLow / shrink)
+                left.add(low, times: rootLow / shrink)
+            }
+            var difference = MeanResidual()
+            difference.add(left, times: centerResidual.divisor)
+            difference.add(centerResidual, times: -factor)
+            let sign = difference.leading
+            return sign == 0 && product == 0 ? -edge : sign
+        }
+        let upper = gap(radius)
+        return (radius == 0 ? upper : gap(-radius), upper)
+    }
+
     public static let defaultTestLengths = [1, 9, 6, 14, 3, 5, 15, 8]
     public static let attributeTestLengthRanges = [2: 7...11, 3: 5...8, 4: 12...14]
     public static let measurementSensitivityRanges = attributeTestLengthRanges.merging(
@@ -402,8 +485,9 @@ public enum ControlCharts {
 
 
     static func series(_ kind: ControlChartKind, _ samples: [Sample], tests: [Int], unit: RareEventUnit? = nil,
-                       zoneLimits: (one: ControlLimits, two: ControlLimits)? = nil,
-                       benneyanLength: Int? = nil, testLengths: [Int: Int] = [:], origin: Double = 0) -> ControlChartSeries {
+                       zoneLimits: EventZones? = nil,
+                       benneyanLength: Int? = nil, testLengths: [Int: Int] = [:], origin: Double = 0,
+                       locationWidth: Double? = nil, centerResidual: MeanResidual = .init()) -> ControlChartSeries {
         let allTests = kind == .individuals || kind == .mean || kind == .t
         let selected = allTests ? tests : tests.filter { $0 <= 4 }
         let lengths = defaultTestLengths.enumerated().map { testLengths[$0.offset + 1] ?? $0.element }
@@ -415,11 +499,23 @@ public enum ControlCharts {
             let benneyan = benneyanLength.flatMap { zeroRun >= $0 ? true : nil }
             var failures: [Int] = []
             if let value = sample.value, let limits = sample.limits, maxLength > 0 {
-                recent.append(sample)
+                // The G chart reports counts between events. Test the original
+                // inclusive count when subtracting one would lose an integer.
+                var tested = sample
+                let reading = zoneLimits?.untilCounts?[index] ?? value
+                tested.value = reading
+                recent.append(tested)
                 if recent.count > maxLength { recent.removeFirst() }
                 for test in selected where recent.count >= lengths[test - 1] {
-                    if test == 1 ? (value < limits.lower || value > limits.upper)
-                        : fails(test, recent.suffix(lengths[test - 1]), zoneLimits: zoneLimits) { failures.append(test) }
+                    let triggered: Bool
+                    if test == 1 {
+                        triggered = zoneLimits?.outer.outside(reading) ?? outside(value, limits, sd: sample.sd,
+                            width: locationWidth, residual: sample.residual, centerResidual: centerResidual)
+                    } else {
+                        triggered = fails(test, recent.suffix(lengths[test - 1]), zoneLimits: zoneLimits,
+                                          centerResidual: centerResidual)
+                    }
+                    if triggered { failures.append(test) }
                 }
             } else {
                 recent.removeAll(keepingCapacity: true)
@@ -433,40 +529,43 @@ public enum ControlCharts {
     }
 
     private static func fails(_ test: Int, _ window: ArraySlice<Sample>,
-                              zoneLimits: (one: ControlLimits, two: ControlLimits)?) -> Bool {
+                              zoneLimits: EventZones?, centerResidual: MeanResidual) -> Bool {
         switch test {
         case 2:
-            let differences = window.compactMap { sample in sample.value.flatMap { v in sample.limits.map { v - $0.center } } }
+            let differences = window.compactMap { sample -> Double? in
+                if let side = sample.sideOfCenter { return Double(side) }
+                return sample.value.flatMap { v in
+                    zoneLimits?.center.gap(v) ?? sample.limits.map { zoneGaps(v, sample.residual, $0.center, centerResidual, 0).upper }
+                }
+            }
             return differences.allSatisfy { $0 > 0 } || differences.allSatisfy { $0 < 0 }
         case 3, 4:
-            let values = window.compactMap(\.value)
-            let directions = zip(values, values.dropFirst()).map { a, b in a < b ? 1 : (a > b ? -1 : 0) }
+            let directions = zip(window, window.dropFirst()).map { a, b -> Int in
+                guard let first = a.value, let second = b.value else { return 0 }
+                if let direction = b.directionFromPrevious { return Int(direction) }
+                let change = zoneGaps(second, b.residual, first, a.residual, 0).upper
+                return change > 0 ? 1 : (change < 0 ? -1 : 0)
+            }
             guard !directions.contains(0) else { return false }
             let pairs = zip(directions, directions.dropFirst())
             return test == 3 ? pairs.allSatisfy { $0 == $1 } : pairs.allSatisfy { $0 != $1 }
         case 5...8:
-            if let zoneLimits {
-                let limits = test == 5 ? zoneLimits.two : zoneLimits.one
-                let values = window.compactMap(\.value)
-                switch test {
-                case 5, 6:
-                    let required = window.count - 1
-                    return values.count(where: { $0 < limits.lower }) >= required ||
-                        values.count(where: { $0 > limits.upper }) >= required
-                case 7: return values.allSatisfy { $0 > limits.lower && $0 < limits.upper }
-                default: return values.allSatisfy { $0 < limits.lower || $0 > limits.upper }
+            let gaps = window.compactMap { sample -> (lower: Double, upper: Double)? in
+                guard let value = sample.value else { return nil }
+                if let limits = test == 5 ? zoneLimits?.two : zoneLimits?.one {
+                    return (limits.lower.gap(value), limits.upper.gap(value))
                 }
+                guard let limits = sample.limits, sample.sd > 0 else { return nil }
+                return zoneGaps(value, sample.residual, limits.center, centerResidual,
+                                sample.sd, multiple: test == 5 ? 2 : 1)
             }
-            let distances = window.compactMap { sample -> Double? in
-                guard let value = sample.value, let limits = sample.limits, sample.sd > 0 else { return nil }
-                return (value - limits.center) / sample.sd
-            }
-            guard distances.count == window.count else { return false }
+            guard gaps.count == window.count else { return false }
             switch test {
-            case 5: return distances.count(where: { $0 > 2 }) >= window.count - 1 || distances.count(where: { $0 < -2 }) >= window.count - 1
-            case 6: return distances.count(where: { $0 > 1 }) >= window.count - 1 || distances.count(where: { $0 < -1 }) >= window.count - 1
-            case 7: return distances.allSatisfy { abs($0) < 1 }
-            default: return distances.allSatisfy { abs($0) > 1 }
+            case 5, 6:
+                return gaps.count(where: { $0.upper > 0 }) >= window.count - 1 ||
+                    gaps.count(where: { $0.lower < 0 }) >= window.count - 1
+            case 7: return gaps.allSatisfy { $0.lower > 0 && $0.upper < 0 }
+            default: return gaps.allSatisfy { $0.lower < 0 || $0.upper > 0 }
             }
         default: return false
         }

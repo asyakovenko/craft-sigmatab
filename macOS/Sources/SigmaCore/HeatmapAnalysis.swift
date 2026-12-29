@@ -129,7 +129,7 @@ public enum HeatmapAnalysis {
         case .median: return try Statistics.describe(values.map(Optional.some)).median
         case .deviation:
             guard values.count > 1 else { return nil }
-            return sqrt(try Statistics.sampleVariance(values, center: Statistics.center(values)))
+            return try Statistics.meanAndDeviation(values).deviation
         case .minimum: return values.min()
         case .maximum: return values.max()
         case .count, .missing: return nil

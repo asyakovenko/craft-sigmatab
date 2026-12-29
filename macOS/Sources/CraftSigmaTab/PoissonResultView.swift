@@ -45,7 +45,7 @@ struct PoissonResultView: View {
     private var coefficients: some View {
         VStack(alignment: .leading, spacing: 8) {
             AnalysisResultsTable(header: ["Член модели", "Оценка", "SE", "Z", "p"], rows: result.coefficients.map {
-                [termLabel($0.term), show($0.estimate, digits: 8), show($0.standardError, digits: 6), show($0.z, digits: 5), show($0.p, digits: 5)]
+                [termLabel($0.term), show($0.estimate, digits: 8), show($0.standardError, digits: 6), show($0.z, digits: 5), reportedPValue($0.p) { show($0, digits: 5) }]
             })
             DisclosureGroup("Доверительные интервалы коэффициентов") {
                 AnalysisResultsTable(header: ["Член модели", "Нижняя граница", "Верхняя граница"], rows: result.coefficients.map {
@@ -68,7 +68,7 @@ struct PoissonResultView: View {
 
     private func tests(_ tests: [RegressionChiSquareTest]) -> some View {
         AnalysisResultsTable(header: ["Источник", "Степени свободы", "χ²", "p"],
-                             rows: tests.map { [$0.name, String($0.df), show($0.statistic), show($0.p)] })
+                             rows: tests.map { [$0.name, String($0.df), show($0.statistic), reportedPValue($0.p) { show($0) }] })
     }
 
     private var diagnostics: some View {

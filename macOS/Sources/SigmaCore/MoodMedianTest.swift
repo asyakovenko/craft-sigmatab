@@ -109,6 +109,7 @@ public enum MoodMedianTest {
         }
         var fittedByLevel: [Cell: Double] = [:]
         var sortedGroups: [[Double]] = []
+        let medianInterval = MedianInterval.grouped(confidence: 0.95)
         let groups = try samples.map { sample in
             try cancellation()
             let sorted = sample.values.map { $0 - origin }.sorted()
@@ -118,7 +119,7 @@ public enum MoodMedianTest {
             let lowCount = tiesAbove ? sorted.prefix { $0 < lower }.count : sorted.prefix { $0 <= upper }.count
             let iqr = quartile(sorted, fraction: 0.75) - quartile(sorted, fraction: 0.25)
             guard iqr.isFinite else { throw Statistics.rangeError }
-            let interval = try MedianInterval.interpolated(sorted, confidence: 0.95)
+            let interval = try medianInterval(sorted)
             let estimate = origin + median
             let residual = median - (estimate - origin)
             return Group(name: sample.level.text, count: sorted.count, median: estimate,

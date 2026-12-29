@@ -106,9 +106,17 @@ extension LinearRegression {
         let modelValidation: ModelValidation?
     }
 
+    static func needsCorrection(_ sse: Double, total: Double) -> Bool {
+        // Preserve the existing treatment of a numerically exact fit.
+        sse < total * sqrt(Double.ulpOfOne) && sse > total * 1e-29
+    }
+
     static func select(_ options: Selection, design: RegressionDesign, columns: [[Double]], rhs: [Double],
-                       total: Double, weights: [Double]?, roots: [Double], validation: ValidationPartition?,
-                       details: ([Int], [Int]?, Double, Int) throws -> [SelectionReport.Coefficient],
+                       total: Double, weights: [Double]?, roots: [Double], validation: ValidationPartition?, responseScale: Double,
+                       refinedFit: ([Int], [Int]?, QRFactor) throws -> Double?,
+                       refinedSSE: ([Int], [Int]?, [[Double]], [Double], Double) throws -> Double,
+                       boundary: ([Int], [Int], [Int]?) throws -> Double?,
+                       details: ([Int], [Int]?, Double, Int, Double) throws -> [SelectionReport.Coefficient],
                        cancellation: () throws -> Void) throws
         -> (groups: [Int], columns: [Int], total: Double, report: SelectionReport) {
         var settings = options
@@ -187,19 +195,24 @@ extension LinearRegression {
 
         func criteria(_ fit: Fit, n: Int, logWeights: Double) -> (aicc: Double?, bic: Double) {
             let count = Double(fit.indices.count + 1)
-            let likelihood = Double(n) * (log(2 * .pi) + 1 + log(fit.sse) - log(Double(n))) - logWeights
+            let likelihood = Double(n) * (log(2 * .pi) + 1 + log(fit.sse) - 2 * log(responseScale) - log(Double(n))) - logWeights
             let denominator = Double(n) - count - 1
             let aicc = denominator > 0 ? likelihood + 2 * count + 2 * count * (count + 1) / denominator : nil
             return (aicc, likelihood + count * log(Double(n)))
         }
 
-        func probability(reduced: Fit, full: Fit) throws -> Double {
+        func probability(reduced: Fit, full: Fit, training: [Int]?) throws -> Double {
             let improvement = reduced.sse - full.sse
             guard improvement > 0 else { return 1 }
             if full.sse == 0 { return 0 }
             let df = Double(reduced.df - full.df)
             let statistic = (improvement / full.sse) * Double(full.df) / df
-            return try Statistics.fSurvival(statistic, numeratorDF: df, denominatorDF: Double(full.df))
+            let p = try Statistics.fSurvival(statistic, numeratorDF: df, denominatorDF: Double(full.df))
+            if abs(p - 0.05) < 5e-10 {
+                let added = full.indices.filter { !reduced.indices.contains($0) }
+                if let accurate = try boundary(full.indices, added, training) { return accurate }
+            }
+            return p
         }
 
         func name(_ groups: [Int]) -> [String] { groups.map { design.groups[$0].name } }
@@ -223,8 +236,12 @@ extension LinearRegression {
                 guard df > 0 else { return nil }
                 try cancellation()
                 let factor = try qrFactor(indices.map { x[$0] }, rhs: y, cancellation: cancellation)
+                if let sse = try refinedFit(indices, training, factor) { return (indices, df, sse) }
                 guard factor.rank == indices.count else { return nil }
-                let sse = factor.rhs.dropFirst(indices.count).reduce(0.0) { $0 + $1 * $1 }
+                var sse = factor.rhs.dropFirst(indices.count).reduce(0.0) { $0 + $1 * $1 }
+                if design.includeConstant, needsCorrection(sse, total: total) {
+                    sse = try refinedSSE(indices, training, indices.map { x[$0] }, y, total)
+                }
                 guard sse.isFinite else { throw Statistics.rangeError }
                 return (indices, df, sse)
             }
@@ -294,7 +311,7 @@ extension LinearRegression {
                     let next = groups.subtracting([group])
                     guard settings.hierarchy != .always || complete(next) == next else { continue }
                     guard !visited.contains(next), let reduced = try fitted(next) else { continue }
-                    let p = try probability(reduced: reduced, full: current)
+                    let p = try probability(reduced: reduced, full: current, training: training)
                     if p > (removal?.p ?? settings.removal) { removal = (group, reduced, p) }
                 }
                 guard let removal else { return false }
@@ -320,7 +337,7 @@ extension LinearRegression {
                     if next == proposed { reduced = current }
                     else if let fit = try fitted(next.subtracting([group])) { reduced = fit }
                     else { continue }
-                    let p = try probability(reduced: reduced, full: full)
+                    let p = try probability(reduced: reduced, full: full, training: training)
                     if p < (addition?.p ?? (unthresholded ? .infinity : settings.entering)) {
                         addition = (next, full, p)
                     }
@@ -408,7 +425,7 @@ extension LinearRegression {
                         let absolute = finalErrors.reduce(0.0) { $0 + $1.absolute }
                         guard squared.isFinite, absolute.isFinite else { throw Statistics.rangeError }
                         modelValidation = .init(rSquared: max(0, 1 - squared / validationTotal),
-                                                rmse: sqrt(squared / Double(testCount)), mad: absolute)
+                                                rmse: sqrt(squared / Double(testCount)) / responseScale, mad: absolute / responseScale)
                     }
                 }
             }
@@ -431,14 +448,23 @@ extension LinearRegression {
             let fullColumns = training.map { rows in columns.map { column in rows.map { column[$0] } } } ?? columns
             let response = training.map { rows in rows.map { rhs[$0] } } ?? rhs
             let full = try qrFactor(fullColumns, rhs: response, cancellation: cancellation)
-            mallowsMSE = full.rank == columns.count
-                ? full.rhs.dropFirst(columns.count).reduce(0.0) { $0 + $1 * $1 } / Double(n - columns.count) : nil
+            if let sse = try refinedFit(Array(columns.indices), training, full) {
+                mallowsMSE = sse / Double(n - columns.count)
+            } else if full.rank == columns.count {
+                var sse = full.rhs.dropFirst(columns.count).reduce(0.0) { $0 + $1 * $1 }
+                if design.includeConstant, needsCorrection(sse, total: fitted.total) {
+                    sse = try refinedSSE(Array(columns.indices), training, fullColumns, response, fitted.total)
+                }
+                mallowsMSE = sse / Double(n - columns.count)
+            } else {
+                mallowsMSE = nil
+            }
         } else {
             mallowsMSE = nil
         }
         let steps = try fitted.entries.enumerated().map { index, entry in
             let fit = entry.fit
-            let s = sqrt(fit.sse / Double(fit.df))
+            let s = sqrt(fit.sse / Double(fit.df)) / responseScale
             let values = criteria(fit, n: n, logWeights: fitted.logWeights)
             let cp = mallowsMSE.flatMap { $0 > 0 ? fit.sse / $0 - Double(n - 2 * fit.indices.count) : nil }
             let validationError = index < validationErrors.count ? validationErrors[index] : nil
@@ -452,10 +478,10 @@ extension LinearRegression {
                                            aicc: values.aicc.flatMap { $0.isFinite ? $0 : nil },
                                            bic: values.bic.isFinite ? values.bic : nil,
                                            mallowsCP: cp.flatMap { $0.isFinite ? $0 : nil },
-                                           coefficients: settings.showDetails ? details(fit.indices, training, s, fit.df) : nil,
+                                           coefficients: settings.showDetails ? details(fit.indices, training, s, fit.df, fitted.total) : nil,
                                            validationRSquared: score.flatMap { $0.isFinite ? $0 : nil },
-                                           validationS: validationError.map { sqrt($0.squared / Double(testCount)) },
-                                           validationMAD: validationError?.absolute)
+                                           validationS: validationError.map { sqrt($0.squared / Double(testCount)) / responseScale },
+                                           validationMAD: validationError.map { $0.absolute / responseScale })
         }
         let model = fitted.entries[selected]
         return (model.groups, model.fit.indices, fitted.total,

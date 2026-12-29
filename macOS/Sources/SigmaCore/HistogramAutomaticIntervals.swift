@@ -60,10 +60,14 @@ enum HistogramAutomaticIntervals {
             guard let edges = boundaries(count: count, first: first, width: axis.width,
                                          exponent: exponent, covering: range) else { return nil }
             var left = 0, right = edges.count - 1
-            while left + 1 < right, range.lowerBound >= edges[left + 1] || matchesBoundary(range.lowerBound, edges[left + 1]) {
+            while left + 1 < right, range.lowerBound >= edges[left + 1] ||
+                    Statistics.boundedHistogramBoundary(range.lowerBound, edges[left + 1],
+                                                        width: edges[left + 2] - edges[left + 1], matching: matchesBoundary) {
                 left += 1
             }
-            while right > left + 1, range.upperBound < edges[right - 1], !matchesBoundary(range.upperBound, edges[right - 1]) {
+            while right > left + 1, range.upperBound < edges[right - 1],
+                  !Statistics.boundedHistogramBoundary(range.upperBound, edges[right - 1],
+                                                       width: edges[right - 1] - edges[right - 2], matching: matchesBoundary) {
                 right -= 1
             }
             return Array(edges[left...right])
@@ -124,18 +128,24 @@ enum HistogramAutomaticIntervals {
 
     private static func boundaries(count: Int, first: Double, width: Double, exponent: Int,
                                    covering range: ClosedRange<Double>) -> [Double]? {
-        guard count <= 1_000, abs(first) <= 1e13 else { return nil }
+        guard (1...1_000).contains(count), abs(first) <= 1e13 else { return nil }
         // Integer units of 1/20 keep decimal cutpoints on the same grid as the midpoints.
         let step = Int((width * 20).rounded())
         let start = Int((first * 20).rounded()) - step / 2
         let decimal = pow(10.0, Double(abs(exponent - 2)))
         let boundaries = (0...count).map { index in
             let units = Double(start + index * step) * 5
+            // Round the two outside decimal ticks once. Dividing by a rounded
+            // power of ten can move an edge inside the sample (CAPA 9039).
+            if (index == 0 || index == count), let exact = Int(exactly: units),
+               let edge = Double("\(exact)e\(exponent - 2)") { return edge }
             return exponent >= 2 ? units * decimal : units / decimal
         }
         guard boundaries.allSatisfy(\.isFinite),
-              boundaries[0] <= range.lowerBound || matchesBoundary(boundaries[0], range.lowerBound),
-              boundaries[count] >= range.upperBound || matchesBoundary(boundaries[count], range.upperBound),
+              boundaries[0] <= range.lowerBound || Statistics.boundedHistogramBoundary(
+                range.lowerBound, boundaries[0], width: boundaries[1] - boundaries[0], matching: matchesBoundary),
+              boundaries[count] >= range.upperBound || Statistics.boundedHistogramBoundary(
+                range.upperBound, boundaries[count], width: boundaries[count] - boundaries[count - 1], matching: matchesBoundary),
               zip(boundaries, boundaries.dropFirst()).allSatisfy({ $0 < $1 }) else { return nil }
         return boundaries
     }

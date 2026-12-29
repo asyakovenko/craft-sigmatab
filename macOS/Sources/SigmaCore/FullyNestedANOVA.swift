@@ -136,7 +136,8 @@ public enum FullyNestedANOVA {
                        varianceComponent: components[index], share: totalVariance > 0 ? max(0, components[index]) / totalVariance : nil,
                        expectedMeanSquare: expected[index])
         }
-        return Result(rows: rows, observations: root.count, missing: response.values.count - root.count,
+        let rowCount = ([response] + factors).map(\.dataRowCount).max() ?? 0
+        return Result(rows: rows, observations: root.count, missing: rowCount - root.count,
                       balanced: balanced, totalSS: totalSS, totalVariance: totalVariance)
     }
 

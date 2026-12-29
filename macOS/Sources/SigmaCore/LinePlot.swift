@@ -51,7 +51,7 @@ enum LinePlot {
             case .statistic(.minimum): return values.min()
             case .statistic(.maximum): return values.max()
             case .statistic(.deviation):
-                return values.count < 2 ? nil : sqrt(try Statistics.sampleVariance(values, center: Statistics.center(values)))
+                return values.count < 2 ? nil : try Statistics.meanAndDeviation(values).deviation
             case .statistic(.squares): return values.reduce(0) { $0 + $1 * $1 }
             case .statistic(.range): return values.max()! - values.min()!
             case .percentile(let p):

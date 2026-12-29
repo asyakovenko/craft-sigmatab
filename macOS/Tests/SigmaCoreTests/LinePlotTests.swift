@@ -2,6 +2,21 @@ import XCTest
 @testable import SigmaCore
 
 final class LinePlotTests: XCTestCase {
+    func testDeviationMatchesSummaryWhenTheMeanFallsBetweenRepresentableValues() throws {
+        let cells: [Cell] = [.number(1e16), .missing, .number(1e16 + 2), .number(1e16 + 2)]
+        let summary = try Statistics.describe(cells.map(\.number))
+        let expected = try XCTUnwrap(summary.stdev)
+        XCTAssertEqual(expected, sqrt(4.0 / 3), accuracy: 1e-12)
+        let line = LinePlot.Summary.statistic(.deviation)
+        XCTAssertEqual(try XCTUnwrap(line.calculate(cells)), expected, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(HeatmapAnalysis.summarize(cells, by: .deviation)), expected, accuracy: 1e-12)
+        let values = cells.compactMap(\.number)
+        XCTAssertEqual(try ResamplingMethod.Statistic.deviation.evaluate(values), expected, accuracy: 1e-12)
+        XCTAssertEqual(try ResamplingMethod.Statistic.variance.evaluate(values), 4.0 / 3, accuracy: 1e-12)
+        XCTAssertNil(try line.calculate([.number(5), .missing]))
+        XCTAssertNil(try HeatmapAnalysis.summarize([.missing, .number(5)], by: .deviation))
+    }
+
     func testGroupedFunctionAndProjectRoundTrip() throws {
         let book = try DelimitedWorkbook.read(Data("""
         Operator,Machine,Strength

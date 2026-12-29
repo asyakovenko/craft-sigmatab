@@ -2,7 +2,7 @@ import Charts
 import SigmaCore
 import SwiftUI
 
-struct ECDFXAxisTransform {
+struct ChartXAxisTransform {
     let domain: ClosedRange<Double>
     let scale: Double
 
@@ -163,7 +163,7 @@ struct EmpiricalCDFView: View {
         let useReferenceList = referenceLabels.count > 1
         let minimum = plot.xDomain.lowerBound
         let maximum = plot.xDomain.upperBound
-        let xTransform = ECDFXAxisTransform(domain: plot.xDomain)
+        let xTransform = ChartXAxisTransform(domain: plot.xDomain)
         let factor = plot.scale == .percent ? 100.0 : 1.0
         let xMinorEnabled = !plot.noFrame && (plot.xMinorGrid || plot.xLowDisplay?.minorTicks == true || plot.xHighDisplay?.minorTicks == true)
         let yMinorEnabled = !plot.noFrame && (plot.yMinorGrid || plot.yLowDisplay?.minorTicks == true || plot.yHighDisplay?.minorTicks == true)
@@ -691,7 +691,7 @@ private struct ECDFObservationHover: View {
     let plot: EmpiricalCDF
     let proxy: ChartProxy
     let xAxisTitle: String
-    let xTransform: ECDFXAxisTransform
+    let xTransform: ChartXAxisTransform
     @State private var hover: (series: Int, point: EmpiricalCDF.Point, position: CGPoint)?
 
     var body: some View {

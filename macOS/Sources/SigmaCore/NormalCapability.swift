@@ -82,7 +82,7 @@ public enum NormalCapability {
                 guard sixpack.valid, showGraph, scope == (usesJohnson ? .overall : .both),
                       betweenWithin == nil || (sixpack.breakout == nil && sixpack.dispersion == nil) else { return false }
             }
-            if let lower, let upper { return upper > lower && (upper - lower).isFinite }
+            if let lower, let upper { return upper > lower }
             return true
         }
     }
@@ -118,10 +118,18 @@ public enum NormalCapability {
         public let upper: Double?
         public let centered: Limits?
         public let expected: Performance
-        public var benchmark: Double? { expected.total.flatMap { (0 < $0 && $0 < 1) ? -Statistics.normalQuantile($0) : nil } }
+        // Older projects have only the rounded tail probabilities.
+        fileprivate let tailBenchmark: Double?
+        public var benchmark: Double? {
+            tailBenchmark ?? expected.total.flatMap { (0 < $0 && $0 < 1) ? -Statistics.normalQuantile($0) : nil }
+        }
 
         fileprivate var valid: Bool {
-            sigma.isFinite && sigma > 0 && (degreesOfFreedom.map { $0.isFinite && $0 > 0 } ?? true)
+            if let tailBenchmark {
+                guard tailBenchmark.isFinite, let total = expected.total,
+                      abs(erfc(tailBenchmark / sqrt(2)) / 2 - total) <= max(1e-12 * total, 64 * Double.leastNonzeroMagnitude) else { return false }
+            }
+            return sigma.isFinite && sigma > 0 && (degreesOfFreedom.map { $0.isFinite && $0 > 0 } ?? true)
                 && [spread, centered].compactMap { $0 }.allSatisfy(\.valid)
                 && [lower, upper].allSatisfy({ $0?.isFinite ?? true }) && expected.valid
         }
@@ -320,7 +328,7 @@ public enum NormalCapability {
                   (components != nil) == (options.betweenWithin != nil && within != nil),
                   components.map({ $0.valid && $0.combined == within?.sigma && ($0.groupsUsedBetween ?? 0) <= subgroups }) ?? true,
                   probability.map({ options.showGraph && $0.valid && $0.points.allSatisfy { $0.id < count } }) ?? true,
-                  histogramScale.map({ options.showGraph && $0.valid }) ?? true,
+                  histogramScale.map({ options.showGraph && $0.ordered }) ?? true,
                   (sixpack != nil) == (options.sixpack != nil),
                   sixpack?.valid(subgroups: subgroups, observations: count, betweenWithin: options.betweenWithin != nil,
                                  breakout: options.sixpack?.breakout) ?? true,
@@ -339,7 +347,12 @@ public enum NormalCapability {
     public static func fit(_ columns: [Column], grouping: Grouping, options: Options, probabilityPlot: Bool = false,
                            cancellation: () throws -> Void = {}) throws -> Result {
         try cancellation()
-        guard options.valid else { throw SigmaError.invalid("Проверьте спецификации, исторические параметры и настройки пригодности.") }
+        guard options.valid else {
+            if let lower = options.lower, let upper = options.upper, lower >= upper {
+                throw Statistics.specificationOrderError
+            }
+            throw SigmaError.invalid("Проверьте спецификации, исторические параметры и настройки пригодности.")
+        }
         let layout = try NormalCapabilityDispersion.layout(columns, grouping: grouping)
         let original = try Statistics.observations(layout.data)
         let originalCenter = try Statistics.sampleCenter(original)
@@ -365,9 +378,73 @@ public enum NormalCapability {
             if let parameters { return parameters.transformed(x) }
             return lambda.map { TimeSeriesBoxCox.transforms(x, lambda: $0) } ?? x
         }
+        func transformedWidth(_ a: Double, _ b: Double, lower: Double, upper: Double) -> Distance {
+            let raw = distance(upper, lower)
+            // Preserve narrow intervals even when transformed endpoints round to the same value.
+            let d = b - a
+            let width: Double
+            if let lambda {
+                guard lambda != 1 else { return raw }
+                let ratio = d / a < 1 ? log1p(d / a) : log(b) - log(a)
+                if lambda != 0, abs(lambda * ratio) > 0.5 { return raw }
+                width = lambda == 0 ? ratio : max(abs(lower), abs(upper)) * -expm1(-abs(lambda) * ratio)
+            } else if let p = parameters {
+                let x = a - p.epsilon, y = b - p.epsilon
+                switch p.family {
+                case .lognormal: width = p.eta * log1p(d / x)
+                case .bounded:
+                    let end = p.epsilon + (p.lambda ?? 0)
+                    width = p.eta * (log1p(d / x) + log1p(d / (end - b)))
+                case .unbounded:
+                    let scale = p.lambda ?? 1
+                    let ratio = (d / 2) / (hypot(x, scale) / 2 + hypot(y, scale) / 2)
+                    guard ratio < 0.5 else { return raw }
+                    width = p.eta * (2 * atanh(ratio))
+                }
+            } else { return raw }
+            if width > 0, width.isFinite { return (0, width, 0) }
+            return raw
+        }
         let data = layout.data.map { $0.map(transform) }
-        let values = try Statistics.observations(data)
-        let (estimated, residual) = try parameters == nil && lambda == nil ? originalCenter : Statistics.sampleCenter(values)
+        let plotted = try Statistics.observations(data)
+        // Keep the displayed coordinates. For closely spaced data, estimate dispersion
+        // and distances from a common origin before the transform loses low bits.
+        let anchor = originalCenter.mean
+        let center = transform(anchor)
+        let close = original.allSatisfy { abs($0 - anchor) < 0.125 * abs(anchor) }
+        // A binary logarithm retains exact octave distances. All indices
+        // are dimensionless. Convert reported locations and scales back to ln.
+        let binaryLog = lambda == 0 && !close
+        let unit = binaryLog ? log(2.0) : 1.0
+        let logOrigin: Double
+        if binaryLog {
+            let location = try Statistics.center(plotted)
+            let nearest = plotted.indices.min { abs(plotted[$0] - location) < abs(plotted[$1] - location) }
+            logOrigin = original[nearest ?? 0]
+        } else { logOrigin = 1 }
+        func logDifference(_ x: Double, _ y: Double) -> Double {
+            if binaryLog {
+                let exponent = x.exponent - y.exponent
+                if x.significand == y.significand { return Double(exponent) }
+                if abs(exponent) > 1 { return Double(exponent) + log2(x.significand / y.significand) }
+            }
+            return TwoSampleEquivalence.Sample.logRatio(x, y) / unit
+        }
+        let difference: ((Double, Double) -> Double)? = lambda == 0 ? logDifference : nil
+        let offset = !binaryLog && (parameters != nil || (lambda != nil && lambda != 1)) && center.isFinite &&
+            (close || plotted.allSatisfy { abs($0 - center) < 0.125 * abs(center) })
+        func measured(_ x: Double) -> Double {
+            if binaryLog { return logDifference(x, logOrigin) }
+            let y = transform(x)
+            guard offset, y.isFinite else { return y }
+            return x < anchor ? -transformedWidth(x, anchor, lower: y, upper: center).high
+                              : transformedWidth(anchor, x, lower: center, upper: y).high
+        }
+        let values = offset || binaryLog ? original.map(measured) : plotted
+        let adjusted = offset ? transformedCenter(original, anchor: anchor, center: center,
+                                                  power: lambda, johnson: parameters) : nil
+        let (estimated, residual) = try parameters == nil && lambda == nil ? originalCenter
+            : adjusted ?? Statistics.sampleCenter(values)
         let meanResidual = options.historicalMean == nil ? residual : 0
         let mean = options.historicalMean ?? estimated
         let n = Double(count)
@@ -375,17 +452,33 @@ public enum NormalCapability {
         let transformedTarget = options.target.map(transform)
         guard parameters != nil || [transformedLower, transformedUpper, transformedTarget].allSatisfy({ $0?.isFinite ?? true })
         else { throw Statistics.rangeError }
-        let lower = options.lowerBoundary ? nil : transformedLower
-        let upper = options.upperBoundary ? nil : transformedUpper
+        let displayedMean = offset ? center + mean : (binaryLog ? log(logOrigin) + mean * unit : mean)
+        let lower = options.lowerBoundary ? nil : options.lower.map(measured)
+        let upper = options.upperBoundary ? nil : options.upper.map(measured)
+        let span: Distance? = try {
+            guard lower != nil, upper != nil, let l = transformedLower, let u = transformedUpper, l.isFinite, u.isFinite,
+                  let a = options.lower, let b = options.upper else { return nil }
+            if binaryLog { return (0, logDifference(b, a), 0) }
+            let width = transformedWidth(a, b, lower: l, upper: u)
+            guard width.high > 0 else { throw Statistics.rangeError }
+            return width
+        }()
         func model(sigma: Double, df: Double?, meanN: Double) throws -> Model {
             guard sigma > 0, sigma.isFinite else { throw SigmaError.invalid("Для расчёта пригодности требуется положительное σ.") }
-            let zl = lower.map { ((mean - $0) + meanResidual) / sigma }
-            let zu = upper.map { (($0 - mean) - meanResidual) / sigma }
+            func z(_ a: Double, _ b: Double, _ correction: Double) -> Double {
+                // A Johnson limit outside its domain deliberately maps to infinity.
+                guard a.isFinite, b.isFinite else { return a - b }
+                let parts = distance(a, b, correction)
+                return (try? index(parts, sigma: sigma, divisor: 1)) ?? (parts.high < 0 ? -.infinity : .infinity)
+            }
+            let zl = lower.map { z(mean, $0, meanResidual) }
+            let zu = upper.map { z($0, mean, -meanResidual) }
             let expected = Performance(below: zl.map { erfc($0 / sqrt(2)) / 2 }, above: zu.map { erfc($0 / sqrt(2)) / 2 })
+            let stableZ = tailBenchmark(zl, zu, total: expected.total, span: span, sigma: sigma)
             let half = options.tolerance / 2
             if let parameters, lower?.isInfinite == true || upper?.isInfinite == true {
-                let left = parameters.original(mean - half * sigma), center = parameters.original(mean)
-                let right = parameters.original(mean + half * sigma)
+                let left = parameters.original(displayedMean - half * sigma), center = parameters.original(displayedMean)
+                let right = parameters.original(displayedMean + half * sigma)
                 let l = lower == nil ? nil : options.lower, u = upper == nil ? nil : options.upper
                 let lowerIndex = l.flatMap { finite((center - $0) / (center - left)) }
                 let upperIndex = u.flatMap { finite(($0 - center) / (right - center)) }
@@ -395,18 +488,19 @@ public enum NormalCapability {
                              lower: lowerIndex, upper: upperIndex,
                              centered: [lowerIndex, upperIndex].compactMap { $0 }.min().map {
                                  Limits(estimate: $0, lower: nil, upper: nil)
-                             }, expected: expected)
+                             }, expected: expected, tailBenchmark: stableZ)
             }
-            let left = zl.flatMap { finite($0 / half) }, right = zu.flatMap { finite($0 / half) }
-            let width = lower.flatMap { l in upper.flatMap { finite(($0 - l) / sigma / options.tolerance) } }
+            let left = try lower.map { try index(distance(mean, $0, meanResidual), sigma: sigma, divisor: half) }
+            let right = try upper.map { try index(distance($0, mean, -meanResidual), sigma: sigma, divisor: half) }
+            let width = try span.map { try index($0, sigma: sigma, divisor: options.tolerance) }
             let centered = [left, right].compactMap { $0 }.min()
             let widthInterval = try width.map { try dispersionInterval($0, df: df, options: options) }
             let centeredInterval = centered.map { estimate -> Limits in
-                let variance = 1 / (half * half * meanN) + (df.map { estimate * estimate / (2 * $0) } ?? 0)
-                return meanInterval(estimate, variance: variance, options: options)
+                let standardError = hypot(1 / sqrt(meanN) / half, df.map { estimate / sqrt(2 * $0) } ?? 0)
+                return meanInterval(estimate, standardError: standardError, options: options)
             }
             return Model(sigma: sigma, degreesOfFreedom: df, spread: widthInterval, lower: left,
-                         upper: right, centered: centeredInterval, expected: expected)
+                         upper: right, centered: centeredInterval, expected: expected, tailBenchmark: stableZ)
         }
         let meanN = options.historicalMean == nil ? n : .infinity
         let within: Model?, overall: Model?
@@ -415,71 +509,244 @@ public enum NormalCapability {
             within = nil
             components = nil
         } else if let settings = options.betweenWithin {
-            let detail = try BetweenWithinCapability.estimate(layout, transform: transform, withinMethod: method,
-                                                              options: options, cancellation: cancellation)
+            let detail = try BetweenWithinCapability.estimate(layout, transform: measured, withinMethod: method,
+                                                              options: options, difference: difference, cancellation: cancellation)
             let estimatedBoth = options.historicalSigma == nil && settings.historicalBetween == nil
             let knownBoth = options.historicalSigma != nil && settings.historicalBetween != nil
-            let df = estimatedBoth ? try BetweenWithinCapability.degreesOfFreedom(layout, transform: transform,
+            let df = estimatedBoth ? try BetweenWithinCapability.degreesOfFreedom(layout, transform: measured,
                                                                                  mean: estimated, residual: residual,
                                                                                  cancellation: cancellation) : nil
             within = try model(sigma: detail.combined, df: df, meanN: df != nil || knownBoth ? meanN : .nan)
-            components = detail
+            components = binaryLog ? .init(within: detail.within * unit, between: detail.between * unit,
+                                            commonSize: detail.commonSize, groupsUsedBetween: detail.groupsUsedBetween) : detail
         } else if let sigma = options.historicalSigma {
             within = try model(sigma: sigma, df: nil, meanN: meanN)
             components = nil
         } else {
-            let fit = try NormalCapabilityDispersion.estimate(layout, transform: transform, method: method,
-                                                              options: options, cancellation: cancellation)
+            let fit = try NormalCapabilityDispersion.estimate(layout, transform: measured, method: method,
+                                                              options: options, difference: difference, cancellation: cancellation)
             within = try model(sigma: fit.sigma, df: fit.df, meanN: meanN)
             components = nil
         }
         if options.scope == .within { overall = nil }
         else {
             let df = n - 1
-            let sigma = sqrt(try Statistics.sampleVariance(values, center: estimated, residual: residual))
+            let sigma = try Statistics.sampleDeviation(values, center: estimated, residual: residual)
             overall = try model(sigma: options.overallCorrection ? sigma / Statistics.c4(degreesOfFreedom: df) : sigma,
                                 df: df, meanN: meanN)
         }
         let observed = Performance(below: options.lower.map { l in Double(original.count(where: { $0 < l })) / n },
                                    above: options.upper.map { u in Double(original.count(where: { $0 > u })) / n })
         let cpm: Limits?
-        let target = transformedTarget.flatMap(finite)
+        let target = options.target.map(measured).flatMap(finite)
         if !options.usesJohnson, let target, let overall {
-            let distance = [lower.map { target - $0 }, upper.map { $0 - target }].compactMap { $0 }.min()
-            let rms = sqrt(values.reduce(0) { $0 + pow(($1 - target) / sqrt(n), 2) })
-            guard rms.isFinite else { throw Statistics.rangeError }
+            let nearest = [lower.map { distance(target, $0) }, upper.map { distance($0, target) }]
+                .compactMap { $0 }.min(by: <)
+            let rms = NormalCapabilityDispersion.rootMeanSquare(values, around: target)
+            guard rms.isFinite, rms > 0 else { throw Statistics.rangeError }
             let offset = ((estimated - target) + residual) / overall.sigma
             let term = offset * offset
-            let df = n * (1 + term * term / (1 + 2 * term))
-            cpm = try distance.flatMap { finite($0 / rms / (options.tolerance / 2)) }.map {
-                try dispersionInterval($0, df: df.isFinite ? df : nil, options: options, nonnegativeOnly: false)
+            let adjustment = term < 1 ? term * term / (1 + 2 * term) : term / (2 + 1 / term)
+            let df = n * (1 + adjustment)
+            cpm = try nearest.map { try index($0, sigma: rms, divisor: options.tolerance / 2) }.map {
+                try dispersionInterval($0, df: df, options: options, nonnegativeOnly: false)
             }
         } else { cpm = nil }
-        let centered: Double?
-        if target == nil, let lower, let upper {
-            centered = upper / 2 - lower / 2
-        } else {
+        let corrected = try within.flatMap { model -> Double? in
+            if target == nil, span != nil { return model.spread?.estimate }
             let aim = target ?? (options.betweenWithin == nil ? mean : estimated)
             let adjustment = target != nil ? 0 : (options.betweenWithin == nil ? meanResidual : residual)
-            centered = [lower.map { (aim - $0) + adjustment }, upper.map { ($0 - aim) - adjustment }].compactMap { $0 }.min()
+            let nearest = [lower.map { distance(aim, $0, adjustment) }, upper.map { distance($0, aim, -adjustment) }]
+                .compactMap { $0 }.min(by: <)
+            return try nearest.map { try index($0, sigma: model.sigma, divisor: options.tolerance / 2) }
         }
-        let corrected = within.flatMap { model in centered.flatMap { finite($0 / model.sigma / (options.tolerance / 2)) } }
         try cancellation()
         let bins = try HistogramAnalysis.automaticHistogram(data)
         let sixpack = try options.sixpack.map {
-            try CapabilitySixpack.fit(layout: layout, transformed: values, transform: transform,
+            try CapabilitySixpack.fit(layout: layout, transformed: plotted, transform: transform,
                                       capability: options, options: $0, cancellation: cancellation)
         }
         let probability = try probabilityPlot && options.showGraph
-            ? NormalProbabilityPlot.fit(sorted: values.sorted(), medianRank: true, cancellation: cancellation) : nil
+            ? NormalProbabilityPlot.fit(sorted: plotted.sorted(), medianRank: true, cancellation: cancellation) : nil
+        func reported(_ model: Model?, combined: Double? = nil) -> Model? {
+            guard binaryLog, let m = model else { return model }
+            return Model(sigma: combined ?? m.sigma * unit, degreesOfFreedom: m.degreesOfFreedom, spread: m.spread,
+                         lower: m.lower, upper: m.upper, centered: m.centered, expected: m.expected,
+                         tailBenchmark: m.tailBenchmark)
+        }
         let result = Result(options: options, inputs: columns.map(\.name), count: count,
                             missing: layout.data.count - count, subgroups: layout.groups.count(where: { !$0.isEmpty }),
-                            sampleMean: originalCenter.mean, mean: mean, within: within, overall: overall,
+                            sampleMean: originalCenter.mean, mean: displayedMean, within: reported(within, combined: components?.combined), overall: reported(overall),
                             observed: observed, cpm: cpm, ccpk: corrected, estimator: method, lambda: lambda, johnson: johnson,
                             components: components, sixpack: sixpack,
                             plotLower: transformedLower.flatMap(finite), plotUpper: transformedUpper.flatMap(finite),
-                            plotTarget: target, bins: bins, probability: probability)
+                            plotTarget: transformedTarget.flatMap(finite), bins: bins, probability: probability)
         try result.validate()
+        return result
+    }
+
+    // Mean of transformed offsets about a. For very close measurements the
+    // linear terms may cancel, so sum each power before applying its coefficient.
+    private static func transformedCenter(_ data: [Double], anchor a: Double, center: Double,
+                                          power: Double?, johnson: JohnsonTransformation.Parameters?)
+        -> (Double, Double)? {
+        let scale, factor: Double
+        var coefficients = [1.0]
+        if power == 2 {
+            // (a+d)² - a² = 2ad + d². A binary scale preserves exact cancellation.
+            scale = a.binade
+            factor = scale * scale
+            coefficients = [2 * a.significand, 1]
+        } else if let power {
+            scale = a
+            factor = power == 0 ? 1 : abs(center) * abs(power)
+            for k in 1...6 {
+                coefficients.append(coefficients[k-1] * (power - Double(k)) / Double(k+1))
+            }
+        } else if let p = johnson {
+            let x = a - p.epsilon
+            factor = p.eta
+            if p.family == .unbounded {
+                // Integrate (1 + 2wt + t²)^(-1/2) using the Legendre recurrence.
+                scale = hypot(x, p.lambda ?? 1)
+                let w = x / scale
+                var previous = 0.0, current = 1.0
+                for i in 1...6 {
+                    let k = Double(i)
+                    (previous, current) = (current, (-(2*k-1)*w*current - (k-1)*previous)/k)
+                    coefficients.append(current / (k+1))
+                }
+            } else {
+                // log(1 + d/x), minus log(1 - d/y) for the bounded family.
+                let y = p.family == .bounded ? p.epsilon + (p.lambda ?? 0) - a : Double.infinity
+                scale = min(x, y)
+                coefficients = []
+                var left = -1.0, right = 1.0
+                for k in 1...7 {
+                    left *= -scale/x
+                    right *= scale/y
+                    coefficients.append((left + right) / Double(k))
+                }
+            }
+        } else { return nil }
+        guard scale > 0, scale.isFinite, factor.isNormal,
+              data.allSatisfy({ abs($0 - a) <= 1e-5 * scale }) else { return nil }
+
+        // Divide by a power of two before averaging. A half-ulp displacement
+        // can be too small to represent in the original measurement units.
+        let unit = scale.binade
+        var moments = Array(repeating: Statistics.Expansion(), count: coefficients.count)
+        for x in data {
+            let t = (x - a) / unit
+            var term = 1.0
+            for i in coefficients.indices {
+                if coefficients[i] != 0 { moments[i].addProduct(term, t) }
+                term *= t
+            }
+        }
+        var sum = Statistics.Expansion()
+        var normalization = 1.0
+        for i in coefficients.indices {
+            normalization *= unit / scale
+            let weight = coefficients[i] * normalization
+            for part in moments[i].parts { sum.addProduct(part, weight) }
+        }
+        let mean = (sum.parts.reduce(0, +) / Double(data.count)) * factor
+        guard mean.isFinite else { return nil }
+        return (mean, 0)
+    }
+
+    // Z.Bench = Φ⁻¹(P(in spec)). Use the nearer endpoint directly for a single limit.
+    // With two limits only replace the ordinary quantile if a tail loses precision.
+    private static func tailBenchmark(_ left: Double?, _ right: Double?, total: Double?,
+                                      span: Distance?, sigma: Double) -> Double? {
+        guard let left, let right, let total else { return (left ?? right).flatMap(finite) }
+        let near = min(left, right), far = max(left, right)
+        guard near.isFinite else { return nil }
+        if !far.isFinite { return near }
+        if abs(total - 0.5) < 1e-5 {
+            // Invert the centered area without first adding a small tail to 1/2.
+            // Next term is 7 t^5 / 120 and |t| < 2.51e-5 here.
+            let t = sqrt(Double.pi / 2) * (erf(near / sqrt(2)) - erfc(far / sqrt(2)))
+            return t + t * t * t / 6
+        }
+        let outside = total < Double.leastNormalMagnitude
+        guard outside || total > 0.99 else { return nil }
+        let logArea: Double
+        if outside {
+            let first = Statistics.logNormalCDF(-near)
+            logArea = first + log1p(exp(Statistics.logNormalCDF(-far) - first))
+        } else {
+            // Difference of two CDFs. For very narrow intervals integrate the
+            // density about the midpoint through the quadratic term.
+            guard let span else { return nil }
+            let width = span.high / sigma * (span.shift == 0 ? 1 : 4)
+            if width * max(1, abs(near)) < 0.001 {
+                let mid = width / 2 - near
+                let logWidth = log(span.high) - log(sigma) + Double(abs(span.shift)) * log(2.0)
+                let delta = mid * width
+                logArea = logWidth - mid * mid / 2 - log(2 * Double.pi) / 2
+                    + log1p((delta * delta - width * width) / 24)
+            } else {
+                let first = Statistics.logNormalCDF(near)
+                // The two standardized endpoints can each lose more than the interval width.
+                let opposite = near < 0 && width.isFinite ? near - width : -far
+                logArea = first + log(-expm1(Statistics.logNormalCDF(opposite) - first))
+            }
+        }
+        guard logArea.isFinite else { return near }
+        if !outside, logArea >= log(Double.leastNormalMagnitude) { return Statistics.normalQuantile(exp(logArea)) }
+        // The inverse is representable even when the probability underflows.
+        var lo = 0.0, hi = sqrt(-logArea) * sqrt(2.0)
+        while lo.nextUp < hi {
+            let mid = (lo + hi) / 2
+            if Statistics.logNormalCDF(-mid) > logArea { lo = mid } else { hi = mid }
+        }
+        return outside ? hi : -hi
+    }
+
+    // Keep the low part of a limit difference, including any correction to the mean.
+    // A signed shift orders overflowing differences outside the finite range,
+    // so the nearest specification can still be selected by tuple comparison.
+    typealias Distance = (shift: Int, high: Double, low: Double)
+
+    static func distance(_ a: Double, _ b: Double, _ correction: Double = 0) -> Distance {
+        let (high, low) = Statistics.sumParts([a, -b, correction])
+        let (value, tail) = Statistics.sumParts([high, low])
+        if value.isFinite { return (0, value, tail) }
+        let (scaled, remainder) = Statistics.sumParts([a / 4, -b / 4, correction / 4])
+        let (part, extra) = Statistics.sumParts([scaled, remainder])
+        return (part < 0 ? -2 : 2, part, extra)
+    }
+
+    // Normalize before multiplying so an intermediate product cannot overflow.
+    // Keep its low part when dividing: (0.03 / 0.01) / 3 rounds to 1 instead of 1.nextDown.
+    static func index(_ parts: Distance, sigma: Double, divisor: Double) throws -> Double {
+        let (shift, distance, tail) = parts
+        guard distance.isFinite, sigma.isFinite, sigma > 0, divisor.isFinite, divisor > 0 else {
+            throw Statistics.rangeError
+        }
+        if distance == 0 { return distance }
+        let denominator = sigma.significand * divisor.significand
+        let low = (-denominator).addingProduct(sigma.significand, divisor.significand)
+        let quotient = distance.significand / denominator
+        let correction = tail / distance.binade
+        let remainder = distance.significand.addingProduct(-quotient, denominator) - quotient * low + correction
+        let exponent = distance.exponent + abs(shift) - sigma.exponent - divisor.exponent
+        let rounded = quotient + remainder / denominator
+        if exponent + rounded.exponent < Double.leastNormalMagnitude.exponent {
+            // A second rounding to the subnormal grid can land on a false midpoint.
+            let units = Double(sign: .plus, exponent: exponent - Double.leastNonzeroMagnitude.exponent,
+                               significand: rounded)
+            let residual = distance.significand.addingProduct(-rounded, denominator) - rounded * low + correction
+            let halfway = units - units.rounded(.down) == 0.5
+            let rule: FloatingPointRoundingRule = halfway && residual != 0
+                ? (residual < 0 ? .down : .up) : .toNearestOrEven
+            let magnitude = units.rounded(rule) * Double.leastNonzeroMagnitude
+            return distance.sign == .minus ? -magnitude : magnitude
+        }
+        let result = Double(sign: distance.sign, exponent: exponent, significand: rounded)
+        guard result.isFinite else { throw Statistics.rangeError }
         return result
     }
 
@@ -491,19 +758,23 @@ public enum NormalCapability {
         }
         let alpha = 1 - options.confidenceLevel
         let tail = options.confidence == .two ? alpha / 2 : alpha
-        let lowerTail = estimate >= 0 ? tail : 1 - tail
-        let lower = estimate * sqrt(try ChiSquare.quantile(lowerTail, df: df) / df)
-        let upper = options.confidence == .two ? estimate * sqrt(try ChiSquare.quantile(1 - lowerTail, df: df) / df) : nil
+        // For an unrepresentably large Cpm df, both quantile ratios round to 1.
+        if df == .infinity {
+            return Limits(estimate: estimate, lower: estimate, upper: options.confidence == .two ? estimate : nil)
+        }
+        let lower = estimate * sqrt(try ChiSquare.quantile(tail, df: df, upperTail: estimate < 0) / df)
+        let upper = options.confidence == .two
+            ? estimate * sqrt(try ChiSquare.quantile(tail, df: df, upperTail: estimate >= 0) / df) : nil
         return Limits(estimate: estimate, lower: lower, upper: upper)
     }
 
-    private static func meanInterval(_ estimate: Double, variance: Double, options: Options) -> Limits {
-        guard options.confidence != .none, variance.isFinite, variance > 0 else {
+    private static func meanInterval(_ estimate: Double, standardError: Double, options: Options) -> Limits {
+        guard options.confidence != .none, standardError.isFinite, standardError > 0 else {
             return Limits(estimate: estimate, lower: nil, upper: nil)
         }
         let alpha = 1 - options.confidenceLevel
         let multiplier = -Statistics.normalQuantile(options.confidence == .two ? alpha / 2 : alpha)
-        let margin = multiplier * sqrt(variance)
+        let margin = multiplier * standardError
         return Limits(estimate: estimate, lower: finite(estimate - margin),
                       upper: options.confidence == .two ? finite(estimate + margin) : nil)
     }

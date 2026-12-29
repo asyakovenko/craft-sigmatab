@@ -2,6 +2,44 @@ import XCTest
 @testable import SigmaCore
 
 final class BinaryLogisticTests: XCTestCase {
+    func testStepwiseUsesCenteredScoreOnBothSidesOfEntryThreshold() throws {
+        for (n, a, b, count) in [(1_000_000_000, 204104460, 204139789, 1),
+                                 (2_000_000_000, 473332157, 473384845, 0)] {
+            let csv = "X,Y,N\n0,\(a),\(n)\n1,\(b),\(n)"
+            let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Stepwise")
+            let command = "GZLM;\nBINOMIAL;\nRESPONSE C2 C3;\nCONTINUOUS C1;\nSTEPWISE;\nAENTER 0.05."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.reports.first?.binaryLogistic?.model.predictors.count, count)
+        }
+    }
+
+    func testLargeFrequencyPearsonAtItsMean() throws {
+        func col(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let fit = try BinaryLogistic.fit(response: col("C1", [1, 0, 1, 0]),
+            frequency: col("C2", [689993, 1310007, 691857, 1308143]), predictors: [col("C3", [0, 0, 1, 1])])
+        let pearson = fit.goodnessOfFit[1]
+        XCTAssertEqual(pearson.df, 3_999_998)
+        XCTAssertEqual(pearson.statistic, 4_000_000, accuracy: 1e-7)
+        XCTAssertEqual(pearson.p, 0.4996238736224611, accuracy: 1e-10)
+    }
+
+    func testGroupedLogitWaldAtDecisionBoundary() throws {
+        // The odds ratio is (c*b)/(a*d) with SE(log OR)² = 1/a + 1/b + 1/c + 1/d.
+        let csv = "X,Events,Trials\n0,140588463,1000000000\n1,140618932,1000000000"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Logit")
+        let command = "GZLM;\nBINOMIAL;\nRESPONSE C2 C3;\nCONTINUOUS C1;\nTERMS C1."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let fit = try XCTUnwrap(result.reports.first?.binaryLogistic)
+        for p in [fit.coefficients[1].p, fit.tests[0].p] {
+            XCTAssertEqual(p, 0.04999999999986226, accuracy: 2e-14)
+            XCTAssertLessThan(p, 0.05)
+        }
+    }
+
     func testCerealPurchaseMatchesPublishedFit() throws {
         let workbook = try sample("CerealPurchase")
         let sheet = workbook.sheets[0]

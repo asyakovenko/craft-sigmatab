@@ -51,13 +51,14 @@ public struct TTestPlots: Codable, Equatable, Sendable {
         }
         let series = try samples.map { sample -> Sample in
             let values = try Statistics.observations(sample.values)
-            let mean = try Statistics.center(values)
-            let variance = try Statistics.sampleVariance(values, center: mean)
+            let (mean, residual) = try Statistics.sampleCenter(values)
+            let sd = try Statistics.sampleDeviation(values, center: mean, residual: residual)
             let tail = alternative == .twoSided ? (1 - confidence) / 2 : 1 - confidence
-            let margin = try StudentT.inverseSurvival(tail, df: Double(values.count - 1)) * sqrt(variance / Double(values.count))
+            let critical = try StudentT.inverseSurvival(tail, df: Double(values.count - 1))
+            let se = sd / sqrt(Double(values.count))
             return try Sample(label: sample.label, values: values, mean: mean,
-                              lower: alternative == .less ? nil : mean - margin,
-                              upper: alternative == .greater ? nil : mean + margin, kinds: kinds)
+                              lower: alternative == .less ? nil : Statistics.confidenceLimit(mean, residual: residual, multiple: -critical, se: se),
+                              upper: alternative == .greater ? nil : Statistics.confidenceLimit(mean, residual: residual, multiple: critical, se: se), kinds: kinds)
         }
         let plots = Self(kinds: kinds, samples: series, confidence: confidence, reference: nil)
         try plots.validate()
@@ -114,9 +115,9 @@ public struct TTestPlots: Codable, Equatable, Sendable {
             }
             domain += [sample.values.min(), sample.values.max(), sample.lower, sample.upper].compactMap { $0 }
         }
-        guard let minimum = domain.min(), let maximum = domain.max(), (maximum - minimum).isFinite else {
-            throw Statistics.rangeError
-        }
+        // A finite H₀ and all observations can be farther apart than Double.max.
+        // TTestPlotsView normalizes just the chart coordinates in this case.
+        guard !domain.isEmpty, domain.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
     }
 
     /// The report already renders these imported snapshots using the annotated t-test plots.

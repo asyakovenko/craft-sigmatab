@@ -238,6 +238,10 @@ public enum MinitabProjectWriting {
         var modelMembers = project.workbook.minitabDOEModelRegistry?.members ?? [:]
         var listing = savedMetadata.registry?.listing ?? ["Items": modelPlaceholders]
         var importedWorksheetModels = Set<UUID>()
+        var nativeModels = Set<UUID>()
+        var missingLinear = false
+        var supplementalGeneralized = false
+        var unsupportedFactorial = false
         var variability: [UUID: [String: Any]] = [:]
         var members: [(String, Data)] = []
         var graphBlobs: [String: Data] = [:]
@@ -281,7 +285,10 @@ public enum MinitabProjectWriting {
             links.append(MinitabWorksheetWriting.metadataLink(sheet, uri: uri, identifier: identifier))
             documents.append((uri + ".json", try MinitabWorksheetWriting.document(sheet, identifier: identifier, uri: uri,
                                                                                    runs: project.runs,
-                                                                                   columnIDs: columns, manualFormulas: project.workbook.usesManualFormulas) { run, record in
+                                                                                   columnIDs: columns, manualFormulas: project.workbook.usesManualFormulas,
+                                                                                   linkedDOEModels: savedMetadata.registry?.nativeRuns ?? [],
+                                                                                   onUnsupportedFactorial: { unsupportedFactorial = true }) { run, record in
+                nativeModels.insert(run.id)
                 if run.minitabLinearRegressionRecord != nil || run.minitabGeneralizedRecord != nil || run.minitabResponseSurfaceRecord != nil {
                     importedWorksheetModels.insert(run.id)
                 }
@@ -300,6 +307,15 @@ public enum MinitabProjectWriting {
         for run in project.runs {
             // Registered models reappear as results when their worksheet models are read.
             if savedMetadata.registry?.nativeRuns.contains(run.id) == true || importedWorksheetModels.contains(run.id) { continue }
+            let hasNativeModel = nativeModels.contains(run.id)
+            if !hasNativeModel, run.regression != nil || run.storedLinearRegression != nil,
+               run.automaticRegressionObjectID == nil, run.multipleRegressionObjectID == nil,
+               ResponseSurfaceAnalysis.Report(run) == nil, !project.isOutdated(run) {
+                missingLinear = true
+            }
+            let supplementalFit = hasNativeModel || run.automaticClassificationModel != nil
+                ? nil : StoredGeneralizedModel.forReport(run)
+            if supplementalFit != nil, !project.isOutdated(run) { supplementalGeneralized = true }
             let useSummary = !legacyGraphLinks && MinitabProjectOutput.GraphSummary.command(run) != nil
             let linked = run.minitabGraphCommand?.members.keys.contains { $0.hasSuffix("/graph.json") } == true
             if let saved = run.minitabGraphCommand, let info = metadata[saved.prefix], !(useSummary && linked) {
@@ -358,6 +374,7 @@ public enum MinitabProjectWriting {
             try appendReport(run.oneSampleNonparametric)
             try appendReport(run.rankTest)
             try appendReport(run.friedman)
+            try appendReport(supplementalFit)
             try appendReport(run.generalizedPrediction)
             try appendReport(run.mixedPrediction)
             try appendReport(run.typeOneGage)
@@ -391,11 +408,14 @@ public enum MinitabProjectWriting {
             let rareEventCharts = run.controlCharts?.filter { $0.kind == .g || $0.kind == .t } ?? []
             let tSettings = TTestReport.exportSettings(run)
             let metricHeaders = ["Показатель", "Значение"]
-            let needsMetricTable = tSettings != nil || rareEventCharts.contains { $0.kind == .t }
+            let chartSummary = run.controlCharts != nil && run.metrics.count >= 2
+                && ControlChartTables.usesSummary(run.minitabCommandLines ?? [])
+            let metricTitle = chartSummary ? ControlChartTables.summaryTitle : nil
+            let needsMetricTable = chartSummary || tSettings != nil || rareEventCharts.contains { $0.kind == .t }
             if !run.metrics.isEmpty, reportTables == nil || (needsMetricTable && !tables.contains(where: {
-                $0.section == nil && $0.title == nil && $0.headers == metricHeaders
+                $0.section == nil && $0.title == metricTitle && $0.headers == metricHeaders
             })) {
-                tables.append(.init(section: nil, title: nil, headers: metricHeaders,
+                tables.append(.init(section: nil, title: metricTitle, headers: metricHeaders,
                                     rows: run.metrics.map { [.text($0.name), .number($0.value)] }))
             }
             if !rareEventCharts.isEmpty {
@@ -414,6 +434,7 @@ public enum MinitabProjectWriting {
             if let settings = TwoProportions.exportSettings(run) { tables.append(settings) }
             if let settings = OneProportion.exportSettings(run) { tables.append(settings) }
             if let settings = OneVariance.exportSettings(run) { tables.append(settings) }
+            if let settings = OneSampleZ.exportSettings(run) { tables.append(settings) }
             if let settings = TwoVariances.exportSettings(run) { tables.append(settings) }
             if let tSettings { tables.append(tSettings) }
             let stratifiedSeries = useSummary ? nil : run.timeSeriesPlot.flatMap { MinitabTimeSeriesWriting.usesSnapshot($0) ? $0 : nil }
@@ -641,7 +662,7 @@ public enum MinitabProjectWriting {
             var snapshots = try reportSnapshots(run, outdated: outdated, individualPlotRows: individualPlotRows,
                                                 arima: arima, stratifiedSeries: stratifiedSeries,
                                                 binarySnapshotKey: binarySnapshotKey, diagnosticSnapshots: diagnosticSnapshots,
-                                                reliability: reliability, treeBudget: treeBudget)
+                                                reliability: reliability, supplementalFit: supplementalFit, treeBudget: treeBudget)
             if let summary {
                 snapshots[MinitabProjectOutput.ExtraKey.graphSummary.rawValue] =
                     try MinitabProjectOutput.Snapshot(result: summary, historical: outdated).encodedText()
@@ -732,7 +753,17 @@ public enum MinitabProjectWriting {
         let warning = omittedReports > 0
             ? "Результатов без отдельного отчёта в MPX — \(omittedReports). Чтобы сохранить все результаты, сохраните проект в формате .sigmatab."
             : nil
-        let warnings = [warning, MinitabWorksheetWriting.emptyTextWarning(for: sheets)].compactMap { $0 }
+        let modelWarning = unsupportedFactorial
+            ? "Последняя модель факторного плана с весами или оценкой MLE недоступна для прогноза в Minitab. В MPX может остаться прежняя модель из исходного отчёта. Для прогноза сохраните проект в .sigmatab."
+            : nil
+        let predictionWarning = supplementalGeneralized
+            ? "Для части моделей логистической или пуассоновской регрессии прогноз из MPX доступен только в Craft SigmaTab. Для работы в Minitab повторите анализ."
+            : nil
+        let linearWarning = missingLinear
+            ? "В MPX войдут не все линейные модели. Чтобы повторить прогноз по этим расчётам, сохраните проект в .sigmatab."
+            : nil
+        let warnings = [warning, modelWarning, predictionWarning, linearWarning,
+                        MinitabWorksheetWriting.emptyTextWarning(for: sheets)].compactMap { $0 }
         return (data, warnings.isEmpty ? nil : warnings.joined(separator: " "))
     }
 
@@ -862,7 +893,8 @@ public enum MinitabProjectWriting {
         individualPlotRows: [String: MinitabProjectGraph.IndividualValuePlot.SourceRows],
         arima: MinitabProjectOutput.ARIMASnapshot?, stratifiedSeries: TimeSeriesPlot.Result?,
         binarySnapshotKey: MinitabProjectOutput.ExtraKey?, diagnosticSnapshots: [MinitabProjectGraph]?,
-        reliability: MinitabProjectOutput.ReliabilitySnapshot?, treeBudget: BoostingTreeArchive.Budget
+        reliability: MinitabProjectOutput.ReliabilitySnapshot?, supplementalFit: StoredGeneralizedModel?,
+        treeBudget: BoostingTreeArchive.Budget
     ) throws -> [String: String] {
         // Keep the statistical snapshots alongside the standard Minitab output.
         var snapshots: [String: String] = [:]
@@ -983,6 +1015,7 @@ public enum MinitabProjectWriting {
         try storeReport(run.oneSampleNonparametric, key: .oneSample)
         try storeReport(run.rankTest, key: .rankTest)
         try storeReport(run.friedman, key: .friedman)
+        if !outdated { try storeReport(supplementalFit, key: .generalizedModel) }
         try storeReport(run.generalizedPrediction, key: .batchPrediction)
         try storeReport(run.mixedPrediction, key: .mixedPrediction)
         try storeReport(run.typeOneGage, key: .typeOneGage)

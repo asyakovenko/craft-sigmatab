@@ -19,7 +19,7 @@ enum EqualVariances {
     }
 
     struct Options {
-        var confidence = 0.95
+        var alpha = Decimal(5) / 100
         var normal = false
         var tables = Set(Table.allCases)
         var plots = Set<Plot>()
@@ -41,17 +41,16 @@ enum EqualVariances {
     static func fit(_ samples: [OneVariance.Sample], levels: [[Cell]], factors: [String], axis: String,
                     sheet: Worksheet, columns: [String], command: [String], options: Options,
                     cancellation: () throws -> Void) throws -> Result {
-        guard samples.count >= 2, samples.allSatisfy({ $0.count >= 2 && $0.variance.isFinite && $0.variance > 0 }) else {
+        guard samples.count >= 2, samples.allSatisfy({ $0.count >= 2 && $0.deviation.isFinite && $0.deviation > 0 }) else {
             throw SigmaError.invalid("Нужны как минимум две группы с положительной дисперсией и двумя наблюдениями в каждой.")
         }
-        guard options.confidence > 0, options.confidence < 1 else {
+        guard let alpha = Double(options.alpha.description), alpha > 0, alpha < 1,
+              let confidence = Double((1 - options.alpha).description), confidence > 0, confidence < 1 else {
             throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.")
         }
-        let alpha = 1 - options.confidence
         let counts = samples.map { Double($0.count) }
-        let variances = samples.map(\.variance)
-        let deviations = variances.map(sqrt)
-        let logs = variances.map(log)
+        let deviations = samples.map(\.deviation)
+        let logs = samples.map(\.logVariance)
         let dfs = counts.map { $0 - 1 }
         let totalDF = dfs.reduce(0, +)
         let groupDF = Double(samples.count - 1)
@@ -76,22 +75,17 @@ enum EqualVariances {
                 return (sd * sqrt(df / upper), sd * sqrt(df / lower))
             }
             if samples.count == 2 {
-                let test = try TwoVariances.fTest(samples[0], samples[1], ratio: variances[0] / variances[1], options: .init())
+                let test = try TwoVariances.fTest(samples[0], samples[1], ratio: samples[0].varianceRatio(to: samples[1]),
+                                                   options: .init())
                 tests = [(test.name, test.statistic, test.df1, test.df2, test.p)]
             } else {
-                let peak = logs.max()!
-                let shifted = logs.map { $0 - peak }
-                let logPooled = log(zip(dfs, shifted).reduce(0) { $0 + ($1.0 / totalDF) * exp($1.1) })
-                let logRatio = zip(dfs, shifted).reduce(0) { $0 + $1.0 * (logPooled - $1.1) }
-                let correction = 1 + (dfs.reduce(0) { $0 + 1 / $1 } - 1 / totalDF) / (3 * groupDF)
-                let statistic = max(0, logRatio / correction)
-                tests = [("Бартлетт", statistic, groupDF, nil, try ChiSquare.survival(statistic, df: samples.count - 1))]
+                tests = [try bartlett(samples, alpha: options.alpha, cancellation: cancellation)]
             }
             stored[.normalP] = [vector("p-value · нормальный критерий", [cell(tests[0].p)])]
         } else {
-            let gamma = try zip(observations, variances).map { values, variance in
+            let gamma = try samples.map { sample in
                 try cancellation()
-                return try TwoVariances.kurtosis(values, variance: variance)
+                return try TwoVariances.kurtosis(sample)
             }
             let critical = -Statistics.normalQuantile(tail)
             bonferroni = zip(deviations.indices, deviations).map { index, sd in
@@ -105,14 +99,15 @@ enum EqualVariances {
             let multiple = try multipleComparisons(samples, counts: counts, logs: logs, deviations: deviations,
                                                    gamma: gamma, alpha: alpha, cancellation: cancellation)
             comparisons = multiple.limits
-            let levene = try levene(observations, counts: counts, groupDF: groupDF, totalDF: totalDF, cancellation: cancellation)
+            let levene = try levene(observations, scale: deviations.max()!.binade, counts: counts,
+                                    groupDF: groupDF, totalDF: totalDF, alpha: options.alpha, cancellation: cancellation)
             tests = [("Множественные сравнения", nil, nil, nil, multiple.p), levene]
             stored[.comparison] = storeLimits(comparisons, "Интервал множественного сравнения")
             stored[.multipleP] = [vector("p-value · множественные сравнения", [cell(multiple.p)])]
             stored[.leveneP] = [vector("p-value · Левен", [cell(levene.p)])]
         }
         stored[.deviations] = [vector("Стандартное отклонение", deviations.map(Cell.number))]
-        stored[.variances] = [vector("Дисперсия", variances.map(Cell.number))]
+        stored[.variances] = [vector("Дисперсия", samples.map(\.varianceCell))]
         stored[.bonferroni] = storeLimits(bonferroni, "Интервал Бонферрони")
 
         var tables: [MinitabProjectTable] = []
@@ -135,7 +130,7 @@ enum EqualVariances {
         }
         var run = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
                               inputs: columns.compactMap { id in sheet.columns.first(where: { $0.id == id })?.name },
-                              parameters: [], metrics: [])
+                              parameters: OneVariance.Sample.warnings(samples), metrics: [])
         run.minitabTables = tables
         run.minitabCommandLines = command
         run.minitabSourceColumns = columns
@@ -145,7 +140,7 @@ enum EqualVariances {
             let limits = options.normal ? bonferroni : comparisons
             let groups = samples.indices.map { i -> MinitabProjectGraph.IndividualValuePlot.Group in
                 let interval = MinitabProjectGraph.ConfidenceInterval(lower: cell(limits[i].lower).number,
-                                    upper: cell(limits[i].upper).number, level: options.confidence)
+                                    upper: cell(limits[i].upper).number, level: confidence)
                 return .init(label: samples[i].label, values: [deviations[i]], mean: deviations[i],
                              confidenceInterval: interval.isValid ? interval : nil)
             }
@@ -172,6 +167,325 @@ enum EqualVariances {
         return .init(run: run, stored: stored)
     }
 
+    static func scaled(_ value: Decimal, by exponent: Int) -> Decimal {
+        // Negative powers evaluated directly can lose the low bits.
+        let power = pow(Decimal(2), abs(exponent))
+        return exponent < 0 ? value / power : value * power
+    }
+
+    private static func decimal(_ total: Statistics.Expansion) -> Decimal {
+        var result = Decimal(0)
+        // The scaled sums of squares are at least of order one. Parts
+        // below 2^-160 cannot affect even the 38-digit Decimal result.
+        for part in total.parts.reversed() { result += decimal(part) }
+        return result
+    }
+
+    static func decimal(_ part: Double) -> Decimal {
+        guard part.exponent >= -160 else { return 0 }
+        let significand = Decimal(Int64(part.significand * 0x1p52))
+        let value = scaled(significand, by: part.exponent - 52)
+        return part < 0 ? -value : value
+    }
+
+    static let pi = Decimal(string: "3.141592653589793238462643383279502884", locale: Locale(identifier: "en_US_POSIX"))!
+    private static let ln2 = Decimal(string: "0.693147180559945309417232121458176568", locale: Locale(identifier: "en_US_POSIX"))!
+
+    private static func logarithm(_ value: Decimal, shift: Int, subtractLinear: Bool = false) throws -> Decimal {
+        guard !value.isNaN, value > 0 else { throw Statistics.rangeError }
+        var x = value, exponent = shift
+        while x > 1.5 { x /= 2; exponent += 1 }
+        while x < 0.75 { x *= 2; exponent -= 1 }
+        // log(x) = 2 atanh(u), |u| <= 1/5 after range reduction.
+        let u = (x - 1) / (x + 1), square = u * u
+        // Horner form avoids raising a tiny u to powers beyond the
+        // Decimal exponent range. Only the leading term survives then.
+        var sum = Decimal(0)
+        if square > Decimal(sign: .plus, exponent: -36, significand: 1) {
+            for odd in stride(from: 55, through: 3, by: -2) {
+                sum = 1 / Decimal(odd) + square * sum
+            }
+            sum = square * (u * sum)
+        }
+        // For t near one the linear term in log(t) cancels from the
+        // weighted sum. Evaluate log(t) - (t - 1) starting at u².
+        if subtractLinear && exponent == 0 { return 2 * (sum - square / (1 - u)) }
+        let log = Decimal(exponent) * ln2 + 2 * (u + sum)
+        if !subtractLinear { return log }
+        let t = exponent < -192 ? 0 : scaled(x, by: exponent)
+        return log - (t - 1)
+    }
+
+    static func exponential(_ logFactor: Decimal) -> Decimal {
+        var x = logFactor, halvings = 0
+        while x < -0.5 { x /= 2; halvings += 1 }
+        var factor = Decimal(1), term = factor
+        for i in 1...36 {
+            term *= x / Decimal(i)
+            let next = factor + term
+            if next == factor { break }
+            factor = next
+        }
+        for _ in 0..<halvings { factor *= factor }
+        return factor
+    }
+
+    static func probability(_ tail: Decimal, alpha: Decimal) throws -> Double {
+        guard let rounded = Double(tail.description), (0...1).contains(rounded) else { throw Statistics.rangeError }
+        // A strict rejection must not become equality in a binary64 cell.
+        return rounded == Double(alpha.description) && tail < alpha ? rounded.nextDown : rounded
+    }
+
+    // Scale by a power of two per group. Only the short expansions of the
+    // totals need Decimal precision, not the individual observations.
+    static func sumOfSquares(_ sample: OneVariance.Sample, cancellation: () throws -> Void) throws -> Decimal {
+        let scale = sample.deviation.binade
+        var sum = Statistics.Expansion(), squares = Statistics.Expansion()
+        guard let values = sample.observations, let first = values.first else {
+            // Summarised samples already supply the variance or its root.
+            if !sample.suppliedDeviation, let variance = sample.variance {
+                squares.add(variance / scale / scale)
+            } else {
+                squares.addProduct(sample.deviation / scale, sample.deviation / scale)
+            }
+            return decimal(squares) * Decimal(sample.count - 1)
+        }
+        let origin = first / scale
+        for (i, observation) in values.enumerated() {
+            if i.isMultiple(of: 1024) { try cancellation() }
+            let x = observation / scale
+            let high = x - origin
+            let low = abs(x) > abs(origin) ? (x - high) - origin : (-origin - high) + x
+            sum.add(high)
+            squares.addProduct(high, high)
+            if low != 0 {
+                sum.add(low)
+                squares.addProduct(2 * high, low)
+                squares.addProduct(low, low)
+            }
+        }
+        let total = decimal(sum)
+        return decimal(squares) - total * total / Decimal(sample.count)
+    }
+
+    private static func bartlett(_ samples: [OneVariance.Sample], alpha: Decimal,
+                                 cancellation: () throws -> Void) throws -> Test {
+        let peak = samples.map { $0.deviation.exponent }.max()!
+        var pooled = Decimal(0), weight = Decimal(0), correction = Decimal(0)
+        var groups: [(df: Decimal, variance: Decimal, shift: Int)] = []
+        for sample in samples {
+            try cancellation()
+            let df = Decimal(sample.count - 1)
+            let shift = 2 * (sample.deviation.exponent - peak)
+            let ss = try sumOfSquares(sample, cancellation: cancellation)
+            groups.append((df, ss / df, shift))
+            // Smaller terms cannot contribute at Decimal precision in the
+            // pooled sum. Their logarithms still contribute in full below.
+            if shift >= -192 { pooled += ss / pow(Decimal(2), -shift) }
+            correction += 1 / df
+            weight += df
+        }
+        let degrees = samples.count - 1
+        let variance = pooled / weight
+        var ratio = Decimal(0)
+        for group in groups {
+            try cancellation()
+            ratio -= try group.df * logarithm(group.variance / variance, shift: group.shift, subtractLinear: true)
+        }
+        let divisor = 1 + (correction - 1 / weight) / Decimal(3 * degrees)
+        guard !ratio.isNaN else { throw Statistics.rangeError }
+        let statistic = max(0, ratio / divisor)
+        guard let b = Double(statistic.description), b.isFinite else { throw Statistics.rangeError }
+        let estimate = try ChiSquare.survival(b, df: degrees)
+        guard let level = Double(alpha.description) else { throw Statistics.rangeError }
+        // Preserve the usual direct upper tail away from a decision boundary.
+        // Close to it, evaluate the lower gamma series before rounding B.
+        if estimate == 0 || estimate == 1 || abs(estimate - level) > 1e-8 * level {
+            return ("Бартлетт", b, Double(degrees), nil, estimate)
+        }
+        let p = try chiSquareBoundary(statistic, degrees: degrees, alpha: alpha, lowerTail: false, cancellation: cancellation)
+        return ("Бартлетт", b, Double(degrees), nil, p)
+    }
+
+    // Accumulate Gamma(k/2) by recurrence and rescale the product
+    // in powers of two to avoid overflow for large groups.
+    private static func logGamma(_ twice: Int, cancellation: () throws -> Void) throws -> Decimal {
+        var product = Decimal(1), shift = 0
+        for k in stride(from: twice.isMultiple(of: 2) ? 2 : 1, to: twice, by: 2) {
+            if k % 1024 < 2 { try cancellation() }
+            product *= Decimal(k) / 2
+            if product > Decimal(sign: .plus, exponent: 30, significand: 1) {
+                product /= pow(Decimal(2), 96)
+                shift += 96
+            }
+        }
+        let base = twice.isMultiple(of: 2) ? 0 : try logarithm(pi, shift: 0) / 2
+        return try base + logarithm(product, shift: shift)
+    }
+
+    static func chiSquareBoundary(_ statistic: Decimal, degrees: Int, alpha: Decimal, lowerTail: Bool,
+                                  cancellation: () throws -> Void) throws -> Double {
+        // log(exp(-y) y^a / Gamma(a+1)), y = B/2, a = degrees/2.
+        let logFactor = try -statistic / 2 + Decimal(degrees) / 2 * logarithm(statistic, shift: -1)
+            - logGamma(degrees + 2, cancellation: cancellation)
+        let factor = exponential(logFactor)
+        var lower = factor
+        var term = factor
+        for i in 1...10_000 {
+            term *= statistic / Decimal(degrees + 2 * i)
+            let next = lower + term
+            if next == lower {
+                return try probability(lowerTail ? lower : 1 - lower, alpha: alpha)
+            }
+            lower = next
+        }
+        throw SigmaError.invalid("Расчёт распределения χ² не сошёлся.")
+    }
+
+    static func leveneBoundary(_ groups: [[Double]], scales: [Double], alpha: Decimal,
+                               hypothesis: OneVariance.Hypothesis? = nil, alternative: Alternative = .twoSided,
+                               cancellation: () throws -> Void) throws -> (statistic: Double, p: Double) {
+        guard groups.count == scales.count, groups.count >= 2 else { throw Statistics.rangeError }
+        var weights = Array(repeating: 1.0, count: groups.count)
+        var varianceWeight: Double?
+        if let h = hypothesis {
+            // TWOVARIANCES compares the first spread with r times the
+            // second. Keep both scale factors <= 2 even for extreme H0.
+            guard groups.count == 2 else { throw Statistics.rangeError }
+            let r = h.usesStandardDeviation ? h.value : sqrt(h.value)
+            let shift = scales[1].exponent + r.exponent - scales[0].exponent
+            weights[0] = Double(sign: .plus, exponent: min(0, -shift), significand: 1)
+            weights[1] = Double(sign: .plus, exponent: min(0, shift), significand: r.significand)
+            if !h.usesStandardDeviation {
+                varianceWeight = Double(sign: .plus, exponent: h.value.exponent - 2 * r.exponent + 2 * min(0, shift),
+                                        significand: h.value.significand)
+            }
+        }
+        // A common median half-gap can exceed the variation of the
+        // distances by hundreds of bits. Subtract it in binary expansions,
+        // then convert to Decimal in units of the remaining variation.
+        var centers: [(low: Double, high: Double, gap: Statistics.Expansion)] = []
+        var spread = 0.0
+        for (index, group) in groups.enumerated() {
+            try cancellation()
+            let x = group.sorted(), scale = scales[index]
+            let low = x[(x.count - 1) / 2] / scale, high = x[x.count / 2] / scale
+            var gap = Statistics.Expansion()
+            gap.add(high)
+            gap.add(-low)
+            centers.append((low, high, gap))
+            spread = max(spread, low - x[0] / scale, x[x.count - 1] / scale - high)
+        }
+        guard spread.isFinite, spread > 0 else { throw Statistics.rangeError }
+        let unit = spread.binade
+        var means: [(count: Decimal, mean: Decimal)] = []
+        var total = Decimal(0), within = Decimal(0), weight = Decimal(0)
+        for (index, group) in groups.enumerated() {
+            let (low, high, gap) = centers[index]
+            var factor = decimal(weights[index])
+            var difference = Statistics.Expansion()
+            var divisor = Decimal(1)
+            if index > 0 {
+                let first = centers[0].gap
+                if let square = varianceWeight, square > 0, factor > 0 {
+                    // For VTEST rationalise sqrt(H0)*gap - first. Even
+                    // a refined root can lose the sign of this contrast.
+                    factor = (factor + decimal(square) / factor) / 2
+                    divisor = decimal(gap) * factor + decimal(first) * decimal(weights[0])
+                    func addSquare(_ width: Statistics.Expansion, weight: Double) {
+                        var squared = Statistics.Expansion()
+                        for a in width.parts {
+                            for b in width.parts { squared.addProduct(a, b) }
+                        }
+                        for part in squared.parts { difference.addProduct(part, weight) }
+                    }
+                    addSquare(gap, weight: square)
+                    addSquare(first, weight: -weights[0] * weights[0])
+                } else {
+                    for part in gap.parts { difference.addProduct(part, weights[index]) }
+                    for part in first.parts { difference.addProduct(part, -weights[0]) }
+                }
+            }
+            var shift = Decimal(0)
+            for part in difference.parts.reversed() {
+                guard (part / unit).isFinite else { throw Statistics.rangeError }
+                shift += decimal(part / unit)
+            }
+            if divisor > 0 { shift /= divisor }
+            let n = Decimal(group.count)
+            var sum = Decimal(0), squares = Decimal(0)
+            for (i, value) in group.enumerated() {
+                if i.isMultiple(of: 1024) { try cancellation() }
+                let x = value / scales[index]
+                let edge = x <= low ? low : high
+                let offset = x - edge
+                let error = abs(x) > abs(edge) ? (x - offset) - edge : (-edge - offset) + x
+                let z = abs(decimal(offset / unit) + decimal(error / unit)) * factor
+                sum += z
+                squares += z * z
+            }
+            let adjusted = sum + n * shift / 2
+            means.append((n, adjusted / n))
+            within += squares - sum * sum / n
+            total += adjusted
+            weight += n
+        }
+        let mean = total / weight
+        let between = means.reduce(Decimal(0)) { sum, pair in
+            let delta = pair.mean - mean
+            return sum + pair.count * delta * delta
+        }
+        let m = groups.count - 1
+        let n = groups.reduce(0) { $0 + $1.count - 1 }
+        let negative = means[0].mean < means[1].mean
+        let result = try fBoundary(between: between, within: within, m: m, n: n, alpha: alpha,
+                                   alternative: alternative, negative: negative, cancellation: cancellation)
+        return (result.statistic, result.p)
+    }
+
+    // Shared F tail for variance tests and the squared correlation t.
+    static func fBoundary(between: Decimal, within: Decimal, m: Int, n: Int, alpha: Decimal,
+                          alternative: Alternative = .twoSided, negative: Bool = false,
+                          cancellation: () throws -> Void) throws -> (statistic: Double, p: Double, area: Decimal?) {
+        guard within > 0, between >= 0 else { throw Statistics.rangeError }
+        if between == 0 { return (0, alternative == .twoSided ? 1 : 0.5, nil) }
+        let f = between * Decimal(n) / (within * Decimal(m))
+        // Evaluate I_x(a/2, b/2) at x <= 1/2. For large F integrate
+        // the upper tail directly instead of subtracting a CDF near one.
+        let upper = between > within
+        let (a, b) = upper ? (n, m) : (m, n)
+        let x = min(between, within) / (within + between)
+        let y = max(between, within) / (within + between)
+        let logC = try logGamma(a + b, cancellation: cancellation) - logGamma(a + 2, cancellation: cancellation)
+            - logGamma(b, cancellation: cancellation)
+        let logTerm = try logC + (Decimal(a) * logarithm(x, shift: 0) + Decimal(b) * logarithm(y, shift: 0)) / 2
+        if upper, logTerm < -180, let value = Double(f.description), value.isFinite {
+            // The tail can be smaller than Decimal.leastNonzeroMagnitude.
+            var tail = try Statistics.fSurvival(value, numeratorDF: Double(m), denominatorDF: Double(n))
+            if alternative != .twoSided {
+                tail = (alternative == .less) == negative ? tail / 2 : 1 - tail / 2
+            }
+            return (value, tail, nil)
+        }
+        var term = exponential(logTerm)
+        var area = term
+        for i in 1...10_000 {
+            if i.isMultiple(of: 1024) { try cancellation() }
+            term *= x * Decimal(a + b + 2 * i - 2) / Decimal(a + 2 * i)
+            let next = area + term
+            if next == area {
+                guard let value = Double(f.description), value.isFinite else { throw Statistics.rangeError }
+                var tail = upper ? area : 1 - area
+                if alternative != .twoSided {
+                    tail = (alternative == .less) == negative ? tail / 2 : 1 - tail / 2
+                }
+                return (value, try probability(tail, alpha: alpha), tail)
+            }
+            area = next
+        }
+        throw Statistics.rangeError
+    }
+
     private static func multipleComparisons(_ samples: [OneVariance.Sample], counts: [Double], logs: [Double],
                                             deviations: [Double], gamma: [Double], alpha: Double,
                                             cancellation: () throws -> Void) throws -> (limits: [Limits], p: Double?) {
@@ -193,7 +507,8 @@ enum EqualVariances {
             let ratio = hypot(a, b) / (a + b)
             widths = [a * ratio, b * ratio]
             critical = -Statistics.normalQuantile(alpha / 2)
-            p = try TwoVariances.bonett(samples[0], samples[1], gamma1: gamma[0], gamma2: gamma[1], options: .init()).p
+            p = TwoVariances.bonett(n1: counts[0], n2: counts[1], observed: logs[0] - logs[1],
+                                     gamma1: gamma[0], gamma2: gamma[1], options: .init()).p
         } else {
             let range = StudentizedRange(count: k)
             critical = try range.upperQuantile(alpha, df: .infinity, cancellation: cancellation) / sqrt(2)
@@ -235,24 +550,41 @@ enum EqualVariances {
         return (limits, p)
     }
 
-    private static func levene(_ observations: [[Double]], counts: [Double], groupDF: Double, totalDF: Double,
-                               cancellation: () throws -> Void) throws -> Test {
+    private static func levene(_ observations: [[Double]], scale: Double, counts: [Double], groupDF: Double, totalDF: Double,
+                               alpha: Decimal, cancellation: () throws -> Void) throws -> Test {
         var means: [Double] = []
+        var origin = 0.0
         var within = 0.0
+        var spread = 0.0
         for group in observations {
             try cancellation()
-            let median = RankTests.median(group.sorted())
-            let residuals = group.map { abs($0 - median) }
-            let mean = try Statistics.center(residuals)
-            means.append(mean)
-            within += residuals.reduce(0) { $0 + pow($1 - mean, 2) }
+            let residuals = try TwoVariances.leveneDeviations(group, scale: scale)
+            // Center before taking the weighted mean: the between-group spread
+            // can be smaller than one ulp of the absolute deviations.
+            if means.isEmpty { origin = residuals.mean }
+            spread = max(spread, residuals.spread)
+            means.append((residuals.mean - origin) + residuals.residual)
+            within += residuals.variance * Double(residuals.count - 1)
         }
         let total = counts.reduce(0, +)
         let mean = zip(means, counts).reduce(0) { $0 + $1.0 * ($1.1 / total) }
         let between = zip(means, counts).reduce(0) { $0 + $1.1 * pow($1.0 - mean, 2) }
+        if spread > 0, within < Double.leastNormalMagnitude, between < Double.leastNormalMagnitude,
+           means.allSatisfy({ abs($0 - mean) <= spread * 0x1p20 }) {
+            let refined = try leveneBoundary(observations, scales: Array(repeating: scale, count: observations.count),
+                                             alpha: alpha, cancellation: cancellation)
+            return ("Левен", refined.statistic, groupDF, totalDF, refined.p)
+        }
         if within == 0 { return ("Левен", nil, groupDF, totalDF, between == 0 ? nil : 0) }
         let statistic = (between / groupDF) / (within / totalDF)
-        return ("Левен", statistic, groupDF, totalDF,
-                try Statistics.fSurvival(statistic, numeratorDF: groupDF, denominatorDF: totalDF))
+        let p = try Statistics.fSurvival(statistic, numeratorDF: groupDF, denominatorDF: totalDF)
+        // Recompute only at the decision boundary. The rounded F alone
+        // does not always determine which side of alpha the tail lies on.
+        if let level = Double(alpha.description), p > 0, p < 1, abs(p - level) <= 1e-8 * level {
+            let refined = try leveneBoundary(observations, scales: Array(repeating: scale, count: observations.count),
+                                             alpha: alpha, cancellation: cancellation)
+            return ("Левен", refined.statistic, groupDF, totalDF, refined.p)
+        }
+        return ("Левен", statistic, groupDF, totalDF, p)
     }
 }

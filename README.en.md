@@ -2,13 +2,13 @@
 
 **An open-source desktop application for statistical analysis, visualisation and design of experiments on Mac.**
 
-Craft SigmaTab brings data worksheets, charts and analysis results together in one project. The application runs locally; its interface is currently in Russian. Version 1.0.0-beta.2 (build 20) is a pre-release. Features and compatibility are still evolving.
+Craft SigmaTab brings data worksheets, charts and analysis results together in one project. The application runs locally; its interface is currently in Russian. Version 1.0.0-beta.3 (build 21) is a pre-release. Features and compatibility are still evolving.
 
 Minitab was the inspiration and a functional reference for this project. Craft SigmaTab is an independent effort to make statistical analysis software friendly, accessible and free for experts around the world. The project is not officially affiliated with the developers of Minitab.
 
 [Russian README](README.md) · [Project website](https://zerotoone.ru/) · [Download for macOS](https://zerotoone.ru/software/download/) · [Source and issues on GitVerse](https://gitverse.ru/ayakovenko/craft-sigmatab)
 
-[Beta 2 release notes (Russian)](docs/releases/github-beta2.md) · [Roadmap](https://zerotoone.ru/roadmap/)
+[Beta 3 release notes (Russian)](docs/releases/github-beta3.md) · [Roadmap](https://zerotoone.ru/roadmap/)
 
 ![Craft SigmaTab chart builder with a histogram](docs/screenshots/chart-builder.webp)
 

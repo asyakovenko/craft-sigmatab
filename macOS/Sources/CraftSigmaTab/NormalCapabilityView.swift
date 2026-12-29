@@ -383,6 +383,15 @@ struct NormalCapabilityReport: View {
     }
 
     private func number(_ value: Double?) -> String {
-        value?.formatted(.number.precision(.fractionLength(0...7))) ?? "—"
+        Self.display(value, digits: 7)
+    }
+
+    static func display(_ value: Double?, digits: Int) -> String {
+        guard let value, value.isFinite else { return "—" }
+        if value == 0 { return 0.formatted() }
+        if abs(value) < 1e-6 || abs(value) >= 1e12 {
+            return value.formatted(.number.notation(.scientific).precision(.significantDigits(1...8)))
+        }
+        return value.formatted(.number.precision(.fractionLength(0...digits)))
     }
 }

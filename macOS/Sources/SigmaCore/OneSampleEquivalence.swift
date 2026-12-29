@@ -38,18 +38,21 @@ public enum OneSampleEquivalence {
                        target: Double, options: Options, tables selected: Set<Table>, intervalPlot: Bool,
                        diagnostics: Set<TTestPlots.Kind>, lines: [String]) throws -> AnalysisRun {
         let values: [Double]
+        let meanResidual: Double
         let sample: (count: Int, mean: Double, deviation: Double)
         if let column {
             guard column.kind == .numeric else { throw SigmaError.invalid("Для TOST укажите числовой столбец.") }
             values = try Statistics.observations(column.sampleNumbers)
-            let mean = try Statistics.center(values)
-            sample = (values.count, mean, try sqrt(Statistics.sampleVariance(values, center: mean)))
+            let (mean, residual) = try Statistics.sampleCenter(values)
+            sample = (values.count, mean, try Statistics.sampleDeviation(values, center: mean, residual: residual))
+            meanResidual = residual
         } else {
             guard let summary, diagnostics.isEmpty else {
                 throw SigmaError.invalid("Гистограмма, график отдельных значений и диаграмма размаха требуют исходных наблюдений.")
             }
             values = []
             sample = summary
+            meanResidual = 0
         }
         guard sample.count >= 2, sample.deviation > 0 else {
             throw SigmaError.invalid("Для TOST нужны не менее двух наблюдений и положительное стандартное отклонение.")
@@ -70,7 +73,7 @@ public enum OneSampleEquivalence {
             throw SigmaError.invalid(alternate ? "Для альтернативного интервала α должно быть в (0; 0,25]."
                 : "Уровень значимости α должен быть в (0; 0,5].")
         }
-        let difference = sample.mean - target
+        let difference = (sample.mean - target) + meanResidual
         let standardError = sample.deviation / sqrt(Double(sample.count))
         guard difference.isFinite, standardError.isFinite, standardError > 0,
               lower?.isFinite != false, upper?.isFinite != false else { throw Statistics.rangeError }

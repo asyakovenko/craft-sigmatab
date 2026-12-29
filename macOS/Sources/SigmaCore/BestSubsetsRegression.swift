@@ -248,6 +248,7 @@ public enum BestSubsetsRegression {
         }
         guard !models.isEmpty else { throw SigmaError.invalid("Для заданного размера нет линейно независимой подмодели.") }
         return Result(response: response.name, required: required.map { predictors[$0].name }, models: models,
-                      count: n, missing: response.values.count - n, includeConstant: options.includeConstant, expanded: options.expanded)
+                      count: n, missing: (([response] + predictors).map(\.dataRowCount).max() ?? 0) - n,
+                      includeConstant: options.includeConstant, expanded: options.expanded)
     }
 }

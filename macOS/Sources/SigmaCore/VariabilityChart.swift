@@ -300,8 +300,7 @@ public struct VariabilityChart {
                     try cancellation()
                     let observations = panel.observations[key]!
                     let values = observations.map(\.value)
-                    let average = try Statistics.center(values)
-                    let deviation = values.count > 1 ? sqrt(try Statistics.sampleVariance(values, center: average)) : nil
+                    let (average, deviation) = try Statistics.meanAndDeviation(values)
                     return Group(levels: key, mean: average, minimum: values.min()!, maximum: values.max()!,
                                  deviation: deviation, observations: observations)
                 }

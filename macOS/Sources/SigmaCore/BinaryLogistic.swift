@@ -364,7 +364,8 @@ public enum BinaryLogistic {
                 data.append(Counts(row: row, positive: positive, negative: weight - positive, frequency: weight))
             }
         }
-        let missing = response.values.count - data.count
+        let validationRows = (foldIDs ?? testSet?.column)?.dataRowCount ?? 0
+        let missing = max(inputs.map(\.dataRowCount).max() ?? 0, validationRows) - data.count
         var testData: [Counts] = []
         if let (column, testValue) = testSet {
             let groups = Dictionary(grouping: data, by: { column.values[$0.row] })
@@ -396,6 +397,7 @@ public enum BinaryLogistic {
                 weight: weighted(row.positive, value.eventWeight) + weighted(row.negative, value.otherWeight))
         }
         let initial = link.intercept(events: positive, others: negative)
+        let centeredScore = link == .logit ? logitScore(positive: positive, negative: negative) { data[$0] } : nil
         let rows = data.map(\.row)
         let limit = min(n, LikelihoodRegression.maxParameters, WorkbookReading.maxCells / n)
         let limitError = SigmaError.invalid("Слишком мало полных строк или слишком много параметров логистической модели.")
@@ -438,7 +440,8 @@ public enum BinaryLogistic {
             }
             let selected = try BinaryLogisticSelection.select(selection, design: candidates, matrix: designMatrix.matrix,
                 initial: initial, limit: validationRank == nil ? limit : min(limit, n - 1),
-                cancellation: cancellation, evaluate: evaluate, validationRank: validationRank)
+                cancellation: cancellation, centeredScore: centeredScore,
+                evaluate: evaluate, validationRank: validationRank)
             modelTerms = selected.groups.map { group in RegressionTerm(group.predictors.map { definitions[$0].id }) }
             let used = Set(selected.groups.flatMap(\.predictors))
             modelColumns = predictors.indices.filter(used.contains).map { predictors[$0] }
@@ -469,7 +472,7 @@ public enum BinaryLogistic {
                                                   cancellation: cancellation, evaluate: evaluate)
         } else {
             fitted = try LikelihoodRegression.fit(x: x, initial: initial, noConvergence: noConvergence,
-                                                  cancellation: cancellation, evaluate: evaluate)
+                                                  cancellation: cancellation, centeredScore: centeredScore, evaluate: evaluate)
         }
         var model = Model(response: response.name, event: event, predictors: definitions, confidence: confidence,
                           terms: interactions, explicitTerms: modelTerms, centers: matrix.centers, scales: matrix.scales,
@@ -562,8 +565,9 @@ public enum BinaryLogistic {
             let observed = training.map { data[$0].positive / data[$0].total }
             let binaryRows = observed.allSatisfy { $0 == 0 || $0 == 1 }
             do {
+                let centeredScore = link == .logit ? logitScore(positive: positive, negative: negative) { data[training[$0]] } : nil
                 estimate = try LikelihoodRegression.fit(x: design, initial: link.intercept(events: positive, others: negative),
-                    noConvergence: failure, cancellation: cancellation, stopAfterStep: { iteration, eta, covariance in
+                    noConvergence: failure, cancellation: cancellation, centeredScore: centeredScore, stopAfterStep: { iteration, eta, covariance in
                         guard iteration > 8, eta.allSatisfy(\.isFinite) else { return false }
                         if binaryRows, zip(observed, eta).allSatisfy({ (2 * $0.0 - 1) * $0.1 > 0 }) {
                             separation = "Полное разделение"
@@ -644,6 +648,19 @@ public enum BinaryLogistic {
 
     private static func criticalValue(_ confidence: Double) -> Double {
         -Statistics.normalQuantile((1 - confidence) / 2)
+    }
+
+    // For odds (positive / negative) * exp(offset), keep the product
+    // residuals when the observed and fitted counts nearly cancel.
+    private static func logitScore(positive: Double, negative: Double,
+                                   row: @escaping (Int) -> Counts) -> LikelihoodRegression.CenteredScore {
+        { index, offset in
+            let counts = row(index)
+            let product = counts.negative * positive
+            let low = (-product).addingProduct(counts.negative, positive)
+            let delta = (-product).addingProduct(counts.positive, negative) - low
+            return delta.addingProduct(-product, expm1(offset)) / (negative + positive * exp(offset))
+        }
     }
 
     private static func weighted(_ count: Double, _ value: Double) -> Double {

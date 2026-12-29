@@ -23,6 +23,35 @@ final class GraphHelpTests: XCTestCase {
         XCTAssertEqual(CraftHelpView.matchingEntries("run_analysis").first?.craft, entry.craft)
     }
 
+    func testRegressionHelpRunsFromBlankSheetAndRestoresPredictions() throws {
+        for command in ["REGRESS", "GLM"] {
+            let entries = CraftHelpView.matchingEntries(command.lowercased() + ".")
+            XCTAssertEqual(entries.map(\.command), [command])
+            let entry = try XCTUnwrap(entries.first)
+            let method: WorkspaceAnalysisMethod = command == "GLM" ? .glm : .regression
+            XCTAssertEqual(entry.craft, method.rawValue)
+            let book = Workbook(name: "Help", sheets: [.init(id: 1, name: "Data", rowCount: 0, columns: [])])
+            let result = try SessionCommands.execute(XCTUnwrap(entry.example), workbook: book, sheetID: 1)
+            XCTAssertNil(result.issue)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let saved = try SigmaProject.decode(project.encode())
+            let fit = try XCTUnwrap(saved.runs.compactMap(\.regression).first)
+            XCTAssertEqual(fit.model.predictors.map(\.isCategorical), [false, command == "GLM"])
+            XCTAssertEqual(fit.errorDF, 5)
+            XCTAssertEqual(fit.s, sqrt(8.0/5), accuracy: 1e-12)
+            let a = try fit.model.predict([.number(0), .number(command == "GLM" ? 1 : -1)])
+            let b = try fit.model.predict([.number(0), .number(command == "GLM" ? 2 : 1)])
+            XCTAssertEqual(a.value, 9, accuracy: 1e-12)
+            XCTAssertEqual(b.value, 11, accuracy: 1e-12)
+            if command == "REGRESS" {
+                XCTAssertEqual(fit.coefficients.count, 3)
+                for (term, expected) in zip(fit.coefficients, [10.0,2.0,1.0]) {
+                    XCTAssertEqual(term.estimate, expected, accuracy: 1e-12)
+                }
+            }
+        }
+    }
+
     func testSessionDataHelpExamplesFromBlankSheet() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

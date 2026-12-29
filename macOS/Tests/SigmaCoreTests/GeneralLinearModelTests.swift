@@ -2,6 +2,127 @@ import XCTest
 @testable import SigmaCore
 
 final class GeneralLinearModelTests: XCTestCase {
+    func testCancellingNormalizationErrorsPreserveIntercept() throws {
+        let data = Data("""
+            {"response":"Y","predictors":[{"id":"C2","name":"X","levels":[]},{"id":"C3","name":"Z","levels":[]}],
+             "confidence":0.95,"yCenter":1,"centers":[0,0,0],"scales":[2,3,3],
+             "coefficients":[0,1.6069380442589903e60,-1.6069380442589903e60],
+             "inverse":[[1,0,0],[0,1,0],[0,0,1]],"s":1,"critical":2}
+            """.utf8)
+        let model = try JSONDecoder().decode(LinearRegressionModel.self, from: data)
+        XCTAssertEqual(try model.predict([.number(1), .number(1)]).value, 1)
+    }
+
+    func testSingleFactorInteractionAndWholeModelAgree() throws {
+        let x = (0..<12).map { $0 % 2 == 0 ? -1.0 : 1.0 }
+        let y = x.indices.map { 1.1911471682225427 * Double($0/4 - 1) * x[$0] + ($0 % 4 < 2 ? -1 : 1) }
+        let response = Column(id: "C1", name: "Y", kind: .numeric, values: y.map(Cell.number))
+        let covariate = Column(id: "C2", name: "X", kind: .numeric, values: x.map(Cell.number))
+        let factor = Column(id: "C3", name: "G", kind: .text, values: x.indices.map { .text(["A", "B", "C"][$0/4]) })
+        let model = try LinearRegression.fit(response: response, predictors: [covariate, factor],
+            factorCoding: .effects, explicitTerms: [RegressionTerm(["C2", "C3"])])
+        XCTAssertGreaterThan(try XCTUnwrap(model.anova[0].p), 0.05)
+        XCTAssertEqual(model.anova[0].p, model.anova[1].p)
+    }
+
+    func testInteractionUsesAllFactorContrastsBeforeRounding() throws {
+        for (k, effect, reject) in [(2, 1.3342449194285673, false), (3, 1.6036291419440967, false),
+                                    (3, 1.603629141944097, true)] {
+            let n = k == 2 ? 16 : 12
+            var y = [Cell](), x = [Cell](), group = [Cell](), weights = [Cell]()
+            for i in 0..<n {
+                let j = (i / 4) % k, a = i % 2 == 0 ? -1.0 : 1.0
+                let effectAtLevel = (Double(j) - Double(k-1)/2) * a * effect
+                y.append(.number(effectAtLevel + Double((i/2)%2)*2 - 1))
+                x.append(.number(a))
+                group.append(.text(["A", "B", "C"][j]))
+                weights.append(.number(k == 2 && j == 1 ? 2 : 1))
+            }
+            let columns = [y, x, group, weights].enumerated().map { i, values in
+                Column(id: "C\(i+1)", name: "C\(i+1)", kind: i == 2 ? .text : .numeric, values: values)
+            }
+            let book = Workbook(name: "Effect", sheets: [Worksheet(id: 1, name: "W", rowCount: n, columns: columns)])
+            for mode in ["REGRESS", "GLM"] {
+                for coding in ["BINARY", "EFFECT"] {
+                    let command = "\(mode);\nRESPONSE C1;\nCONTINUOUS C2;\nCATEGORICAL C3;\n\(coding);\nWEIGHT C4;\nTERMS C2 C3 C2*C3"
+                    let full = try SessionCommands.execute(command + ".", workbook: book, sheetID: 1)
+                    let model = try XCTUnwrap(full.reports.first?.regression)
+                    XCTAssertEqual(model.anova[3].df, k-1)
+                    XCTAssertEqual(try XCTUnwrap(model.anova[3].p) < 0.05, reject)
+                    let selection = try SessionCommands.execute(command + ";\nFORWARD;\nAENTER 0.05;\nFORCE C2 C3.",
+                                                                workbook: book, sheetID: 1)
+                    XCTAssertNil(selection.issue)
+                    XCTAssertEqual(selection.reports.first?.regression?.coefficients.count, reject ? 2*k : k+1)
+                }
+            }
+        }
+    }
+
+    func testDominantSlopePreservesFittedCellMeans() throws {
+        for main in [12288.0, 196608.0] {
+            let x = [-1.0, 1, -1, 1, -1, 1, -1, 1]
+            let z = [-1.0, -1, 1, 1, -1, -1, 1, 1]
+            let mean = x.indices.map { main * x[$0] + 1.7352781907486215 * x[$0] * z[$0] }
+            let y = x.indices.map { mean[$0] + ($0 < 4 ? -1 : 1) }
+            let columns = [y, x, z, x.map { $0 > 0 ? 4.0 : 1.0 }].enumerated().map { i, data in
+                Column(id: "C\(i+1)", name: "C\(i+1)", kind: .numeric, values: data.map(Cell.number))
+            }
+            let fit = try LinearRegression.fit(response: columns[0], predictors: [columns[1], columns[2]],
+                                               additionalTerms: [RegressionTerm(["C2", "C3"])], weights: columns[3])
+            for i in 0..<4 {
+                let prediction = try fit.model.predict([.number(x[i]), .number(z[i])])
+                XCTAssertEqual(prediction.value, mean[i], accuracy: mean[i].ulp)
+            }
+        }
+    }
+
+    func testShiftedCovariateRetainsEachFactorContrastAndFractionalMean() throws {
+        let shift = 1e16
+        var x: [Cell] = [], group: [Cell] = [], y: [Cell] = []
+        for g in 0..<3 {
+            for a in [-4.0, -2, 0, 2, 4, 6] {
+                for noise in [-0.125, 0.125] {
+                    let effect = Double(g) * (4 + 2 * a)
+                    x.append(.number(shift + a))
+                    group.append(.text(["A", "B", "C"][g]))
+                    y.append(.number(1 + a + a * a / 8 + effect + noise))
+                }
+            }
+        }
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: y.count, columns: [
+            Column(id: "C1", name: "Response", kind: .numeric, values: y),
+            Column(id: "C2", name: "Group", kind: .text, values: group),
+            Column(id: "C3", name: "X", kind: .numeric, values: x)
+        ])
+        for coding in ["BINARY", "EFFECT"] {
+            let result = try SessionCommands.execute("""
+                GLM;
+                  RESPONSE C1;
+                  CONTINUOUS C3;
+                  CATEGORICAL C2;
+                  TERMS C3 C2 C3*C3 C2*C3;
+                  \(coding);
+                  MEANS C2.
+                """, workbook: Workbook(name: "Study", sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let run = try XCTUnwrap(SigmaProject.decode(project.encode()).runs.first)
+            let fit = try XCTUnwrap(run.regression)
+            let comparison = try run.compare(in: sheet, terms: [RegressionTerm(["C2"])],
+                                             methods: [.fisher], cancellation: {})
+            let groups = try XCTUnwrap(comparison.families.first?.groups)
+            // The true mean shift + 1 lies between two adjacent representable inputs.
+            for (i, label) in ["A", "B", "C"].enumerated() {
+                let expected = 2.125 + 6 * Double(i)
+                let adjusted = try XCTUnwrap(fit.marginalMeans?.first { $0.level.text == label })
+                XCTAssertEqual(adjusted.prediction.value, expected, accuracy: 1e-10)
+                XCTAssertEqual(try XCTUnwrap(groups.first { $0.level == label }).mean, expected, accuracy: 1e-10)
+                let point = fit.model.predictors.map { $0.id == "C2" ? Cell.text(label) : .number(shift + 2) }
+                XCTAssertEqual(try fit.model.predict(point).value, 3.5 + 8 * Double(i), accuracy: 1e-10)
+            }
+        }
+    }
+
     func testCompareUnbalancedGLMUsesFittedCovariance() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_GLM_SAMPLES"] else {
             throw XCTSkip("MINITAB_GLM_SAMPLES is not set")

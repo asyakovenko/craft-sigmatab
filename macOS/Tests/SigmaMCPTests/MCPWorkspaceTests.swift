@@ -48,6 +48,8 @@ final class MCPWorkspaceTests: XCTestCase {
         XCTAssertEqual(workspace.activeSheet?.columns[1].values[0], .text("Edited by MCP"))
         let copy = try WorkbookReading.openProject(directory.appendingPathComponent("AgentCopy.sigmatab"))
         XCTAssertEqual(copy.runs.first?.id, resultID)
+        let savedP = try XCTUnwrap(copy.runs.first?.metrics.first { $0.name == "p-value" }?.value)
+        XCTAssertEqual(savedP, 0.01505373994409086, accuracy: 1e-14)
         XCTAssertEqual(copy.sessionHistory.first?.agentOrigin?.resultId, resultID)
         XCTAssertEqual(copy.workbook.sheets[0].columns[1].values[0], .text("Edited by MCP"))
         XCTAssertEqual(copy.agentOperations.map(\.method), ["update_cells", "export_copy"])
@@ -260,8 +262,24 @@ final class MCPWorkspaceTests: XCTestCase {
         let preview = try tool(11, "run_analysis", arguments.merging(["mode": "preview"]) { _, b in b })
         XCTAssertEqual(preview["revision"] as? String, read["revision"] as? String)
         XCTAssertNil(preview["resultId"])
+        // Invert the independent t distribution (exchange.py) on the 24 demo readings.
+        // Adjacent null means straddle alpha even though both p-values display as 0.05.
+        let boundary = 11.950375499311383
+        for (index, mu) in [boundary.nextDown, boundary].enumerated() {
+            var probe = arguments
+            probe["mode"] = "preview"
+            probe["nullMean"] = mu
+            probe["requestId"] = "threshold-\(index)"
+            let answer = try tool(12 + index, "run_analysis", probe)
+            let p = try XCTUnwrap(answer["pValue"] as? Double)
+            XCTAssertEqual(p, 0.05, accuracy: 3e-15)
+            XCTAssertEqual(p < 0.05, index == 1)
+        }
         let run = try tool(3, "run_analysis", arguments)
         XCTAssertEqual(preview["pValue"] as? Double, run["pValue"] as? Double)
+        XCTAssertEqual(try XCTUnwrap(run["pValue"] as? Double), 0.01505373994409086, accuracy: 1e-14)
+        XCTAssertEqual(try XCTUnwrap(run["lower"] as? Double), 11.58295783402195, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(run["upper"] as? Double), boundary, accuracy: 1e-12)
         let id = try XCTUnwrap(run["resultId"] as? String)
         XCTAssertEqual(try tool(4, "run_analysis", arguments)["resultId"] as? String, id)
         let updated = try tool(5, "update_cells", [

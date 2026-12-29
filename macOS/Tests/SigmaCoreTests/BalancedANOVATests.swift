@@ -2,6 +2,28 @@ import XCTest
 @testable import SigmaCore
 
 final class BalancedANOVATests: XCTestCase {
+    func testLargeOriginPreservesEffectsMeansAndResiduals() throws {
+        let shift = 1e16
+        let y = [0.0, 50, 24, 38, 24, 54, 42, 36]
+        var book = Workbook(name: "Crossed", sheets: [])
+        let id = try book.addSheet(name: "Sheet", columns: [
+            Column(id: "C1", name: "Y", kind: .numeric, values: y.map { .number(shift + $0) }),
+            Column(id: "C2", name: "A", kind: .numeric, values: y.indices.map { .number(Double($0 / 4)) }),
+            Column(id: "C3", name: "B", kind: .numeric, values: y.indices.map { .number(Double($0 % 2)) })
+        ])
+        let result = try SessionCommands.execute("ANOVA Y=A|B;\nMEANS A;\nFITS C4;\nRESIDUALS C5.", workbook: book, sheetID: id)
+        XCTAssertNil(result.issue)
+        let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+        let rows = try XCTUnwrap(tables.first { $0.title == BalancedANOVA.tableTitle }?.rows)
+        XCTAssertEqual(rows.compactMap { $0[2].number }, [242, 968, 200, 684, 2094])
+        XCTAssertEqual(try XCTUnwrap(rows[1][5].number), 0.07605149273482598, accuracy: 1e-12)
+        let means = try XCTUnwrap(tables.first { $0.title == "Средние для A" })
+        XCTAssertEqual(means.rows.compactMap { $0.last?.number }, [shift + 28, shift + 39])
+        let fits = [12.0, 44, 12, 44, 33, 45, 33, 45]
+        XCTAssertEqual(result.worksheet.columns[3].values, fits.map { .number(shift + $0) })
+        XCTAssertEqual(result.worksheet.columns[4].values, zip(y, fits).map { .number($0 - $1) })
+    }
+
     func testCrossedStorageCustomDenominatorAndMissingCells() throws {
         var book = Workbook(name: "Crossed", sheets: [])
         let id = try book.addSheet(name: "Sheet", columns: [

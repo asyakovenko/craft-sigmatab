@@ -194,6 +194,9 @@ public enum FittedLine {
             throw SigmaError.invalid("Значения предиктора на полных строках должны различаться.")
         }
         var codedX = predictor, transformedY = response
+        // Masking incomplete pairs must not erase the last recorded row.
+        codedX.storedRowCount = predictor.dataRowCount
+        transformedY.storedRowCount = response.dataRowCount
         codedX.kind = .numeric
         codedX.values = try x.map { $0 == .missing ? .missing : try coding.encode($0) }
         transformedY.kind = .numeric

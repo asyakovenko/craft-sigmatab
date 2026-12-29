@@ -44,9 +44,8 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
             sigma = historical.sigma
             testSigma = sigma
         } else {
-            let variance = try Statistics.sampleVariance(sorted, center: mean, residual: residual)
-            testSigma = sqrt(variance)
-            sigma = adjustedScale ? testSigma : sqrt(variance * (1 - 1 / Double(sorted.count)))
+            testSigma = try Statistics.sampleDeviation(sorted, center: mean, residual: residual)
+            sigma = adjustedScale ? testSigma : testSigma * sqrt(1 - 1 / Double(sorted.count))
         }
         let test = try test ?? evaluate(sorted: sorted, mean: mean, residual: residual, sigma: testSigma,
                                        cancellation: cancellation)
@@ -65,8 +64,9 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
     }
 
     static func evaluate(sorted: [Double], cancellation: () throws -> Void) throws -> Test {
-        let (sample, residual) = try Statistics.sampleMoments(sorted)
-        return try evaluate(sorted: sorted, mean: sample.mean, residual: residual, sigma: sqrt(sample.variance),
+        let (mean, residual) = try Statistics.sampleCenter(sorted)
+        let sigma = try Statistics.sampleDeviation(sorted, center: mean, residual: residual)
+        return try evaluate(sorted: sorted, mean: mean, residual: residual, sigma: sigma,
                             cancellation: cancellation)
     }
 
@@ -74,14 +74,33 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
                                  cancellation: () throws -> Void) throws -> Test {
         guard sigma > 0 else { throw Statistics.rangeError }
         let n = Double(sorted.count)
-        var sum = 0.0
-        for i in sorted.indices {
-            if i.isMultiple(of: 8192) { try cancellation() }
-            let low = ((sorted[i] - mean) - residual) / sigma
-            let high = ((mean - sorted[sorted.count - 1 - i]) + residual) / sigma
-            sum += ((2 * Double(i) + 1) / n) * (logNormalCDF(low) + logNormalCDF(high))
+        let statistic: Double
+        if sorted.count > 1000 {
+            // Decompose A² into its value at F_i=(i+1/2)/n plus twice the sum of
+            // Bernoulli relative entropies. No subtraction of two terms of order n.
+            // Midpoint sum via Barnes G (DLMF 5.17.5), remainder O(n^-5).
+            let logGlaisher = 0.24875447703378426
+            var sum = (log(n / 2) / 6 + 2 * logGlaisher + 7 / (1440 * n * n)) / n
+            for i in sorted.indices {
+                if i.isMultiple(of: 8192) { try cancellation() }
+                let z = ((sorted[i] - mean) - residual) / sigma
+                let u = (Double(z > 0 ? sorted.count - 1 - i : i) + 0.5) / n
+                let f = erfc(abs(z) / sqrt(2)) / 2
+                let delta = u - f
+                let logRatio = f < u / 2 ? log(u) - Statistics.logNormalCDF(-abs(z)) : -log1p(-delta / u)
+                sum += 2 * (u * logRatio - (1 - u) * log1p(delta / (1 - u)))
+            }
+            statistic = sum
+        } else {
+            var sum = 0.0
+            for i in sorted.indices {
+                if i.isMultiple(of: 8192) { try cancellation() }
+                let low = ((sorted[i] - mean) - residual) / sigma
+                let high = ((mean - sorted[sorted.count - 1 - i]) + residual) / sigma
+                sum += ((2 * Double(i) + 1) / n) * (Statistics.logNormalCDF(low) + Statistics.logNormalCDF(high))
+            }
+            statistic = max(0, -n - sum)
         }
-        let statistic = max(0, -n - sum)
         return Test(statistic: statistic, pValue: andersonDarlingPValue(statistic, count: n))
     }
 
@@ -96,12 +115,5 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
         default: p = 0
         }
         return min(1, max(0, p))
-    }
-
-    private static func logNormalCDF(_ z: Double) -> Double {
-        if z > -35 { return log(erfc(-z / sqrt(2)) / 2) }
-        let inverseSquare = 1 / (z * z)
-        let factor = 1 - inverseSquare + 3 * inverseSquare * inverseSquare
-        return -z * z / 2 - log(-z) - log(2 * Double.pi) / 2 + log(factor)
     }
 }

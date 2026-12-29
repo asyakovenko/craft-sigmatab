@@ -82,6 +82,7 @@ public enum AssistantMonitoringCharts {
             }
             var options = ControlCharts.MeasurementSettings()
             options.estimation = settings.estimation
+            options.tests = kind == .individuals || fixed ? [1, 2] : [1, 2, 7]
             if let limits = settings.limits.first {
                 options.means = [limits.center]
                 // A positive placeholder lets the existing chart builder calculate observed points without estimating σ.
@@ -102,6 +103,7 @@ public enum AssistantMonitoringCharts {
                 let dispersion: ControlCharts.Dispersion = kind == .meanRange ? .range : .standardDeviation
                 run = try ControlCharts.subgroupReport(method, dispersion: dispersion, columns: columns, layout: layout,
                                                        in: sheet, settings: options, pooled: false, command: lines, title: nil,
+                                                       monitoring: settings,
                                                        cancellation: cancellation)
             }
             rawCharts = run.controlCharts ?? []
@@ -172,17 +174,18 @@ public enum AssistantMonitoringCharts {
         }
         try cancellation()
         let charts = rawCharts.enumerated().map { index, source in
+            // The plotted coordinates can be indistinguishable after rounding.
+            // Keep the decisions made on the original measurements.
+            if source.kind == .mean || (source.kind == .individuals && !fixed) { return source }
             let limits = fixed ? settings.limits[index] : nil
-            let meanChart = source.kind == .mean
-            let tests = index == 0 ? (meanChart && !fixed ? [1, 2, 7] : [1, 2]) : [1]
-            let lengths = meanChart ? [7: min(15, max(12, Int((Double(source.points.count) * 0.33).rounded())))] : [:]
+            let tests = index == 0 ? [1, 2] : [1]
             let samples = source.points.map { point in
                 let bounds = point.value == nil ? nil : limits ?? point.limits
                 let sd = bounds.map { ($0.upper - $0.center) / 3 } ?? 0
                 return ControlCharts.Sample(value: point.value, label: point.label, size: point.size,
                                             exposure: point.exposure, limits: bounds, sd: sd)
             }
-            var chart = ControlCharts.series(source.kind, samples, tests: tests, testLengths: lengths)
+            var chart = ControlCharts.series(source.kind, samples, tests: tests)
             chart.axisLabel = source.axisLabel
             return chart
         }

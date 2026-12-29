@@ -3,6 +3,21 @@ import XCTest
 @testable import SigmaCore
 
 final class SessionDateTests: XCTestCase {
+    func testDateTextPreservesMillisecondPaddingAndUnboundedElapsedHours() {
+        let day = 86_400_000.0
+        let decimal = Locale.current.decimalSeparator ?? "."
+        for (ticks, digits) in [(1, "001"), (9, "009"), (10, "010"), (99, "099"), (100, "100"), (999, "999")] {
+            let time = (3_723_000 + Double(ticks)) / day
+            XCTAssertEqual(WorksheetDates.format(time, as: .time), "01:02:03." + digits)
+            XCTAssertEqual(WorksheetDates.format(-time - 5, as: .elapsedHours), "-121:02:03" + decimal + digits)
+            XCTAssertEqual(WorksheetDates.format(-time - 5, as: .elapsedMinutes), "-7262:03" + decimal + digits)
+        }
+        XCTAssertEqual(WorksheetDates.format(1.0.nextDown, as: .dateTime), "1899-12-31 00:00:00")
+        XCTAssertEqual(WorksheetDates.format(Double(WorksheetDates.minimumDay), as: .date), "1000-01-01")
+        XCTAssertEqual(WorksheetDates.format(Double(WorksheetDates.maximumDay), as: .date), "4000-12-31")
+        XCTAssertNil(WorksheetDates.format(Double(WorksheetDates.maximumDay + 1).nextDown, as: .dateTime))
+    }
+
     func testDateExecPreservesFractionalDaysAndMissingCellsAfterReopen() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

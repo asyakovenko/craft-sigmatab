@@ -2,6 +2,624 @@ import XCTest
 @testable import SigmaCore
 
 final class LinearRegressionTests: XCTestCase {
+    func testClosePredictorsSkipRedundantTermAfterGrowingPivots() throws {
+        // Eleven forced effects plus an intercept, then an exact duplicate.
+        for order in [Array(0...11) + [0,0], [0] + Array((1...11).reversed()) + [0,0]] {
+            let terms: [[Double]] = (0..<11).map { j in order.map { i in j < i ? -1.0 : 1.0 } }
+            var y = terms[0]
+            y[12] += 1
+            y[13] -= 1
+            let columns = ([y] + terms + [terms[10]]).enumerated().map { j, v in
+                Column(id: "C\(j+1)", name: "C\(j+1)", kind: .numeric, values: v.map(Cell.number))
+            }
+            let w = Worksheet(id: 1, name: "W", rowCount: y.count, columns: columns)
+            let names = columns.dropFirst().map(\.id)
+            let predictors = names.joined(separator: " ")
+            let forced = names.dropLast().joined(separator: " ")
+            for verb in ["REGRESS","GLM"] {
+                let script = "\(verb);\nRESPONSE C1;\nCONTINUOUS \(predictors);\nTERMS \(predictors);\nFORWARD;\nFORCE \(forced)."
+                let cmd = try SessionCommands.execute(script, workbook: Workbook(name: "W", sheets: [w]), sheetID: 1)
+                XCTAssertNil(cmd.issue)
+                let model = try XCTUnwrap(cmd.reports.first?.regression)
+                XCTAssertEqual(model.coefficients.map(\.term).dropFirst(), names.dropLast())
+                XCTAssertEqual(model.s, 1, accuracy: 1e-12)
+            }
+        }
+    }
+
+    func testClosePredictorsSkipRedundantSixthTermRegardlessOfRowOrder() throws {
+        // C7 = C6. The first nonzero pivot can be tiny despite a well
+        // conditioned forced model. SSE = 2 with two residual degrees of freedom.
+        let data: [[Double]] = [
+            [1,0,0,0,0,0,0,-1],
+            [0,0x1p-130,1,1,1,1,1,0], [0,0,1,1,1,1,0,0],
+            [0,0,0,1,1,1,0,0], [0,0,0,0,1,1,0,0],
+            [0,0,0,0,0,1,0,0], [0,0,0,0,0,1,0,0]
+        ]
+        for order in [Array(0..<8), [0,6,2,3,4,5,1,7]] {
+            let columns = data.enumerated().map { j, values in
+                Column(id: "C\(j+1)", name: "C\(j+1)", kind: .numeric, values: order.map { Cell.number(values[$0]) })
+            }
+            let w = Worksheet(id: 1, name: "W", rowCount: 8, columns: columns)
+            for verb in ["REGRESS","GLM"] {
+                for selection in ["FORWARD","STEPWISE"] {
+                    let script = "\(verb);\nRESPONSE C1;\nCONTINUOUS C2 C3 C4 C5 C6 C7;\nTERMS C2 C3 C4 C5 C6 C7;\n\(selection);\nAENTER 0.05;\nFORCE C2 C3 C4 C5 C6."
+                    let cmd = try SessionCommands.execute(script, workbook: Workbook(name: "W", sheets: [w]), sheetID: 1)
+                    XCTAssertNil(cmd.issue)
+                    if let model = cmd.reports.first?.regression {
+                        XCTAssertEqual(model.coefficients.map(\.term).suffix(5), ["C2","C3","C4","C5","C6"])
+                        XCTAssertEqual(model.s, 1, accuracy: 1e-12)
+                    } else { XCTFail("Missing selected model") }
+                }
+            }
+        }
+    }
+
+    func testClosePredictorsSkipOnlyProvenAliasesDuringSelection() throws {
+        // C4 = C2/3 + C3 exactly, although 1/3 cannot be represented in Double.
+        let u = [1.0,1,1,1,-1,-1,-1,-1]
+        let v = [1.0,1,-1,-1,1,1,-1,-1]
+        let noise = [1.0,-1,1,-1,1,-1,1,-1]
+        let y = u.indices.map { 2*u[$0] + v[$0] + noise[$0] }
+        let alias = u.indices.map { u[$0]+v[$0] }
+        let unknown = u.indices.map { alias[$0] == 0 ? 0x1p-80 : alias[$0] }
+        func run(_ z: [Double], _ command: String, _ method: String) throws -> (String?, LinearRegressionResult?) {
+            let inputs = [y,u.map { 3*$0 },v,z]
+            let columns = inputs.enumerated().map { j, values in
+                Column(id: "C\(j+1)", name: "C\(j+1)", kind: .numeric, values: values.map(Cell.number))
+            }
+            let w = Worksheet(id: 1, name: "W", rowCount: 8, columns: columns)
+            let clause = method.isEmpty ? "" : ";\n\(method);\nAENTER 0.05;\nFORCE C2 C3"
+            let script = "\(command);\nRESPONSE C1;\nCONTINUOUS C2 C3 C4;\nTERMS C2 C3 C4\(clause)."
+            let r = try SessionCommands.execute(script, workbook: Workbook(name: "W", sheets: [w]), sheetID: 1)
+            return (r.issue,r.reports.first?.regression)
+        }
+        for command in ["REGRESS","GLM"] {
+            let (reason,full) = try run(alias,command,"")
+            XCTAssertNil(full)
+            XCTAssertTrue(reason?.contains("Предикторы линейно зависимы.") == true, reason ?? command)
+            for method in ["FORWARD","STEPWISE"] {
+                for candidate in [alias, Array(repeating:0.0,count:8), Array(repeating:1.0,count:8)] {
+                    let (issue,model) = try run(candidate,command,method)
+                    XCTAssertNil(issue)
+                    let fitted = try XCTUnwrap(model)
+                    XCTAssertEqual(fitted.coefficients.map(\.term).suffix(2), ["C2","C3"])
+                    XCTAssertEqual(fitted.s, sqrt(8.0/5), accuracy: 1e-12)
+                }
+                let (issue,model) = try run(unknown,command,method)
+                XCTAssertNil(model)
+                XCTAssertTrue(issue?.contains("с повышенной точностью") == true, issue ?? command)
+            }
+        }
+    }
+
+    func testClosePredictorsKeepForecastSEAfterOppositeTranslations() throws {
+        // With four orthogonal signs (including the intercept), h is 4/32.
+        // Moving the predictors' origins cannot change a training-row forecast.
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let rows = 0..<32
+        func signs(_ mask: Int) -> [Double] { rows.map { $0 & mask == 0 ? 1 : -1 } }
+        let a = signs(1), b = signs(2), u = signs(4), noise = signs(8)
+        let y = rows.map { i in 2*a[i] + 0.5*b[i] + 0.375*u[i] + noise[i] }
+        for combined in [false,true] {
+            let z = rows.map { i in a[i] + (combined ? b[i] : 0) + 0x1p-48*u[i] - 0.25 }
+            let terms = [column("C2", a.map { $0 + 0.25 }), column("C3", b.map { $0 + 0.25 }), column("C4", z)]
+            let fit = try LinearRegression.fit(response: column("C1", y), predictors: terms)
+            for i in [0,4] {
+                let p = try fit.model.predict(terms.map { $0.values[i] })
+                XCTAssertEqual(p.value, y[i]-noise[i], accuracy: 1e-12)
+                XCTAssertEqual(p.standardError, sqrt(1.0/7), accuracy: 1e-12)
+            }
+        }
+    }
+
+    func testClosePredictorsWithThirdColumnAndThroughOrigin() throws {
+        // Orthogonal signs give t = c * sqrt(df) for the last term. The
+        // small independent component must survive even in a sum of columns.
+        let order = [3,10,9,15,8,12,0,1,5,11,13,4,14,7,2,6]
+        func signs(_ mask: Int) -> [Double] { order.map { $0 & mask == 0 ? 1 : -1 } }
+        let a = signs(1), b = signs(2), u = signs(4), noise = signs(8)
+        let cases: [(String, Double, Double, Double)] = [
+            ("combo", 0x1p-44, 0.6289690805714018, 0.05000000195061715),
+            ("extra", 0x1p-25, 0.6289690931507834, 0.04999999804938274),
+            ("origin", 0x1p-30, 0.5732183481179641, 0.050000001996040724)
+        ]
+        for (kind, gap, c, expected) in cases {
+            let origin = kind == "origin"
+            let z = a.indices.map { i in a[i] + (kind == "combo" ? b[i] : 0) + gap * u[i] }
+            let y = a.indices.map { i -> Double in
+                let base = 2*a[i] + (origin ? 0 : 0.5*b[i])
+                return base + c*u[i] + noise[i]
+            }
+            let data = origin ? [y,a,z] : [y,a,b,z]
+            let columns = data.enumerated().map { i, values in
+                Column(id: "C\(i+1)", name: "C\(i+1)", kind: .numeric, values: values.map(Cell.number))
+            }
+            let sheet = Worksheet(id: 1, name: "W", rowCount: 16, columns: columns)
+            let terms = origin ? "C2 C3" : "C2 C3 C4"
+            for cmd in origin ? ["REGRESS"] : ["REGRESS","GLM"] {
+                let clause = origin ? "NOCONSTANT;\n" : ""
+                let script = "\(cmd);\nRESPONSE C1;\nCONTINUOUS \(terms);\n\(clause)TERMS \(terms)."
+                let run = try SessionCommands.execute(script, workbook: Workbook(name: "W", sheets: [sheet]), sheetID: 1)
+                XCTAssertNil(run.issue, kind)
+                guard run.issue == nil else { continue }
+                let project = SigmaProject(workbook: run.workbook, runs: run.reports)
+                let saved = try SigmaProject.decode(project.encode())
+                let r = try XCTUnwrap(saved.runs.first?.regression)
+                let last = try XCTUnwrap(r.coefficients.last)
+                XCTAssertEqual(try XCTUnwrap(last.p), expected, accuracy: 1e-13, kind)
+                XCTAssertEqual(try XCTUnwrap(r.anova[data.count-1].p), expected, accuracy: 1e-13, kind)
+                XCTAssertEqual(last.lower > 0, expected < 0.05, kind)
+                if kind == "extra" { XCTAssertEqual(try XCTUnwrap(r.coefficients[2].vif), 1, accuracy: 1e-12) }
+                let h = origin ? 0.125 : 0.25
+                for i in [0,7,11] {
+                    let prediction = try r.model.predict(data.dropFirst().map { .number($0[i]) })
+                    XCTAssertEqual(prediction.value, y[i]-noise[i], accuracy: 1e-12, kind)
+                    XCTAssertEqual(prediction.standardError, r.s*sqrt(h), accuracy: 1e-12, kind)
+                    XCTAssertEqual(r.observations[i].leverage, h, accuracy: 1e-12, kind)
+                }
+            }
+        }
+    }
+
+    func testClosePredictorsKeepInferenceAndPredictionAfterRestore() throws {
+        let x = [-1.0, 1, -1, -1, 1, -1, 1, 1]
+        let z = zip(x, [1.0, 1, -1, -1, -1, 1, 1, -1]).map { $0 + 0x1p-48 * $1 }
+        let y = [-1.8504008662541929, 4.149599133745808, -2.149599133745807, -4.149599133745808,
+                 1.8504008662541929, 0.14959913374580713, 2.149599133745807, -0.14959913374580713]
+        let columns = [y,x,z,Array(repeating: 1.0, count: 8)].enumerated().map { i, values in
+            Column(id: "C\(i+1)", name: "C\(i+1)", kind: .numeric, values: values.map(Cell.number))
+        }
+        let sheet = Worksheet(id: 1, name: "W", rowCount: 8, columns: columns)
+        for command in ["REGRESS","GLM"] {
+            for clause in ["", "WEIGHT C4;\n", "FORWARD;\nAENTER 0.05;\nFORCE C2;\n"] {
+                let script = "\(command);\nRESPONSE C1;\nCONTINUOUS C2 C3;\n\(clause)TERMS C2 C3."
+                let run = try SessionCommands.execute(script, workbook: Workbook(name: "W", sheets: [sheet]), sheetID: 1)
+                XCTAssertNil(run.issue, script)
+                guard run.issue == nil else { continue }
+                let project = SigmaProject(workbook: run.workbook, runs: run.reports)
+                let saved = try SigmaProject.decode(project.encode())
+                XCTAssertEqual(saved, project)
+                let result = try XCTUnwrap(saved.runs.first?.regression)
+                if clause.isEmpty {
+                    let archive = try MinitabProjectWriting.fileContents(saved)
+                    XCTAssertTrue(archive.compatibilityWarning?.contains(".sigmatab") == true)
+                    let book = try WorkbookReading.readMinitab(archive.data, isProject: true)
+                    let restored = try XCTUnwrap(book.sheets.first)
+                    for i in 0..<3 { XCTAssertEqual(restored.columns[i].values, columns[i].values) }
+                }
+                if clause.hasPrefix("FORWARD") {
+                    XCTAssertEqual(result.coefficients.count, 2)
+                    continue
+                }
+                let b = try XCTUnwrap(result.coefficients.last)
+                XCTAssertEqual(try XCTUnwrap(b.p), 0.05000000155971535, accuracy: 1e-12)
+                XCTAssertEqual(try XCTUnwrap(b.lower), -3235833.926856113, accuracy: 0.0003)
+                let pred = try result.model.predict([.number(x[0]), .number(z[0])])
+                XCTAssertEqual(pred.value, -0.8504008662541929, accuracy: 1e-12)
+                XCTAssertEqual(pred.standardError, 0.7745966692414834, accuracy: 1e-12)
+                XCTAssertEqual(try XCTUnwrap(result.press), 20.48, accuracy: 1e-10)
+            }
+        }
+    }
+
+    func testClosePredictorsDistinguishExactAliasFromUnresolvedPivot() throws {
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let y = column("C1", [1,2,-2,3,-1,2,4,0])
+        let x = column("C2", [-1,0,1,-1,0,1,1,-1])
+        for gap in [0.0, 0x1p-80] {
+            let z = column("C3", [-1,gap,1,-1,0,1,1,-1])
+            XCTAssertThrowsError(try LinearRegression.fit(response: y, predictors: [x,z])) { error in
+                let reason = gap == 0 ? "Предикторы линейно зависимы." : "с повышенной точностью"
+                XCTAssertTrue(error.localizedDescription.contains(reason), error.localizedDescription)
+            }
+        }
+    }
+
+    func testClosePredictorsKeepRankAndInterceptAfterTranslation() throws {
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let base = 0x1p52
+        let x = column("C2", [0.0,1,2,3].map { base + $0 })
+        let z = column("C3", [-0x1p-50, 1 + 3*0x1p-50, 2 - 3*0x1p-50, 3 + 0x1p-50])
+        let y = column("C1", [1,-1,-1,1])
+        let w = column("C2", [-1.0,1,-1,1,-1,1,-1,1].map { base + 4096*$0 })
+        let v = [-1.0,-1,1,1,-1,-1,1,1]
+        let u = column("C3", zip(w.values, v).map { ($0.number ?? 0) + $1 })
+        let response = column("C1", v.indices.map { 0.25 + 1.25*v[$0] + ($0 < 4 ? -0.125 : 0.125) })
+        let fit = try LinearRegression.fit(response: response, predictors: [w,u])
+        let constant = fit.coefficients[0]
+        XCTAssertEqual(constant.estimate, 0.25, accuracy: 1e-12)
+        // x=z=0 is far beyond the observations. In the orthogonal (1,u,v)
+        // coordinates this is (1,-2^40,0), not the sample center.
+        let error = 0.125 * sqrt((1 + 0x1p80) / 5)
+        XCTAssertEqual(constant.standardError, error, accuracy: error * 1e-12)
+        XCTAssertEqual(try XCTUnwrap(constant.p), 0.999999999996912, accuracy: 1e-13)
+        XCTAssertEqual(constant.lower, -157999703434.08853, accuracy: 0.001)
+        let model = try LinearRegression.fit(response: y, predictors: [x,z])
+        // The response is orthogonal to the intercept and both predictors.
+        // Small errors hidden in the training fits grow at the origin.
+        for term in model.coefficients {
+            XCTAssertEqual(term.estimate, 0, accuracy: 1e-12)
+        }
+        let atOrigin = try model.model.predict([.number(0),.number(0)])
+        XCTAssertEqual(atOrigin.value, 0, accuracy: 1e-12)
+        for i in 0..<4 {
+            let prediction = try model.model.predict([x.values[i],z.values[i]])
+            XCTAssertEqual(prediction.value, 0, accuracy: 1e-12)
+            XCTAssertEqual(prediction.standardError, sqrt(3), accuracy: 1e-12)
+            XCTAssertEqual(model.observations[i].leverage, 0.75, accuracy: 1e-12)
+        }
+    }
+
+    func testClosePredictorsKeepSubtractionRemainderForExtrapolation() throws {
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let x = [1.0,1.5,1,1.5,1,1.5,1,1.5]
+        let v = [-1.0,-1,1,1,-1,-1,1,1]
+        let z = zip(x,v).map { $0 + 0x1p-48*$1 }
+        let y = v.indices.map { 0.25 + v[$0] + ($0 < 4 ? -0.125 : 0.125) }
+        let model = try LinearRegression.fit(response: column("C1", y), predictors: [column("C2", x), column("C3", z)]).model
+        let result = try model.predict([.number(0.5.nextDown), .number(0.5.nextDown)])
+        XCTAssertEqual(result.value, 0.25, accuracy: 1e-12)
+        XCTAssertEqual(result.standardError, 0.125*sqrt(2), accuracy: 1e-12)
+    }
+
+    func testClosePredictorsDoNotCreateSignificanceFromTinyResidual() throws {
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let t = 0x1p-120
+        let x = column("C2", [-1,1,-1,1,-1,1,0,0,0,0])
+        let z = column("C3", [-1-0x1p-20,1+0x1p-20,-1,1,-1,1,0,0,0,0])
+        let y = column("C1", [-1,1,-1,1,-1,1,-t,t,-t,t])
+        let fit = try LinearRegression.fit(response: y, predictors: [x,z])
+        XCTAssertEqual(fit.coefficients[2].p, 1)
+        XCTAssertEqual(fit.s / t, 2/sqrt(7), accuracy: 1e-12)
+
+        let other = column("C1", [-1-0x1p-20,1+0x1p-20,-1,1,-1,1,-t,t,-t,t])
+        let repeated = try LinearRegression.fit(response: other, predictors: [x,z])
+        XCTAssertEqual(repeated.coefficients[1].p, 1)
+        XCTAssertEqual(repeated.s / t, 2/sqrt(7), accuracy: 1e-12)
+    }
+
+    func testClosePredictorsKeepSmallEndpointEvenAtAdjacentSignificance() throws {
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let x = [-1.0,1,-1,1,-1,1,-1,1]
+        let z = zip(x, [-1.0,-1,1,1,-1,-1,1,1]).map { $0 + 0x1p-48 * $1 }
+        let y = [-4.149599145241798,-0.14959914524179863,-1.8504008547582014,2.1495991452417984,
+                 -2.1495991452417984,1.8504008547582014,0.14959914524179863,4.149599145241798]
+        let result = try LinearRegression.fit(response: column("C1",y), predictors: [column("C2",x), column("C3",z)])
+        let slope = try XCTUnwrap(result.coefficients.last)
+        XCTAssertGreaterThan(try XCTUnwrap(slope.p), 0.05)
+        XCTAssertEqual(slope.lower, -0.01593113973874235, accuracy: 1e-12)
+    }
+
+    func testClosePredictorsKeepANOVAWhenWeightsAreLarge() throws {
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let x = [-1.0,1,-1,1,-1,1,-1,1]
+        let v = [-1.0,-1,1,1,-1,-1,1,1]
+        let z = zip(x,v).map { $0 + 9 * 0x1p-13 * $1 }
+        let y = x.indices.map { i in (2*x[i] + 1.25*v[i] + (i < 4 ? -1 : 1)) * 0x1p-494 }
+        // In the orthogonal (1,x,v) basis the partial F is 5 * 1.25².
+        // Multiplying all weights by the same number cannot change it.
+        for weight in [0x1p987, 0x1p1000] {
+            let fit = try LinearRegression.fit(response: column("C1",y), predictors: [column("C2",x), column("C3",z)],
+                                               weights: column("C4",Array(repeating:weight, count:8)))
+            let term = fit.anova[2]
+            XCTAssertEqual(try XCTUnwrap(term.f), 7.8125, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(term.p), 0.0382146793901803, accuracy: 1e-13)
+            XCTAssertEqual(try XCTUnwrap(term.p), try XCTUnwrap(fit.coefficients[2].p), accuracy: 1e-13)
+        }
+    }
+
+    func testClosePredictorsWithUnequalWeightsKeepCoefficientInterval() throws {
+        func column(_ id: String, _ x: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: x.map(Cell.number))
+        }
+        let x = column("C2", [-0.375,-0.125,0.25,0.125,-0.5,0,0.375,-0.25])
+        let z = column("C3", [-0.6874999991874443,-0.31250000003323963,0.250000000777389,0.06250000035132641,
+                              -0.8750000008827425,-0.12500000055001217,0.4375000008731936,-0.499999999159344])
+        let y = column("C1", [0.7627474426970089,-0.38350440790120527,1.1823188942104683,-0.05788685502202909,
+                              -1.1399882092206837,-1.5222891025476253,-0.16406841037732164,0.9594656610218002])
+        let w = column("C4", [0.25,4,4,0.5,4,0.5,2,0.5])
+        let result = try LinearRegression.fit(response: y, predictors: [x,z], weights: w)
+        let b = try XCTUnwrap(result.coefficients.last)
+        XCTAssertEqual(try XCTUnwrap(b.p), 0.050000001559715394, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(b.lower), -15.99433264599665, accuracy: 1e-9)
+        XCTAssertEqual(result.observations[0].fitted, 1.3664136529949504, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(result.press), 9.282005271789263, accuracy: 1e-10)
+    }
+
+    func testRegressionMissingRowsUseTheExtentOfModelColumns() throws {
+        let other = Column(id: "C1", name: "Other", kind: .numeric, values: Array(repeating: .number(1), count: 12))
+        let book = Workbook(name: "Book", sheets: [Worksheet(id: 1, name: "W", rowCount: 12, columns: [other])])
+        for (extraY, extraX, missing) in [("", "", 0), (" *", "", 1), ("", " * *", 2), (" *", " *", 1)] {
+            let input = "SET C2\n1 0 1 0 1 0 1 0\(extraY)\nEND\nSET C3\n0 0 0 1 1 1 2 2\(extraX)\nEND\n"
+            for model in ["REGRESS", "GLM", "GZLM;\nBINOMIAL", "GZLM;\nPOISSON"] {
+                let cmd = input + model + ";\nRESPONSE C2;\nCONTINUOUS C3;\nTERMS C3;\nFITS C4;\nRESIDUALS C5;\nCOEFFICIENTS C6."
+                let result = try SessionCommands.execute(cmd, workbook: book, sheetID: 1)
+                XCTAssertNil(result.issue, model)
+                let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+                let saved = try SigmaProject.decode(project.encode())
+                let sheet = try XCTUnwrap(saved.workbook.sheets.first)
+                XCTAssertEqual(sheet.columns.suffix(3).map(\.dataRowCount), [8 + missing, 8 + missing, 2], model)
+                let report = try XCTUnwrap(saved.runs.first)
+                let count = report.regression?.missing ?? report.binaryLogistic?.missing ?? report.poissonRegression?.missing
+                XCTAssertEqual(count, missing, model)
+                let metric = report.regression == nil ? "Исключено строк" : "Пропущено строк"
+                XCTAssertEqual(report.metrics.first { $0.name == metric }?.value, Double(missing), model)
+            }
+            let run = try SessionCommands.execute(input + "FITLINE C2 C3;\nFITS C4.\nBREG C2 C3.", workbook: book, sheetID: 1)
+            XCTAssertNil(run.issue)
+            XCTAssertEqual(run.reports.first?.fittedLine?.fit.missing, missing)
+            XCTAssertEqual(run.workbook.sheets.first?.columns.last?.dataRowCount, 8 + missing)
+            XCTAssertEqual(run.reports.last?.metrics.first { $0.name == "Пропущено строк" }?.value, Double(missing))
+        }
+    }
+
+    func testRegressionKeepsOriginalExtentWhenMaskingIncompleteRows() throws {
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number)
+                   + Array(repeating: .missing, count: 12 - values.count))
+        }
+        let y = column("C1", [1, 4, 2, 5, 1, 5, 3, 5, 10])
+        let x = column("C2", [-1, 1, -1, 1, -1, 1, -1, 1])
+        let z = column("C3", [-1, -1, 1, 1, -1, -1, 1, 1])
+        let sheet = Worksheet(id: 1, name: "W", rowCount: 12, columns: [y, x, z])
+        let assistant = try AssistantRegression.multiple(response: y, continuous: [x, z], factor: nil, order: 1,
+                                                          timeOrder: false, sheet: sheet, lines: [], cancellation: {})
+        XCTAssertEqual(assistant.regression?.missing, 1)
+        XCTAssertEqual(try FactorialAnalysis.fit(response: y, factors: [x, z]).result.fit.missing, 1)
+        XCTAssertEqual(try FullyNestedANOVA.fit(response: y, factors: [x]).missing, 1)
+    }
+
+    func testRestoredRegressionRetainsProductAndSumRoundingErrors() throws {
+        let predictors = ["C2", "C3"].map {
+            RegressionPredictor(id: $0, name: $0, levels: [], coding: nil, nested: nil)
+        }
+        let model = try LinearRegressionModel.restoredLeastSquares(
+            response: "Y", predictors: predictors, terms: predictors.map { RegressionTerm([$0.id]) },
+            coefficients: [1.5e16, 1, -9999999999999998],
+            inverseCrossProduct: [[0.125, 0, 0], [0, 0.125, 0], [0, 0, 0.125]],
+            confidence: 0.95, errorDF: 5, meanSquareError: 1, coding: nil, responsePower: nil)
+        // 15000000000000000 + 1 - 14999999999999997, with both operations inexact.
+        let prediction = try model.predict([.number(1), .number(1.5)])
+        XCTAssertEqual(prediction.value, 4)
+        let columns = [4.0, 1, 1.5].enumerated().map { i, value in
+            Column(id: "C\(i + 1)", name: "C\(i + 1)", kind: .numeric, values: [.number(value)])
+        }
+        let sheet = Worksheet(id: 1, name: "Imported", rowCount: 1, columns: columns)
+        let rows = try XCTUnwrap(model.worksheetDiagnostics(response: columns[0], in: sheet, rows: IndexSet(integer: 0), cancellation: {}))
+        XCTAssertEqual(rows.first?.residual, 0)
+    }
+
+    func testShiftedResponseKeepsResidualsInterceptAndPredictionBounds() throws {
+        for origin in [1e16, -1e16] {
+            let x = Column(id: "C2", name: "X", kind: .numeric, values: (0..<5).map { .number(Double($0)) })
+            let y = Column(id: "C1", name: "Y", kind: .numeric, values: [0.0, 0, 0, 2, 2].map { .number(origin + $0) })
+            let fit = try LinearRegression.fit(response: y, predictors: [x])
+            let sheet = Worksheet(id: 1, name: "Study", rowCount: 5, columns: [y, x])
+            let rows = try XCTUnwrap(fit.model.worksheetDiagnostics(response: y, in: sheet, rows: IndexSet(integersIn: 0..<5), cancellation: {}))
+            XCTAssertEqual(rows.count, 5)
+            for (row, expected) in zip(rows, [0.4, -0.2, -0.8, 0.6, 0]) {
+                XCTAssertEqual(row.residual, expected, accuracy: 1e-12)
+            }
+            // In worksheet units the spacing is 2. Round each endpoint once.
+            let constant = fit.coefficients[0]
+            XCTAssertEqual(constant.estimate, origin)
+            XCTAssertEqual(constant.lower, origin - 2)
+            XCTAssertEqual(constant.upper, origin + 2)
+            let export = try XCTUnwrap(fit.model.leastSquaresExportParameters())
+            XCTAssertEqual(export.estimates[0], constant.estimate)
+            let mean = try fit.model.predict([.number(2)])
+            XCTAssertEqual(mean.meanLower, origin)
+            XCTAssertEqual(mean.meanUpper, origin + 2)
+            XCTAssertEqual(mean.predictionLower, origin - 2)
+            XCTAssertEqual(mean.predictionUpper, origin + 4)
+            let extrapolated = try fit.model.predict([.number(6)])
+            XCTAssertEqual(extrapolated.meanLower, origin)
+            // An imported model can store the entire offset inside the intercept.
+            let restored = try LinearRegressionModel.restoredLeastSquares(
+                response: "Y", predictors: fit.model.predictors, terms: fit.model.modelTerms,
+                coefficients: [origin, 0.25], inverseCrossProduct: [[0.6, -0.2], [-0.2, 0.1]],
+                confidence: 0.95, errorDF: 3, meanSquareError: 0.4, coding: nil, responsePower: nil)
+            let diagnostics = try XCTUnwrap(restored.worksheetDiagnostics(response: y, in: sheet, rows: IndexSet(integer: 1), cancellation: {}))
+            XCTAssertEqual(diagnostics.first?.residual, -0.25)
+            XCTAssertEqual(try restored.predict([.number(2)]).meanUpper, origin + 2)
+        }
+    }
+
+    func testModelSignificanceUsesUnroundedWeightedResponseCenter() throws {
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let x = column("C2", [0, 1, 2, 3, 4])
+        let weights = column("C3", [1, 2, 3, 4, 5])
+        for shift in [0.0, 1e12, 1e16, -1e16] {
+            let y = column("C1", [0.0, 0, 0, 2, 2].map { $0 + shift })
+            for w in [nil, weights] {
+                let fit = try LinearRegression.fit(response: y, predictors: [x], weights: w)
+                XCTAssertEqual(try XCTUnwrap(fit.anova.last).sumSquares, w == nil ? 4.8 : 14.4, accuracy: 1e-12)
+                XCTAssertEqual(fit.rSquared, w == nil ? 0.75 : 16.0 / 21, accuracy: 1e-12)
+                let modelP = try XCTUnwrap(fit.anova[0].p)
+                XCTAssertEqual(modelP, try XCTUnwrap(fit.anova[1].p), accuracy: 1e-12)
+                XCTAssertGreaterThan(modelP, 0.05)
+            }
+        }
+    }
+
+    func testZeroSlopeHasNoModelEffectAfterResponseTranslation() throws {
+        let x = Column(id: "C2", name: "X", kind: .numeric, values: (0..<10).map { .number(Double($0)) })
+        let offsets = [0.0, 0, 0, 2, 2, 2, 2, 0, 0, 0]
+        for shift in [0.0, 1e16] {
+            let y = Column(id: "C1", name: "Y", kind: .numeric, values: offsets.map { .number(shift + $0) })
+            let fit = try LinearRegression.fit(response: y, predictors: [x])
+            XCTAssertEqual(fit.anova[0].sumSquares, 0, accuracy: 1e-24)
+            XCTAssertEqual(try XCTUnwrap(fit.anova[0].p), 1, accuracy: 1e-12)
+            XCTAssertEqual(fit.rSquared, 0, accuracy: 1e-24)
+        }
+    }
+
+    func testTinyResponseKeepsInferenceAndDistinguishesUnrepresentableSquares() throws {
+        let x = Column(id: "C2", name: "X", kind: .numeric, values: (0..<8).map { .number(Double($0)) })
+        func response(_ step: Double) -> Column {
+            let origin = step * 0x1p52
+            let values = Array(repeating: Cell.number(origin), count: 4) + Array(repeating: .number(origin + step), count: 4)
+            return Column(id: "C1", name: "Y", kind: .numeric, values: values)
+        }
+        let base = try LinearRegression.fit(response: response(1), predictors: [x])
+        for step in [0x1p-512, 0x1p-530, 0x1p-536] as [Double] {
+            let result = try LinearRegression.fit(response: response(step), predictors: [x])
+            XCTAssertEqual(result.rSquared, 16.0 / 21, accuracy: 1e-12)
+            XCTAssertEqual(result.s / step, base.s, accuracy: 1e-12)
+            let sheet = Worksheet(id: 1, name: "Study", rowCount: 8, columns: [response(step), x])
+            let tables = try result.glmTables(in: sheet, requested: ["TEXPAND"], diagnostics: nil,
+                                              tests: [GLMTermTest(numerators: [RegressionTerm(["C2"])], denominator: nil)],
+                                              means: [])
+            let bic = try XCTUnwrap(tables.first { $0.headers.contains("BIC") }?.rows[0].last?.number)
+            let logSSE = 2 * log(base.s) + 2 * log(step) + log(6.0)
+            XCTAssertEqual(bic, 8 * (log(2 * Double.pi) + 1 + logSSE - log(8.0)) + 3 * log(8.0), accuracy: 1e-10)
+            let p = try XCTUnwrap(tables.first { $0.title == "Пользовательские F-тесты" }?.rows[0].last?.number)
+            XCTAssertEqual(p, 0.00465921494399392, accuracy: 1e-14)
+            XCTAssertEqual(try XCTUnwrap(result.predictedRSquared), try XCTUnwrap(base.predictedRSquared), accuracy: 1e-12)
+            for i in [0, 1] {
+                XCTAssertEqual(try XCTUnwrap(result.anova[i].p), 0.00465921494399392, accuracy: 1e-14)
+            }
+        }
+        // SSE is 10/21 of the least positive double. The mandatory SS column cannot represent it.
+        XCTAssertThrowsError(try LinearRegression.fit(response: response(0x1p-537), predictors: [x])) { error in
+            XCTAssertTrue(String(describing: error).contains("диапазон"))
+        }
+    }
+
+    func testSubnormalANOVAKeepsCustomRatioAndRefusesToStoreZeroMSE() throws {
+        func column(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let x = column("C2", [-1, 1, -1, 1])
+        let z = column("C3", [-1, 1, 1, -1])
+        let y = column("C1", [-99.0, 99, -85, 85].map { $0 * 0x1p-541 })
+        let fit = try LinearRegression.fit(response: y, predictors: [x, z])
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: 4, columns: [y, x, z])
+        let tests = [GLMTermTest(numerators: [RegressionTerm(["C2"])], denominator: RegressionTerm(["C3"]))]
+        let tables = try fit.glmTables(in: sheet, requested: [], diagnostics: nil, tests: tests, means: [])
+        let ratio = try XCTUnwrap(tables.last?.rows.first)
+        XCTAssertEqual(try XCTUnwrap(ratio[4].number), 8464.0 / 49, accuracy: 1e-10)
+        XCTAssertEqual(try XCTUnwrap(ratio[5].number), 0.0483453105730432, accuracy: 1e-14)
+
+        let steps = (0..<8).map(Double.init)
+        let predictor = column("C2", steps)
+        for offsets in [[-1.0, -1, 1, 1, 1, 1, -1, -1], steps] {
+            let response = column("C1", offsets.map { $0 * 0x1p-512 })
+            let exact = try LinearRegression.fit(response: response, predictors: [predictor])
+            XCTAssertEqual(exact.rSquared, offsets == steps ? 1 : 0, accuracy: 1e-24)
+        }
+        let response = column("C1", [0.0, 0, 0, 0, 1, 1, 1, 1].map { $0 * 0x1p-536 })
+        var source = Worksheet(id: 1, name: "Study", rowCount: 8, columns: [response, predictor])
+        try source.storeValue(.scalar(17), at: "K1")
+        let book = Workbook(name: "Study", sheets: [source])
+        let out = try SessionCommands.execute("REGRESS;\nRESPONSE C1;\nCONTINUOUS C2;\nMSE K1.", workbook: book, sheetID: 1)
+        XCTAssertNotNil(out.issue)
+        XCTAssertEqual(out.worksheet.constants?[1]?.value, 17)
+    }
+
+    func testPureErrorKeepsSmallReplicateContributions() throws {
+        let values = [1e8, -1e8] + (0..<512).map { $0.isMultiple(of: 2) ? 0.5 : -0.5 }
+        let x = Column(id: "C1", name: "Group", kind: .numeric,
+                       values: Array(repeating: Cell.number(0), count: values.count) + [.number(1), .number(2)])
+        let y = Column(id: "C2", name: "Response", kind: .numeric, values: (values + [0, 0]).map(Cell.number))
+        let fit = try LinearRegression.fit(response: y, predictors: [x])
+        let pure = try XCTUnwrap(fit.anova.first { $0.source == "Чистая ошибка" })
+        XCTAssertEqual(pure.df, 513)
+        XCTAssertEqual(pure.sumSquares, 2e16 + 128, accuracy: 4)
+    }
+
+    func testQuadraticFitKeepsCoefficientsAndDesignInWorksheetUnits() throws {
+        let shift = 1e9
+        var x: [Cell] = [], z: [Cell] = [], y: [Cell] = []
+        for a in [-4.0, -2, 0, 2, 4] {
+            for b in [-2.0, 0, 2] {
+                for noise in [-0.125, 0.125] {
+                    x.append(.number(a + shift))
+                    z.append(.number(b + shift))
+                    y.append(.number(1 + a + b / 2 + a * a / 8 - a * b / 16 + noise))
+                }
+            }
+        }
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: y.count, columns: [
+            Column(id: "C1", name: "Response", kind: .numeric, values: y),
+            Column(id: "C2", name: "X", kind: .numeric, values: x),
+            Column(id: "C3", name: "Z", kind: .numeric, values: z)
+        ])
+        for verb in ["REGRESS", "GLM"] {
+            let result = try SessionCommands.execute("""
+                \(verb);
+                  RESPONSE C1;
+                  CONTINUOUS C2 C3;
+                  TERMS C2 C3 C2*C2 C2*C3;
+                  COEFFICIENTS C4\(verb == "GLM" ? ";\n  XMATRIX M1" : "").
+                """, workbook: Workbook(name: "Study", sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            let fit = try XCTUnwrap(result.reports.first?.regression)
+            XCTAssertEqual(fit.s * fit.s, 30.0 / 25 / 64, accuracy: 1e-12)
+            // Expand x = X − 10⁹, z = Z − 10⁹ and apply the same map to the covariance.
+            let expected = [6.24999985e16, -187499999, 62500000.5, 0.125, -0.0625]
+            let stored = result.worksheet.columns[3].values.prefix(5).compactMap(\.number)
+            XCTAssertEqual(stored, fit.coefficients.map(\.estimate))
+            for (value, target) in zip(stored, expected) {
+                XCTAssertEqual(value, target, accuracy: 1e-12 * abs(target))
+            }
+            XCTAssertEqual(fit.coefficients[1].standardError, 9224990.321326707, accuracy: 1e-5)
+            XCTAssertEqual(try XCTUnwrap(fit.coefficients[2].p), 1.6314411462340674e-11, accuracy: 1e-20)
+            XCTAssertEqual(try XCTUnwrap(fit.coefficients[4].vif) / 1e17, 5, accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(fit.anova[1].f), 413.11474969180335, accuracy: 1e-8)
+            if verb == "GLM" {
+                let matrix = try result.worksheet.matrixColumns(1)
+                XCTAssertEqual(matrix.compactMap { $0.values.first?.number },
+                               [1, shift - 4, shift - 2, pow(shift - 4, 2), (shift - 4) * (shift - 2)])
+            }
+            let estimate = try fit.model.predict([.number(shift + 2), .number(shift - 2)])
+            XCTAssertEqual(estimate.value, 2.75, accuracy: 1e-10)
+        }
+    }
+
+    func testHouseholderReflectionPreservesPrefixRankAndCancellationForTallInputs() throws {
+        for size in [1, 63, 64, 127, 128, 129, 513, 8744] {
+            let input = (0..<size).map { sin(Double($0)) }
+            let scale = sqrt(Double(size))
+            let direction = Array(repeating: 1 / scale, count: size)
+            let twiceMean = 2 * input.reduce(0, +) / Double(size)
+            var output = [7.0, 9.0] + input
+            LinearRegression.reflect(direction, from: 2, in: &output)
+            XCTAssertEqual(Array(output.prefix(2)), [7, 9])
+            for i in input.indices {
+                XCTAssertEqual(output[i + 2], input[i] - twiceMean, accuracy: 1e-12)
+            }
+        }
+        let x = (0..<513).map { Double($0) / 512 }
+        let y = x.map { 2 + 3 * $0 }
+        let columns = [Array(repeating: 1.0, count: x.count), x, x]
+        let factor = try LinearRegression.qrFactor(columns, rhs: y, cancellation: {})
+        XCTAssertEqual(factor.rank, 2)
+        var calls = 0
+        XCTAssertThrowsError(try LinearRegression.qrFactor(columns, rhs: y) {
+            calls += 1
+            if calls == 2 { throw CancellationError() }
+        }) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(calls, 2)
+    }
+
     func testPublishedWrinkleResistanceModel() throws {
         let result = try fit("WrinkleResistance", response: "Rating", predictors: ["Conc", "Ratio", "Temp", "Time"])
         XCTAssertEqual(result.observations.count, 32)
@@ -39,6 +657,35 @@ final class LinearRegressionTests: XCTestCase {
         let reopened = try SigmaProject.decode(project.encode())
         XCTAssertEqual(reopened, project)
         XCTAssertEqual(try reopened.runs.first?.regression?.model.predict([.number(35), .number(34), .number(16)]), result)
+    }
+
+    func testMPXWarnsWhenOnlyTheWeightedRegressionReportCanBeSaved() throws {
+        let csv = "X,Y,W\n1,2,1\n2,3,2\n3,7,3\n4,7,4\n5,11,5"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Study")
+        let sheet = try XCTUnwrap(book.sheets.first)
+        let forecast = try SessionCommands.execute("""
+            REGRESS;
+              RESPONSE C2;
+              CONTINUOUS C1;
+              WEIGHT C3;
+              NOCONSTANT;
+              BOXCOX 0.
+            """, workbook: book, sheetID: sheet.id)
+        XCTAssertNil(forecast.issue)
+        let run = try XCTUnwrap(forecast.reports.first)
+        var project = SigmaProject(workbook: book, runs: [run])
+        let file = try MinitabProjectWriting.fileContents(project)
+        XCTAssertTrue(file.compatibilityWarning?.contains("прогноз") == true)
+        XCTAssertTrue(file.compatibilityWarning?.contains(".sigmatab") == true)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try file.data.write(to: url)
+        let restored = try WorkbookReading.openProject(url)
+        XCTAssertEqual(restored.runs.map(\.title), [run.title])
+        XCTAssertNil(restored.runs.first?.predictionFit)
+        XCTAssertNotNil(try SigmaProject.decode(project.encode()).runs.first?.predictionFit)
+        project.workbook.sheets[0].dataRevision = UUID()
+        XCTAssertNil(try MinitabProjectWriting.fileContents(project).compatibilityWarning)
     }
 
     func testArchivedFitDoesNotReplaceActiveWorksheetModelOnResave() throws {
@@ -332,6 +979,202 @@ final class LinearRegressionTests: XCTestCase {
         let exported = try XCTUnwrap(reopened.compactMap(\.storedLinearRegression).first)
         XCTAssertEqual(exported.predictors.map(\.id), ["C1", "C2", "C3"])
         XCTAssertEqual(try exported.predict([6, 6, 150].map(Cell.number)).value, 3.45343106976479, accuracy: 1e-10)
+    }
+
+    func testInteractionUsesTrainingScaleForSelectionAndMallowsCP() throws {
+        for order in [[2, 4, 0, 1, 7, 5, 6, 3], [4, 2, 0, 7, 3, 5, 6, 1], Array(0..<8)] {
+            let x = order.map { $0 & 1 == 0 ? -1.0 : 1.0 }
+            let z = order.map { $0 & 2 == 0 ? -1.0 : 1.0 }
+            let y = x.indices.map { 25769803776 * x[$0] + 1.3882225525988972 * x[$0] * z[$0] + (order[$0] < 4 ? -1.0 : 1.0) }
+            func col(_ id: String, _ values: [Double]) -> Column {
+                Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+            }
+            let split = col("C4", Array(repeating: 0.0, count: 8) + [1, 1])
+            let parents = [RegressionTerm(["C2"]), RegressionTerm(["C3"])]
+            let product = RegressionTerm(["C2", "C3"])
+            var selection = RegressionSelection(method: .stepwise)
+            selection.alphaEnter = 0.05
+            selection.alphaRemove = 0.05
+            selection.force = parents
+            selection.showDetails = true
+            let checked = try LinearRegression.fit(response: col("C1", y + [1e16, -1e16]),
+                predictors: [col("C2", x + [0, 0]), col("C3", z + [0, 0])], explicitTerms: parents + [product],
+                selection: selection, validation: .testColumn(split, testLevel: .number(1)))
+            XCTAssertEqual(checked.coefficients.count, 3)
+            selection.method = .backward
+            let model = try LinearRegression.fit(response: col("C1", y), predictors: [col("C2", x), col("C3", z)],
+                explicitTerms: parents + [product], selection: selection)
+            XCTAssertEqual(try XCTUnwrap(model.selection?.steps.first?.mallowsCP), 4, accuracy: 1e-12)
+            let sequential = try LinearRegression.fit(response: col("C1", y), predictors: [col("C2", x), col("C3", z)],
+                explicitTerms: [product] + parents, sequentialSS: true)
+            XCTAssertEqual(try XCTUnwrap(sequential.anova[1].p), 0.050000083073913, accuracy: 1e-12)
+        }
+    }
+
+    func testSmallInteractionAgainstDominantMainEffect() throws {
+        for (main, weighted, reject) in [(201326592.0, false, false), (402653184.0, false, true), (402653184.0, true, false)] {
+            for order in [Array(0..<8), [4, 2, 0, 7, 3, 5, 6, 1]] {
+                let x = order.map { $0 & 1 == 0 ? -1.0 : 1.0 }
+                let z = order.map { $0 & 2 == 0 ? -1.0 : 1.0 }
+                let w = x.map { weighted && $0 > 0 ? 4.0 : 1.0 }
+                let effect = 1.3882225525988972 * (weighted ? 1.25 : 1)
+                let y = x.indices.map { main * x[$0] + effect * x[$0] * z[$0] + (order[$0] < 4 ? -1.0 : 1.0) }
+                let columns = [y, x, z, w].enumerated().map { i, data in
+                    Column(id: "C\(i+1)", name: "C\(i+1)", kind: .numeric, values: data.map(Cell.number))
+                }
+                let book = Workbook(name: "Scale", sheets: [Worksheet(id: 1, name: "W", rowCount: 8, columns: columns)])
+                for mode in ["REGRESS", "GLM"] {
+                    let command = "\(mode);\nRESPONSE C1;\nCONTINUOUS C2 C3;\nWEIGHT C4;\nTERMS C2 C3 C2*C3"
+                    let result = try SessionCommands.execute(command + ".", workbook: book, sheetID: 1)
+                    let model = try XCTUnwrap(result.reports.first?.regression)
+                    let b = try XCTUnwrap(model.coefficients.last)
+                    XCTAssertEqual(b.estimate, (main + effect) - main, accuracy: 1e-12)
+                    XCTAssertEqual(b.standardError, weighted ? 0.625 : 0.5, accuracy: 1e-12)
+                    XCTAssertEqual(try XCTUnwrap(b.p) < 0.05, reject)
+                    XCTAssertEqual(b.lower > 0, reject)
+                    for row in model.observations { XCTAssertEqual(abs(row.residual), 1, accuracy: 1e-12) }
+                    let selected = try SessionCommands.execute(command + ";\nFORWARD;\nAENTER 0.05;\nFORCE C2 C3.",
+                                                               workbook: book, sheetID: 1)
+                    let terms = try XCTUnwrap(selected.reports.first?.regression?.coefficients)
+                    XCTAssertEqual(terms.count, reject ? 4 : 3)
+                }
+            }
+        }
+    }
+
+    func testInteractionCustomAndSequentialTestsUseUnroundedProbability() throws {
+        let x = [-1.0, 1, -1, 1, -1, 1, -1, 1]
+        let z = [-1.0, -1, 1, 1, -1, -1, 1, 1]
+        let y = x.indices.map { 1.3882225525988974 * x[$0] * z[$0] + ($0 < 4 ? -1.0 : 1.0) }
+        let columns = [y, x, z].enumerated().map { i, data in
+            Column(id: "C\(i+1)", name: "C\(i+1)", kind: .numeric, values: [4, 2, 0, 7, 3, 5, 6, 1].map { .number(data[$0]) })
+        }
+        let book = Workbook(name: "Tests", sheets: [Worksheet(id: 1, name: "W", rowCount: 8, columns: columns)])
+        for terms in ["C2 C3 C2*C3", "C2*C3 C2 C3;\nSSQUARES"] {
+            let command = "GLM;\nRESPONSE C1;\nCONTINUOUS C2 C3;\nTERMS \(terms);\nTEST C2*C3 / ERROR."
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+            let run = try XCTUnwrap(result.reports.first)
+            let model = try XCTUnwrap(run.regression)
+            let term = try XCTUnwrap(model.anova.first { $0.source.contains("C2") && $0.source.contains("C3") })
+            let custom = try XCTUnwrap(run.minitabTables?.first { $0.title == "Пользовательские F-тесты" })
+            XCTAssertLessThan(try XCTUnwrap(term.p), 0.05)
+            XCTAssertEqual(custom.rows.first?[5].number, term.p)
+        }
+    }
+
+    func testShiftedInteractionRetainsOneSidedLimitsAtTwoSidedThreshold() throws {
+        for sign in [1.0, -1.0] {
+            let x = [-1.0, 1, -1, 1, -1, 1, -1, 1]
+            let z = [-1.0, -1, 1, 1, -1, -1, 1, 1]
+            let y = x.indices.map { sign * 1.3882225525988972 * x[$0] * z[$0] + ($0 < 4 ? -1.0 : 1.0) }
+            let columns = [y, x.map { $0 + 4096 }, z].enumerated().map { i, data in
+                Column(id: "C\(i+1)", name: "C\(i+1)", kind: .numeric, values: data.map(Cell.number))
+            }
+            let book = Workbook(name: "Shift", sheets: [Worksheet(id: 1, name: "W", rowCount: 8, columns: columns)])
+            for mode in ["REGRESS", "GLM"] {
+                let command = "\(mode);\nRESPONSE C1;\nCONTINUOUS C2 C3;\nTERMS C2 C3 C2*C3;\nITYPE \(sign > 0 ? -1 : 1)."
+                let result = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+                XCTAssertNil(result.issue)
+                let fit = try XCTUnwrap(result.reports.first?.regression)
+                XCTAssertTrue(fit.model.acceptsSurfaceInputs)
+                let term = try XCTUnwrap(fit.coefficients.last)
+                XCTAssertEqual(sign > 0 ? term.lower : -term.upper, 0.32229915943557, accuracy: 1e-12)
+            }
+        }
+    }
+
+    func testInteractionDecisionIsIndependentOfRowOrderAndSelectionPath() throws {
+        // Four replicated cells, df=4. With u=|t|/sqrt(4+t²) the exact
+        // two-sided tail is 1-(3u-u³)/2 on the stored binary64 responses.
+        for (effect, reject) in [(1.3882225525988972, false), (1.3882225525988974, true)] {
+            for order in [Array(0..<8), [4, 2, 0, 7, 3, 5, 6, 1]] {
+                let x = order.map { $0 & 1 == 0 ? -1.0 : 1.0 }
+                let z = order.map { $0 & 2 == 0 ? -1.0 : 1.0 }
+                let y = order.indices.map { effect * x[$0] * z[$0] + (order[$0] < 4 ? -1.0 : 1.0) }
+                let columns = [y, x, z].enumerated().map { i, data in
+                    Column(id: "C\(i+1)", name: "C\(i+1)", kind: .numeric, values: data.map(Cell.number))
+                }
+                let book = Workbook(name: "Interaction", sheets: [Worksheet(id: 1, name: "W", rowCount: 8, columns: columns)])
+                for mode in ["REGRESS", "GLM"] {
+                    for method in ["", "FORWARD;\nAENTER 0.05", "BACKWARD;\nAREMOVE 0.05",
+                                   "STEPWISE;\nAENTER 0.05;\nAREMOVE 0.05"] {
+                        let select = method.isEmpty ? "" : ";\n\(method);\nFORCE C2 C3;\nHIERARCHICAL;\nALWAYS;\nSINGLE;\nTMSDETAILS;\nFULL"
+                        let command = "\(mode);\nRESPONSE C1;\nCONTINUOUS C2 C3;\nTERMS C2 C3 C2*C3\(select)."
+                        let result = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+                        XCTAssertNil(result.issue)
+                        let run = try XCTUnwrap(result.reports.first?.regression)
+                        XCTAssertEqual(run.coefficients.count, method.isEmpty || reject ? 4 : 3, command)
+                        if run.coefficients.count == 4 {
+                            let b = run.coefficients[3]
+                            XCTAssertEqual(try XCTUnwrap(b.p) < 0.05, reject)
+                            XCTAssertEqual(try XCTUnwrap(run.anova[3].p) < 0.05, reject)
+                            XCTAssertEqual(b.lower > 0, reject)
+                        }
+                        if let path = run.selection {
+                            for step in path.steps {
+                                if let terms = step.coefficients, terms.count == 4 {
+                                    XCTAssertEqual(try XCTUnwrap(terms[3].p) < 0.05, reject)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testHierarchicalSelectionKeepsQuadraticAndInteractionAfterTranslation() throws {
+        func fit(_ shift: Double, _ method: String) throws -> LinearRegressionResult {
+            var a: [Cell] = [], b: [Cell] = [], response: [Cell] = []
+            for x in [-6.0, -4, -2, 0, 2, 4, 6] {
+                for y in [-4.0, -2, 0, 2, 4] {
+                    let center = x + y / 2 + x * x / 8 - x * y / 32
+                    for noise in [-0.125, 0.125] {
+                        a.append(.number(shift + x))
+                        b.append(.number(shift + y))
+                        response.append(.number(center + noise))
+                    }
+                }
+            }
+            let sheet = Worksheet(id: 0, name: "Study", rowCount: a.count, columns: [
+                Column(id: "C1", name: "R", kind: .numeric, values: response),
+                Column(id: "C2", name: "X", kind: .numeric, values: a),
+                Column(id: "C3", name: "Y", kind: .numeric, values: b)
+            ])
+            let result = try SessionCommands.execute("""
+                REGRESS;
+                RESPONSE C1;
+                CONTINUOUS C2 C3;
+                TERMS C2 C3 C2*C2 C2*C3;
+                \(method);
+                HIERARCHICAL;
+                ALWAYS;
+                MULTIPLE;
+                TMSDETAILS;
+                FULL.
+                """, workbook: Workbook(name: "Regression", sheets: [sheet]), sheetID: 0)
+            XCTAssertNil(result.issue)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            return try XCTUnwrap(SigmaProject.decode(project.encode()).runs.first?.regression)
+        }
+        for method in ["STEPWISE", "FORWARD", "BACKWARD", "FINFORMATION"] {
+            let base = try fit(0, method)
+            XCTAssertEqual(base.model.explicitTerms?.count, 4)
+            for shift in [1e9, 1e16, -1e16] {
+                let actual = try fit(shift, method)
+                let selection = try XCTUnwrap(actual.selection)
+                XCTAssertEqual(selection.steps.map(\.terms), base.selection?.steps.map(\.terms))
+                XCTAssertEqual(actual.model.explicitTerms, base.model.explicitTerms)
+                XCTAssertEqual(actual.rSquared, base.rSquared, accuracy: 1e-12)
+                let step = try XCTUnwrap(selection.steps[selection.selectedStep].coefficients)
+                XCTAssertEqual(step.map(\.estimate), actual.coefficients.map(\.estimate))
+                XCTAssertEqual(step.map(\.p), actual.coefficients.map(\.p))
+                if actual.model.predictors.count == 2 {
+                    let prediction = try actual.model.predict([.number(shift + 2), .number(shift - 4)])
+                    XCTAssertEqual(prediction.value, 0.75, accuracy: 1e-10)
+                }
+            }
+        }
     }
 
     func testRegressSelectionHierarchyAndFixedRows() throws {

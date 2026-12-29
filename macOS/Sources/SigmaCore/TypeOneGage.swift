@@ -119,7 +119,7 @@ public enum TypeOneGage {
         let values = data.compactMap { $0 }
         guard values.count >= 5 else { throw SigmaError.invalid("Нужно не менее пяти измерений одной детали.") }
         let (mean, residual) = try Statistics.sampleCenter(values)
-        let stdev = sqrt(try Statistics.sampleVariance(values, center: mean, residual: residual))
+        let stdev = try Statistics.sampleDeviation(values, center: mean, residual: residual)
         let study = stdev * options.multiplier
         let bias = (mean - options.reference) + residual
         guard study.isFinite, study > 0 || stdev == 0, bias.isFinite else { throw Statistics.rangeError }

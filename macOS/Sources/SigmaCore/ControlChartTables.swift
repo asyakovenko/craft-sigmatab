@@ -113,6 +113,80 @@ public enum ControlChartTables {
     private static let subgroupKinds: Set<ControlChartKind> = [.mean, .range, .standardDeviation]
     private static let rareEventKinds: [ControlChartKind] = [.g, .t]
     private static let headers = ["Индекс", "Метка", "Размер", "Значение", "НКГ", "Центр", "ВКГ", "Сигнал"]
+
+    static let summaryTitle = "Сводка контрольной карты"
+
+    private static func commandName(_ lines: [String]) -> String {
+        let verb = lines.first?.split(whereSeparator: \.isWhitespace).first ?? ""
+        return verb.uppercased().trimmingCharacters(in: CharacterSet(charactersIn: ";."))
+    }
+
+    public static func isShortRun(_ lines: [String]) -> Bool {
+        let command = commandName(lines)
+        return command.count >= 4 && "ZMRCHART".hasPrefix(command)
+    }
+
+    static func usesSummary(_ lines: [String]) -> Bool {
+        guard let verb = lines.first?.split(whereSeparator: { $0.isWhitespace || $0 == ";" || $0 == "." }).first?.uppercased(),
+              verb.count >= 4 else { return false }
+        return ControlCharts.MeasurementMethod.allCases.contains { $0.rawValue.hasPrefix(verb) }
+            || ControlChartKind.attributeKind(command: verb) != nil
+    }
+
+    static func summary(in tables: [MinitabProjectTable], charts: [ControlChartSeries]?, lines: [String])
+        -> (table: MinitabProjectTable, metrics: [AnalysisMetric])? {
+        guard let chart = charts?.first, usesSummary(lines) else { return nil }
+        let kind = chart.kind
+        let candidates = tables.filter { $0.section == nil && $0.title == summaryTitle && $0.headers == ["Показатель", "Значение"] }
+        guard candidates.count == 1, let table = candidates.first, (2...4).contains(table.rows.count) else { return nil }
+        var names = ["Наблюдения (N)", "Пропуски", "Стандартное отклонение процесса (σ)"]
+        if kind.attributeCommand != nil {
+            names = ["Выборок", "Пропущено выборок", kind.attributeRateLabel]
+            if kind.isLaney, chart.points.first?.stage == nil { names.append(laneySigmaTitle) }
+        }
+        let multiple = chart.points.dropFirst().contains { $0.startsStage == true }
+        guard table.rows.count == (multiple ? 2 : names.count) else { return nil }
+        var metrics = [AnalysisMetric]()
+        for (i, row) in table.rows.enumerated() {
+            guard row.count == 2, row[0] == .text(names[i]),
+                  let value = row[1].number, value.isFinite, value >= 0,
+                  i >= 2 || Int(exactly: value) != nil else { return nil }
+            metrics.append(.init(names[i], value))
+        }
+        let count = metrics[0].value, missing = metrics[1].value
+        guard count > 0, count + missing <= Double(WorkbookReading.maxCells) else { return nil }
+        if kind.attributeCommand != nil || individualKinds.contains(kind) {
+            guard count + missing == Double(chart.points.count) else { return nil }
+            if kind != .movingRange {
+                guard count == Double(chart.points.count(where: { $0.value != nil })) else { return nil }
+            }
+        } else if subgroupKinds.contains(kind) {
+            guard count == chart.points.reduce(0.0, { $0 + Double($1.size) }) else { return nil }
+        }
+        if metrics.count >= 3, kind.attributeCommand != nil {
+            let rate = metrics[2].value
+            if (kind == .p || kind == .np || kind == .laneyP) && rate > 1 { return nil }
+            if kind == .np {
+                // The NP center is a count. SUBGROUP may supply a size or a worksheet constant.
+                let sizeLine = lines.dropFirst().lazy.compactMap { try? SessionSyntax.read($0[...], number: 0) }
+                    .first { $0.verb == "SUBGROUP" || $0.verb == "SUBG" }
+                for point in chart.points where point.value != nil {
+                    guard let center = point.limits?.center, (rate == 0) == (center == 0) else { return nil }
+                    let size = sizeLine == nil ? point.exposure : sizeLine?.tokens.dropFirst().first?.number
+                    if let size {
+                        let expected = size * rate
+                        guard expected.isFinite, abs(center - expected) <= 8 * expected.ulp else { return nil }
+                    }
+                }
+            } else if chart.points.contains(where: { $0.value != nil && $0.limits?.center != rate }) {
+                return nil
+            }
+        }
+        if metrics.last?.name == laneySigmaTitle,
+           tables.lazy.compactMap(laneySigma(in:)).first != metrics.last?.value { return nil }
+        return (table, metrics)
+    }
+
     static let laneySigmaTitle = "Поправка Лейни (σZ)"
 
     static func laneySigmaTable(_ value: Double) -> MinitabProjectTable {
@@ -178,12 +252,11 @@ public enum ControlChartTables {
     }
 
     static func restore(tables: [MinitabProjectTable], lines: [String]) -> [ControlChartSeries]? {
-        let verb = lines.first?.split(whereSeparator: \.isWhitespace).first ?? ""
-        let command = verb.uppercased().trimmingCharacters(in: CharacterSet(charactersIn: ";."))
+        let command = commandName(lines)
         let measurement = ControlCharts.MeasurementMethod.allCases.first {
             command == $0.rawValue || command.count >= 4 && $0.rawValue.hasPrefix(command)
         }
-        var kinds = (command.count >= 4 && "ZMRCHART".hasPrefix(command) ? [ControlChartKind.individuals, .movingRange] : measurement?.kinds)
+        var kinds = (isShortRun(lines) ? [ControlChartKind.individuals, .movingRange] : measurement?.kinds)
             ?? ControlChartKind.attributeKind(command: command).map { [$0] }
             ?? MultivariateControlChart.Method(rawValue: command)?.kinds ?? TimeWeightedCharts.Method(rawValue: command)?.kinds
         if let assistant = AssistantControlComparison.Kind.allCases.first(where: { command.count >= 4 && $0.command.hasPrefix(command) }) {
@@ -289,7 +362,7 @@ public enum ControlChartTables {
                     } else {
                         guard let exposure, exposure.isFinite, exposure > 0,
                               size == (Int(exactly: exposure) ?? 0),
-                              kind == .u || exposure.rounded(.towardZero) == exposure else { return nil }
+                              kind == .u || kind == .laneyU || exposure.rounded(.towardZero) == exposure else { return nil }
                     }
                 }
                 points.append(.init(index: offset + 1, label: row[1] == .missing ? nil : row[1].text, size: size,

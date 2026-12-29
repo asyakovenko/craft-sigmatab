@@ -47,6 +47,35 @@ final class RepositoryOpeningTests: XCTestCase {
         XCTAssertEqual(try WorkbookReading.openProject(url), workspace.project)
     }
 
+    func testSavePreservesReplacementSymlinkEvenWhenItsContentsMatch() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Document.sigmatab")
+        let other = folder.appendingPathComponent("Original.sigmatab")
+        let bytes = try XCTUnwrap(workspace.project).encode()
+        try bytes.write(to: url, options: .withoutOverwriting)
+        workspace.open(url)
+        try await waitForOpen(workspace)
+        guard workspace.projectURL == url else { return XCTFail("Project did not open") }
+        workspace.newWorksheet()
+        let local = workspace.project
+        workspace.beginSave()
+        XCTAssertTrue(workspace.loading)
+        try FileManager.default.moveItem(at: url, to: other)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: other)
+        try await waitForOpen(workspace)
+        XCTAssertTrue(workspace.error?.contains("Сохранить как") == true)
+        XCTAssertFalse(workspace.save())
+        XCTAssertTrue(workspace.dirty)
+        XCTAssertEqual(workspace.project, local)
+        XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: url.path), other.path)
+        XCTAssertEqual(try Data(contentsOf: other), bytes)
+    }
+
     func testProtectedProjectChangedWhileAwaitingPasswordIsNotReplaced() async throws {
         _ = NSApplication.shared
         let workspace = Workspace()
@@ -160,6 +189,59 @@ final class RepositoryOpeningTests: XCTestCase {
         XCTAssertTrue(workspace.dirty)
         XCTAssertTrue(workspace.fileProtection == nil)
         XCTAssertEqual(try Data(contentsOf: file), data)
+    }
+
+    func testLocalExcelImportCannotDiscardEditsMadeDuringSelection() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).xlsx")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let source = try excelFixture()
+        try source.write(to: file)
+        workspace.open(file)
+        try await waitForOpen(workspace)
+        let pending = try XCTUnwrap(workspace.excelImport)
+        let original = workspace.project?.workbook.sheets
+        workspace.newWorksheet()
+        let edited = try XCTUnwrap(workspace.project)
+        let id = workspace.projectID
+        XCTAssertTrue(workspace.dirty)
+        workspace.finishExcelImport(try pending.workbook(), importID: pending.id)
+
+        XCTAssertEqual(workspace.projectID, id)
+        XCTAssertTrue(workspace.project == edited)
+        XCTAssertTrue(workspace.dirty)
+        XCTAssertNil(workspace.excelImport)
+        XCTAssertTrue(workspace.error?.contains("изменился") == true)
+        XCTAssertEqual(try Data(contentsOf: file), source)
+        workspace.undo()
+        XCTAssertEqual(workspace.project?.workbook.sheets, original)
+    }
+
+    func testPendingUnlockCannotDiscardNewFileProtection() async throws {
+        _ = NSApplication.shared
+        let workspace = Workspace()
+        workspace.openDemo()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).sigmatab")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let password = String(UUID().uuidString.prefix(12))
+        let data = try ProjectFileProtection(password: password).encode(XCTUnwrap(workspace.project))
+        try data.write(to: file)
+        workspace.open(file, from: .project)
+        try await waitForOpen(workspace)
+        let pending = try XCTUnwrap(workspace.lockedProject)
+        let id = workspace.projectID
+        try workspace.setFileProtection(ProjectFileProtection(password: String(UUID().uuidString.prefix(12))), for: id)
+        do {
+            try await workspace.unlock(pending, password: password)
+            XCTFail("Opening another file discarded an unsaved change to file protection")
+        } catch is CancellationError {}
+        XCTAssertEqual(workspace.projectID, id)
+        XCTAssertTrue(workspace.dirty)
+        XCTAssertTrue(workspace.fileProtection != nil)
+        XCTAssertNil(workspace.lockedProject)
+        XCTAssertTrue(workspace.error?.contains("изменился") == true)
     }
 
     func testRepositoryExcelImportKeepsItsOriginalDestination() async throws {

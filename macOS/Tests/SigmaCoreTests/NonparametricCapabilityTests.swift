@@ -2,6 +2,77 @@ import XCTest
 @testable import SigmaCore
 
 final class NonparametricCapabilityTests: XCTestCase {
+    func testInterpolatedTailKeepsTheSideOfOneAndSmallWeightsBesideAnOutlier() throws {
+        for sign in [-1.0, 1.0] {
+            let u = Double.leastNonzeroMagnitude
+            let checks: [([Double], Double, Double, Double)] = [
+                ([0, u, 2*u, 2*u, 1], u, 1, 0.870492657190593),
+                ([0, u, 2*u, 1], u, 0.65, 0.7848710507069696),
+                ([-0.5, 0.5.nextDown, 0.5, 1], -0.5.nextDown, 6, 1.0.nextDown),
+                ((0...9).map(Double.init), 0.7452077932460278, 2, 1.0.nextDown)
+            ]
+            for (values, limit, tolerance, expected) in checks {
+                let column = Column(id: "C1", name: "Run", kind: .numeric, values: values.map { .number(sign * $0) })
+                let result = try NonparametricCapability.fit([column], options: .init(
+                    lower: sign > 0 ? limit : nil, upper: sign < 0 ? -limit : nil, tolerance: tolerance))
+                let index = try XCTUnwrap(result.cnpk)
+                XCTAssertEqual(index, expected, accuracy: 1e-14)
+                XCTAssertLessThan(index, 1)
+            }
+        }
+    }
+
+    func testOneSidedIndicesKeepSubnormalMediansAndWideSpecificationDistances() throws {
+        for sign in [-1.0, 1.0] {
+            let u = Double.leastNonzeroMagnitude, h = 0x1p1023
+            for (values, limit, expected) in [([0, u, 2*u, 3*u], u, -1.0/3),
+                                              ([-0.5*h, -h, -1.5*h], 1.5*h, 5.0)] {
+                let column = Column(id: "C1", name: "Run", kind: .numeric, values: values.map { .number(sign * $0) })
+                let options = NonparametricCapability.Options(lower: sign < 0 ? -limit : nil,
+                                                               upper: sign > 0 ? limit : nil)
+                let result = try NonparametricCapability.fit([column], options: options)
+                XCTAssertEqual(result.cnpk, expected)
+                XCTAssertEqual(result.cnpk, sign < 0 ? result.cnpl : result.cnpu)
+            }
+        }
+    }
+
+    func testOneSidedIndicesKeepTheSideOfOneBeforeRounding() throws {
+        for sign in [-1.0, 1.0] {
+            let u = Double.leastNonzeroMagnitude, a = 0x1p53
+            for (values, limit, expected) in [([0, a, a+2, a+4], 1, 1.0.nextDown),
+                                              ([0, u, 2*u, 1], u, 1.0/3)] {
+                let column = Column(id: "C1", name: "Run", kind: .numeric, values: values.map { .number(sign * $0) })
+                let options = NonparametricCapability.Options(lower: sign > 0 ? limit : nil,
+                                                               upper: sign < 0 ? -limit : nil)
+                let result = try NonparametricCapability.fit([column], options: options)
+                XCTAssertEqual(result.cnpk, expected)
+                XCTAssertEqual(result.cnpk, sign > 0 ? result.cnpl : result.cnpu)
+            }
+        }
+    }
+
+    func testRemoteObservationDoesNotRoundAwayOneSidedMedianDistances() throws {
+        for sign in [-1.0, 1.0] {
+            for unit in [0x1p-560, 1.0, 0x1p515] {
+                let base = 0x1p53
+                let readings = [1, base, base + 2, base + 4].map { $0 * unit * sign }
+                let column = Column(id: "C1", name: "Run", kind: .numeric, values: readings.map(Cell.number))
+                // The exact median is (base + 1) * unit * sign, halfway between inputs.
+                for (i, expected) in [(1, -1.0 / 3), (2, 1.0 / 3), (3, 1.0)] {
+                    let settings = NonparametricCapability.Options(lower: sign < 0 ? readings[i] : nil,
+                                                                  upper: sign > 0 ? readings[i] : nil)
+                    let fit = try NonparametricCapability.fit([column], options: settings)
+                    XCTAssertEqual(fit.cnpk, expected)
+                    XCTAssertEqual(sign < 0 ? fit.cnpl : fit.cnpu, expected)
+                    XCTAssertNil(sign < 0 ? fit.cnpu : fit.cnpl)
+                    XCTAssertEqual(fit.outside.count, 3 - i)
+                    XCTAssertEqual(sign > 0 ? fit.lowerPercentile : fit.upperPercentile, readings[0])
+                }
+            }
+        }
+    }
+
     func testCapabilityIndicesDoNotRoundInterpolatedPercentilesBeforeSubtracting() throws {
         for origin in [0.0, 1e16, -1e16] {
             let values = [0.0, 14, 28, 2, 16, 30, 4].map { Cell.number(origin + $0) }
@@ -13,6 +84,29 @@ final class NonparametricCapabilityTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(result.cnpu), 2.8638263861906705, accuracy: 1e-12)
             XCTAssertEqual(result.cnpk, result.cnpl)
             XCTAssertEqual(result.stdev, sqrt(3128.0 / 21), accuracy: 1e-12)
+        }
+    }
+
+    func testStoredDeviationSurvivesChangeOfUnitsAndProjectRestore() throws {
+        for unit in [1.0, 0x1p-537, 0x1p-560, 0x1p515] {
+            let column = Column(id: "C1", name: "Run", kind: .numeric,
+                                values: (0...4).map { .number(Double($0) * unit) })
+            let sheet = Worksheet(id: 1, name: "Run", rowCount: 5, columns: [column])
+            let workbook = Workbook(name: sheet.name, sheets: [sheet])
+            let result = try SessionCommands.execute("""
+                NPCAPA C1;
+                  LSPEC \(-2 * unit);
+                  USPEC \(6 * unit);
+                  SDO C2;
+                  CNP C3.
+                """, workbook: workbook, sheetID: 1)
+            XCTAssertNil(result.issue)
+            guard result.issue == nil else { continue }
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let restored = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(restored, project)
+            XCTAssertEqual(try number("C2", in: result) / unit, sqrt(2.5), accuracy: 1e-12)
+            XCTAssertEqual(try number("C3", in: result), 2)
         }
     }
 

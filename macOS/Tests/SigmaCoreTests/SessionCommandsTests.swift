@@ -1019,6 +1019,75 @@ final class SessionCommandsTests: XCTestCase {
         XCTAssertEqual(updated.worksheet.columns[2].sampleNumbers[0], .pi)
     }
 
+    func testCenterKeepsRepresentableResultsAcrossExtremeUnits() throws {
+        let huge = 0x1p1023, tiny = Double.leastNonzeroMagnitude
+        func check(_ data: [Double], _ options: String, _ expected: [Double]) throws {
+            let column = Column(id: "C1", name: "X", kind: .numeric,
+                                values: [.missing] + data.map(Cell.number) + [.missing], storedRowCount: data.count + 2)
+            let sheet = Worksheet(id: 0, name: "Study", rowCount: data.count + 2, columns: [column])
+            let result = try execute("CENTER C1 C2\(options).", workbook: Workbook(name: "Study", sheets: [sheet]))
+            XCTAssertNil(result.issue, options)
+            guard result.issue == nil else { return }
+            XCTAssertEqual(result.worksheet.columns.first, column)
+            let output = try XCTUnwrap(result.worksheet.columns.last).sampleNumbers
+            XCTAssertEqual(output.count, data.count + 2)
+            XCTAssertNil(output.first ?? nil)
+            XCTAssertNil(output.last ?? nil)
+            for (actual, wanted) in zip(output.dropFirst(), expected) {
+                if abs(wanted) < Double.leastNormalMagnitude || options.contains("MINMAX") {
+                    XCTAssertEqual(actual, wanted, options)
+                } else {
+                    XCTAssertEqual(try XCTUnwrap(actual), wanted, accuracy: wanted.ulp * 4, options)
+                }
+            }
+        }
+        let z = 1 / sqrt(2.0)
+        try check([0, tiny], "", [-z, z])
+        try check([-2, 2, tiny] + Array(repeating: 0, count: 197), "",
+                  [-sqrt(199.0 / 2), sqrt(199.0 / 2), 5 * tiny] + Array(repeating: 0, count: 197))
+        try check([tiny, 2 * tiny, 2], ";\nMINMAX 0 1", [0, tiny, 1])
+        try check([-2, -2 * tiny, -tiny], ";\nMINMAX -1 0", [-1, -tiny, 0])
+        try check([-1, 0x1p53 - 1, 0x1p53], ";\nMINMAX 0 1", [0, 1.0.nextDown, 1])
+        try check([0, tiny], ";\nSCALE", [0, sqrt(2.0)])
+        try check([0, tiny], ";\nLOCATION \(tiny);\nSCALE", [-sqrt(2.0), 0])
+        try check([0, tiny], ";\nLOCATION;\nSCALE \(tiny)", [-0.5, 0.5])
+        try check([-huge, 0, tiny, huge], ";\nLOCATION;\nSCALE 0.75",
+                  [-huge / 0.75, 0, tiny, huge / 0.75])
+        try check([-Double.greatestFiniteMagnitude, Double.greatestFiniteMagnitude], ";\nSCALE", [-z, z])
+        try check([-huge, huge], ";\nLOCATION \(-huge);\nSCALE", [0, sqrt(2.0)])
+        try check([-Double.greatestFiniteMagnitude, Double.greatestFiniteMagnitude], "", [-z, z])
+        try check([-huge, 0, huge], ";\nLOCATION \(-huge);\nSCALE \(huge)", [0, 1, 2])
+        try check([-huge, 0, huge], ";\nMINMAX 0 10", [0, 5, 10])
+        try check([-0x1p60, -1, 0, 1, 0x1p60], ";\nMINMAX", [-1, -0x1p-60, 0, 0x1p-60, 1])
+        try check([-0x1p60, -1, 0, 1, 0x1p61], ";\nMINMAX -2 4", [-2, -0x1p-59, 0, 0x1p-59, 4])
+        try check([-huge, -tiny, 0, tiny, huge], ";\nMINMAX \(-huge) \(huge)", [-huge, -tiny, 0, tiny, huge])
+    }
+
+    func testCenterPreservesSmallDifferencesAndExplicitLocations() throws {
+        let column = Column(id: "C1", name: "X", kind: .numeric,
+                            values: [.number(1e16), .missing, .number(1e16 + 2), .number(1e16 + 2)])
+        let sheet = Worksheet(id: 0, name: "Study", rowCount: 4, columns: [column])
+        let result = try execute("""
+            CENTER C1 C2.
+            CENT C1 C3;
+              LOCATION.
+            CENTER C1 C4;
+              LOCATION 10000000000000000;
+              SCALE.
+            """, workbook: Workbook(name: "Study", sheets: [sheet]))
+        XCTAssertNil(result.issue)
+        XCTAssertEqual(result.worksheet.columns.first, column)
+        let expected = [[-2 / sqrt(3.0), 1 / sqrt(3.0)], [-4.0 / 3, 2.0 / 3], [0, sqrt(3.0)]]
+        XCTAssertEqual(result.worksheet.columns.count, 4)
+        for (output, pair) in zip(result.worksheet.columns.dropFirst(), expected) {
+            let values = output.sampleNumbers
+            XCTAssertEqual(try XCTUnwrap(values[0]), pair[0], accuracy: 1e-12)
+            XCTAssertNil(values[1])
+            XCTAssertEqual(try XCTUnwrap(values[2]), pair[1], accuracy: 1e-12)
+            XCTAssertEqual(values[2], values[3])
+        }
+    }
+
     func testCenterColumnModesOverlapAndRollback() throws {
         let book = try DelimitedWorkbook.read(Data("A,B\n1,10\n2,20\n,30\n3,40\n".utf8), name: "Center")
         let result = try execute("CENTER C1, C3\nCENTER C1 C4;\nMINMAX 0 10.\nCENTER C1-C2, C2 C1;\nLOCATION 1 10;\nSCALE 2.", workbook: book)
@@ -1087,6 +1156,67 @@ final class SessionCommandsTests: XCTestCase {
             XCTAssertEqual(edited.worksheet.constants?[1]?.cell, .missing)
         }
         XCTAssertNotNil(try execute("LET K1=K997", workbook: book).issue)
+    }
+
+    func testWorksheetAndPlotSpreadAfterChangesOfUnits() throws {
+        for unit in [1.0, 0x1p-537, 0x1p-560, 0x1p515] {
+            let x = (0...4).map { Cell.number(Double($0) * unit) } + [.missing]
+            let columns = [Column(id: "C1", name: "X", kind: .numeric, values: x)]
+                + (0...4).map { Column(id: "C\($0 + 2)", name: "Y\($0)", kind: .numeric, values: Array(repeating: x[$0], count: x.count)) }
+            let book = Workbook(name: "Control", sheets: [Worksheet(id: 1, name: "Study", rowCount: x.count, columns: columns)])
+            let run = try execute("""
+                LET K1=STDEV(C1)
+                LET K2=VARIANCE(C1)
+                RSTDEV C2-C6 C7
+                FORMULA C8=C1/STDEV(C1)
+                STATS C1;
+                STDEV C9;
+                SEMEAN C10;
+                KURTOSIS C11.
+                GSUMMARY C1.
+                """, workbook: book)
+            XCTAssertNil(run.issue)
+            let project = try SigmaProject.decode(SigmaProject(workbook: run.workbook, runs: run.reports).encode())
+            let sheet = project.workbook.sheets[0]
+            func first(_ id: String) throws -> Double {
+                try XCTUnwrap(sheet.columns.first { $0.id == id }?.values.first?.number)
+            }
+            let rows = try XCTUnwrap(project.runs.last?.minitabTables?.first { $0.title == "Описательная статистика" }?.rows)
+            let sd = sqrt(2.5)
+            let measures = try [XCTUnwrap(sheet.constants?[1]?.value), first("C7"), first("C9"),
+                                XCTUnwrap(rows[2][1].number), XCTUnwrap(HeatmapAnalysis.summarize(x, by: .deviation)),
+                                XCTUnwrap(LinePlot.Summary.statistic(.deviation).calculate(x))]
+            for value in measures { XCTAssertEqual(value / unit, sd, accuracy: 1e-14) }
+            XCTAssertEqual(try first("C10") / unit, sqrt(0.5), accuracy: 1e-14)
+            XCTAssertEqual(try first("C11"), -1.2, accuracy: 1e-13)
+            let relative = try XCTUnwrap(sheet.columns.first { $0.id == "C8" })
+            XCTAssertEqual(try XCTUnwrap(relative.values[4].number), 4 / sd, accuracy: 1e-14)
+            XCTAssertEqual(relative.values[5], .missing)
+
+            let variance: Cell = unit == 1 ? .number(2.5) : unit == 0x1p-537 ? .number(2 * Double.leastNonzeroMagnitude) : .missing
+            XCTAssertEqual(sheet.constants?[2]?.cell, variance)
+            XCTAssertEqual(rows[3][1], variance)
+            let stored = try execute("STATS C1;\nVARIANCE C7.", workbook: book)
+            if variance == .missing {
+                XCTAssertNotNil(stored.issue)
+                XCTAssertTrue(project.runs.last?.parameters.contains { $0.contains("Дисперсия") } == true)
+            } else {
+                XCTAssertNil(stored.issue)
+                XCTAssertEqual(stored.worksheet.columns.last?.values.first, variance)
+            }
+        }
+    }
+
+    func testWorksheetVarianceDistinguishesZeroFromRounding() throws {
+        let u = 0x1p-537
+        for (x, expected) in [([0.0, u, 2 * u, 3 * u], Cell.number(2 * Double.leastNonzeroMagnitude)),
+                              ([u, u, u, u], Cell.number(0))] {
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: x.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "Study", rowCount: x.count, columns: [column])
+            let result = try execute("LET K1=VARIANCE(C1)", workbook: Workbook(name: "Study", sheets: [sheet]))
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.worksheet.constants?[1]?.cell, expected)
+        }
     }
 
     func testCalculatorAndStoredStatisticsAgreeForMixedScales() throws {

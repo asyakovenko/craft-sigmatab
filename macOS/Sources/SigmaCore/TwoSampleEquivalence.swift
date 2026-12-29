@@ -11,6 +11,7 @@ public enum TwoSampleEquivalence {
         let label: String
         let count: Int
         let mean: Double
+        fileprivate let meanResidual: Double
         let deviation: Double
         let values: [Double]
 
@@ -19,27 +20,129 @@ public enum TwoSampleEquivalence {
             [.text(label), .number(Double(count)), .number(mean), .number(deviation), .number(standardError)]
         }
 
-        init(label: String, count: Int, mean: Double, deviation: Double, values: [Double] = []) {
+        init(label: String, count: Int, mean: Double, deviation: Double, values: [Double] = [], meanResidual: Double = 0) {
             self.label = label
             self.count = count
             self.mean = mean
+            self.meanResidual = meanResidual
             self.deviation = deviation
             self.values = values
         }
 
         init(label: String, observations: [Double?]) throws {
             let values = try Statistics.observations(observations)
-            let mean = try Statistics.center(values)
-            let deviation = try sqrt(Statistics.sampleVariance(values, center: mean))
-            self.init(label: label, count: values.count, mean: mean, deviation: deviation, values: values)
+            let (mean, residual) = try Statistics.sampleCenter(values)
+            let deviation = try Statistics.sampleDeviation(values, center: mean, residual: residual)
+            self.init(label: label, count: values.count, mean: mean,
+                      deviation: deviation, values: values, meanResidual: residual)
         }
 
-        func logSample() throws -> Self {
+        func centered(_ value: Double) -> Double {
+            (value - mean) - meanResidual
+        }
+
+        func contrast(with other: Self, multiplier: Double = 1) -> Double {
+            mean.addingProduct(-multiplier, other.mean) + meanResidual.addingProduct(-multiplier, other.meanResidual)
+        }
+
+        func validateLogValues() throws {
             guard !values.isEmpty, values.allSatisfy({ $0 > 0 }) else {
                 throw SigmaError.invalid("Для LOG нужны исходные наблюдения, все строго положительные.")
             }
-            return try Self(label: label, observations: values.map { log($0) })
         }
+
+        func logSample(relativeTo origin: Double) throws -> Self {
+            try validateLogValues()
+            // Center each treatment before taking logs so that its spread is retained.
+            return try Self(label: label, observations: values.map { Self.logRatio($0, origin) })
+        }
+
+        // Log of (value * factor) / (base * divisor). Scale by powers of two
+        // and keep both product errors when comparing to a nearby boundary.
+        static func logRatio(_ value: Double, _ base: Double, divisor: Double = 1, factor: Double = 1) -> Double {
+            let exponent = value.exponent + factor.exponent - base.exponent - divisor.exponent
+            let denominator = base.significand * divisor.significand
+            if (-2...2).contains(exponent) {
+                let x = Double(sign: .plus, exponent: exponent, significand: value.significand)
+                let numerator = x * factor.significand
+                let low = (-numerator).addingProduct(x, factor.significand)
+                let difference = numerator.addingProduct(-base.significand, divisor.significand) + low
+                // Divide separately so proportional pairs give identical residuals.
+                let delta = difference / base.significand / divisor.significand
+                if abs(delta) <= 0.5 { return log1p(delta) }
+            }
+            return Double(exponent) * log(2.0) + log(value.significand * factor.significand / denominator)
+        }
+
+        // Keep narrow confidence limits distinct by exponentiating around a nearby power of two.
+        static func ratioEstimate(_ difference: Double, margin: Double = 0, contrast: (Double) -> Double) -> Double {
+            guard abs(difference) < log(Double.greatestFiniteMagnitude), abs(margin) < 1 else { return exp(difference + margin) }
+            let exponent = Int((difference / log(2.0)).rounded())
+            let unit = Double(sign: .plus, exponent: exponent, significand: 1)
+            guard unit.isNormal else { return exp(difference + margin) }
+            return unit * exp(contrast(unit) + margin)
+        }
+
+        func ratioOrigin(_ reference: Self) -> Double {
+            guard let x = values.first, let y = reference.values.first else { return 1 }
+            let ratio = x / y
+            return ratio.isFinite && ratio > 0 ? ratio : 1
+        }
+
+        func pairedDifference(from other: Self, label: String, logarithmic: Bool, origin: Double) throws -> Self {
+            // Each pair may have a very different magnitude from its neighbours.
+            let delta = zip(values, other.values).map { logarithmic ? Self.logRatio($0, $1, divisor: origin) : $0 - $1 }
+            return try Self(label: label, observations: delta)
+        }
+    }
+
+    // Keep the large offset of each sequence out of its variance, and retain
+    // both offsets until the small terms in the combined mean are available.
+    static func ratioContrasts(_ pairs: [(Sample, Sample)], at bound: Double) throws -> (mean: Double, samples: [Sample]) {
+        var parts: [Double] = []
+        let samples = try pairs.map { test, reference in
+            guard let x0 = test.values.first, let y0 = reference.values.first else { throw Statistics.rangeError }
+            let origin = x0.addingProduct(-bound, y0)
+            let values = zip(test.values, reference.values).map { x, y in
+                let (base, low) = Statistics.sumParts([x, -origin])
+                return base.isFinite ? base.addingProduct(-bound, y) + low : x.addingProduct(-bound, y) - origin
+            }
+            let sample = try Sample(label: test.label, observations: values)
+            parts += [origin, sample.mean, sample.meanResidual]
+            return sample
+        }
+        let count = Double(samples.count)
+        return (Statistics.compensatedSum(parts.map { $0 / count }), samples)
+    }
+
+    // Solve Fieller's quadratic for a displacement from the estimated ratio.
+    // The variance of X - ratio*Y survives even when corr(X,Y) rounds to 1.
+    static func pairedInterval(_ pairs: [(Sample, Sample)], estimate: Double, referenceMean: Double,
+                               referenceSE: Double, rootWeight: Double, df: Double, critical: Double) throws -> (Double, Double)? {
+        guard estimate.isFinite, referenceMean > critical * referenceSE else { return nil }
+        let quadratic = 1 - pow(critical * (referenceSE / referenceMean), 2)
+        guard quadratic > 0 else { return nil }
+        let (mean, differences) = try ratioContrasts(pairs, at: estimate)
+        let correction = mean / referenceMean
+        let weight = rootWeight / sqrt(df)
+        var se = 0.0, covariance = 0.0
+        for (pair, difference) in zip(pairs, differences) {
+            let ref = pair.1
+            for (x, y) in zip(difference.values, ref.values) {
+                let b = ref.centered(y)
+                let delta = difference.centered(x).addingProduct(-correction, b) * weight / referenceMean
+                se = hypot(se, delta)
+                covariance = covariance.addingProduct(delta, b * weight / referenceMean)
+            }
+        }
+        let shift = -critical * critical * covariance
+        let radius = hypot(critical * sqrt(quadratic) * se, shift)
+        guard radius.isFinite else { return nil }
+        // Use the product of the roots for the smaller displacement.
+        let small = radius == 0 ? 0 : (critical * se) * ((critical * se) / (abs(shift) + radius))
+        let lower = shift > 0 ? -small : (shift - radius) / quadratic
+        let upper = shift < 0 ? small : (shift + radius) / quadratic
+        return (estimate + (correction + lower), estimate + (correction + upper))
     }
 
     static func report(sheet: Worksheet, test: Sample, reference: Sample, sources: [Column],
@@ -75,12 +178,15 @@ public enum TwoSampleEquivalence {
         guard options.alpha > 0, options.alpha <= (alternate ? 0.25 : 0.5) else {
             throw SigmaError.invalid("Уровень значимости α должен быть больше нуля и не превышать 0,5, либо 0,25 для CIALT.")
         }
-        let a = scale == .logarithmic ? try test.logSample() : test
-        let b = scale == .logarithmic ? try reference.logSample() : reference
+        let xOrigin = test.values.first ?? 1
+        let yOrigin = reference.values.first ?? 1
+        let a = scale == .logarithmic ? try test.logSample(relativeTo: xOrigin) : test
+        let b = scale == .logarithmic ? try reference.logSample(relativeTo: yOrigin) : reference
         let paired = pairedRows != nil
+        let origin = paired && scale == .logarithmic ? test.ratioOrigin(reference) : 1
         let differenceLabel = "\(test.label) − \(reference.label)"
         let pairedDifference = paired && scale != .ratio
-            ? try Sample(label: differenceLabel, observations: zip(a.values, b.values).map { $0 - $1 }) : nil
+            ? try test.pairedDifference(from: reference, label: differenceLabel, logarithmic: scale == .logarithmic, origin: origin) : nil
         let n1 = Double(a.count), n2 = Double(b.count)
         let pooledDeviation = pooled && !paired
             ? hypot(a.deviation * sqrt((n1 - 1) / (n1 + n2 - 2)), b.deviation * sqrt((n2 - 1) / (n1 + n2 - 2))) : nil
@@ -94,33 +200,31 @@ public enum TwoSampleEquivalence {
         let df = paired ? n1 - 1 : pooled ? n1 + n2 - 2
             : max(1, floor(1 / (pow(weight, 2) / (n1 - 1) + pow(1 - weight, 2) / (n2 - 1))))
         let critical = try StudentT.inverseSurvival(options.alpha, df: df)
-        let difference = pairedDifference?.mean ?? (a.mean - b.mean)
-        let estimate = scale == .ratio ? a.mean / b.mean : (scale == .logarithmic ? exp(difference) : difference)
+        let offset = pairedDifference?.mean ?? a.contrast(with: b)
+        func logContrast(at bound: Double) -> Double {
+            offset + (paired ? Sample.logRatio(origin, bound) : Sample.logRatio(xOrigin, yOrigin, divisor: bound))
+        }
+        let difference = scale == .logarithmic ? logContrast(at: 1) : offset
+        let estimate = scale == .ratio ? a.mean / b.mean
+            : (scale == .logarithmic ? Sample.ratioEstimate(difference, contrast: logContrast) : difference)
         guard estimate.isFinite else { throw Statistics.rangeError }
         let ci: (Double, Double)?
-        if scale == .ratio {
-            // Normalize by the reference mean before solving the Fieller quadratic.
-            let x = estimate, u = seA / abs(b.mean), v = seB / abs(b.mean)
+        if scale == .ratio && paired {
+            ci = a.mean > critical * seA
+                ? try pairedInterval([(a, b)], estimate: estimate, referenceMean: b.mean,
+                                     referenceSE: seB, rootWeight: 1 / sqrt(n1), df: df, critical: critical) : nil
+        } else if scale == .ratio {
+            let u = seA / abs(b.mean), v = seB / abs(b.mean)
             let quadratic = 1 - pow(critical * v, 2)
-            var correlation = 0.0
-            if paired, a.deviation > 0, b.deviation > 0 {
-                let divisor = sqrt(n1 - 1)
-                correlation = zip(a.values, b.values).reduce(0.0) {
-                    let first = (($1.0 - a.mean) / divisor) / a.deviation
-                    let second = (($1.1 - b.mean) / divisor) / b.deviation
-                    return $0 + first * second
-                }
-                correlation = max(-1, min(1, correlation))
-            }
-            let radius = hypot(u * sqrt(max(0, quadratic) * (1 - correlation * correlation)), x * v - u * correlation)
+            let radius = hypot(u * sqrt(max(0, quadratic)), estimate * v)
             let root = critical * radius
-            let center = x - (critical * u) * (critical * v) * correlation
-            let firstMeanSeparated = !paired || a.mean > critical * seA
-            ci = b.mean > 0 && firstMeanSeparated && quadratic > 0 && root.isFinite && (paired || radius > 0)
-                ? ((center - root) / quadratic, (center + root) / quadratic) : nil
+            ci = b.mean > 0 && quadratic > 0 && root.isFinite && radius > 0
+                ? ((estimate - root) / quadratic, (estimate + root) / quadratic) : nil
         } else {
             let radius = critical * standardError
-            ci = scale == .logarithmic ? (exp(difference - radius), exp(difference + radius))
+            ci = scale == .logarithmic
+                ? (Sample.ratioEstimate(difference, margin: -radius, contrast: logContrast),
+                   Sample.ratioEstimate(difference, margin: radius, contrast: logContrast))
                 : (difference - radius, difference + radius)
         }
         let midpoint = lower.flatMap { lo in upper.map { hi in
@@ -142,13 +246,13 @@ public enum TwoSampleEquivalence {
                 let orientation = b.mean > 0 ? 1.0 : -1.0
                 if paired {
                     // Evaluating the paired contrast directly retains its variance for highly correlated measurements.
-                    let contrast = try Sample(label: differenceLabel, observations: zip(a.values, b.values).map { $0 - bound * $1 })
-                    statistic = orientation * contrast.mean / contrast.standardError
+                    let contrast = try ratioContrasts([(a, b)], at: bound)
+                    statistic = orientation * contrast.mean / contrast.samples[0].standardError
                 } else {
-                    statistic = orientation * (a.mean - bound * b.mean) / hypot(seA, bound * seB)
+                    statistic = orientation * a.contrast(with: b, multiplier: bound) / hypot(seA, bound * seB)
                 }
             } else {
-                statistic = (difference - (scale == .logarithmic ? log(bound) : bound)) / standardError
+                statistic = (scale == .logarithmic ? logContrast(at: bound) : difference - bound) / standardError
             }
             guard statistic.isFinite else { throw Statistics.rangeError }
             let p = try StudentT.survival(isLower ? statistic : -statistic, df: df)

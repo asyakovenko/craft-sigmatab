@@ -161,12 +161,7 @@ public enum OneSampleNonparametrics {
         case .sign:
             estimate = RankTests.median(sorted)
         case .wilcoxon:
-            let pairs = WalshPairs(values: sorted)
-            let rank = (pairs.count + 1) / 2
-            let middle = try pairs.orderStatistic(rank, cancellation: cancellation)
-            estimate = pairs.count.isMultiple(of: 2)
-                ? try RankTests.midpoint(middle, pairs.orderStatistic(rank + 1, cancellation: cancellation))
-                : middle
+            estimate = try WalshPairs(values: sorted).median(cancellation: cancellation)
         }
         let outcome: MedianOutcome
         switch mode {
@@ -177,8 +172,8 @@ public enum OneSampleNonparametrics {
             } else {
                 let effective = sorted.filter { $0 != null }
                 let pairs = WalshPairs(values: effective)
-                let atMost = pairs.count(atOrBelow: null)
-                let below = pairs.count(atOrBelow: null.nextDown)
+                let atMost = pairs.countRelative(to: null, includingTies: true)
+                let below = pairs.countRelative(to: null, includingTies: false)
                 let statistic = Double(pairs.count - atMost) + Double(atMost - below) / 2
                 let p = effective.isEmpty ? nil : normalP(
                     statistic, mean: Double(pairs.count) / 2, sd: signedRankSD(effective.count),
@@ -208,7 +203,19 @@ public enum OneSampleNonparametrics {
                 let mean = Double(pairs.count) / 2
                 let sd = signedRankSD(sorted.count)
                 let quantile = Statistics.normalQuantile((1 - confidence) / 2)
-                let cutoff = max(0, min((pairs.count - 1) / 2, Int(floor(mean + quantile * sd))))
+                let position = mean + quantile * sd
+                let maximum = (pairs.count - 1) / 2
+                var cutoff = max(0, min(maximum, Int(floor(position))))
+                let nearest = position.rounded()
+                if nearest >= 1, nearest <= Double(maximum), abs(position - nearest) <= 16 * mean.ulp {
+                    // Walsh ranks use the signed-rank variance and zero-based cutoff.
+                    let rank = Int(nearest)
+                    let n = Decimal(sorted.count)
+                    let gap = Decimal(pairs.count - 2 * rank)
+                    let square = 6 * gap * gap / (n * (n + 1) * (2 * n + 1))
+                    let covered = try RankTests.coversNormalRank(square: square, confidence: confidence, alternative: .twoSided)
+                    cutoff = covered ? rank : rank - 1
+                }
                 let lower = try pairs.orderStatistic(cutoff + 1, cancellation: cancellation)
                 let upper = try pairs.orderStatistic(pairs.count - cutoff, cancellation: cancellation)
                 let attained = max(0, erf((mean - Double(cutoff) - 0.5) / sd / sqrt(2)))
@@ -232,11 +239,15 @@ public enum OneSampleNonparametrics {
         }
         let (threshold, residual) = try cutoff.map { ($0, 0.0) } ?? Statistics.sampleCenter(values)
         guard threshold.isFinite else { throw Statistics.rangeError }
+        // A rounded mean can coincide with a reading even when the residual
+        // divided by n underflows. Compare the undivided sum once per sample.
+        let tieAbove = cutoff == nil && values.contains(threshold)
+            && Statistics.MeanResidual(values, mean: threshold).leading < 0
         var above = 0, observed = 0
         var previous: Bool?
         for (index, value) in values.enumerated() {
             if index.isMultiple(of: 256) { try cancellation() }
-            let exceeds = value - threshold > residual
+            let exceeds = value == threshold ? tieAbove : value - threshold > residual
             if exceeds { above += 1 }
             if previous != exceeds { observed += 1 }
             previous = exceeds
@@ -294,20 +305,76 @@ private struct WalshPairs {
     let values: [Double]
     var count: Int { values.count * (values.count + 1) / 2 }
 
+    // A rounded Walsh average can equal the null even for unequal distances.
+    // Compare x - null with null - y, retaining the low parts for apparent ties.
+    func countRelative(to null: Double, includingTies: Bool) -> Int {
+        countPairs { x, y in
+            let lhs = x - null, rhs = null - y
+            if lhs != rhs { return lhs < rhs }
+            let low = Statistics.sumParts([x, -null]).1
+            let other = Statistics.sumParts([null, -y]).1
+            return includingTies ? low <= other : low < other
+        }
+    }
+
     // Monotone rows in the upper half of the pairwise-average matrix.
-    func count(atOrBelow bound: Double) -> Int {
+    private func countPairs(where included: (Double, Double) throws -> Bool) rethrows -> Int {
         var right = values.count - 1
         var total = 0
         for left in values.indices {
-            while right >= left, RankTests.midpoint(values[left], values[right]) > bound { right -= 1 }
+            while right >= left, try !included(values[left], values[right]) { right -= 1 }
             if right < left { break }
             total += right - left + 1
         }
         return total
     }
 
+    func median(cancellation: () throws -> Void) throws -> Double {
+        let rank = (count + 1) / 2
+        let lower = try orderStatistic(rank, cancellation: cancellation)
+        guard count.isMultiple(of: 2) else { return lower }
+        let upper = try orderStatistic(rank + 1, cancellation: cancellation)
+        guard lower != upper else { return lower }
+
+        // The middle two averages can round in opposite directions. Recover their
+        // original pairs along the same monotone boundary, without storing the matrix.
+        var left = (values[0], values[0])
+        var right = (values[values.count - 1], values[values.count - 1])
+        func sum(_ pair: (Double, Double)) -> NormalCapability.Distance {
+            NormalCapability.distance(pair.0, -pair.1)
+        }
+        var visited = 0
+        _ = try countPairs { x, y in
+            if visited.isMultiple(of: 256) { try cancellation() }
+            visited += 1
+            let value = RankTests.midpoint(x, y)
+            if value == lower, sum((x, y)) > sum(left) { left = (x, y) }
+            if value == upper, sum((x, y)) < sum(right) { right = (x, y) }
+            return value <= lower
+        }
+        let terms = [left.0, left.1, right.0, right.1]
+        let mean = try Statistics.center(terms)
+
+        // Retain every low part when comparing with the rounding boundary.
+        // Four times the half-step is representable even for subnormals.
+        var expansion = Statistics.Expansion()
+        // Cancel opposite signs first so that four large terms cannot overflow.
+        var pending = (terms + Array(repeating: -mean, count: 4)).sorted()
+        while !pending.isEmpty {
+            expansion.add(expansion.leading > 0 ? pending.removeFirst() : pending.removeLast())
+        }
+        guard let residual = expansion.parts.last else { return mean }
+        let neighbor = residual > 0 ? mean.nextUp : mean.nextDown
+        guard neighbor.isFinite else { return mean }
+        expansion.add(2 * (mean - neighbor))
+        guard let distance = expansion.parts.last else { return mean.bitPattern.isMultiple(of: 2) ? mean : neighbor }
+        return distance.sign == residual.sign ? neighbor : mean
+    }
+
     func orderStatistic(_ rank: Int, cancellation: () throws -> Void) throws -> Double {
         try RankTests.selectPair(rank: rank, minimum: values[0], maximum: values[values.count - 1],
-                                 cancellation: cancellation, count: count(atOrBelow:))
+                                 cancellation: cancellation) { bound in
+            countPairs { RankTests.midpoint($0, $1) <= bound }
+        }
     }
 }

@@ -163,7 +163,7 @@ public enum GageLinearity {
                 if degrees > 0 {
                     let pooled = try group.filter { $0.biases.count > 1 }.reduce(0.0) { sum, part in
                         let values = part.biases
-                        let variance = try Statistics.sampleVariance(values, center: Statistics.center(values))
+                        let variance = try Statistics.sampleMoments(values).summary.variance
                         return sum + variance * (Double(values.count - 1) / Double(degrees))
                     }
                     sigma = sqrt(pooled)

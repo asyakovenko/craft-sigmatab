@@ -16,9 +16,10 @@ struct CapabilityHistogram: View {
         let sampleLow = result.bins[0].lower, sampleHigh = result.bins[result.bins.count - 1].upper
         let minX = min(references.map(\.1).min() ?? sampleLow, sampleLow)
         let maxX = max(references.map(\.1).max() ?? sampleHigh, sampleHigh)
-        let pad = (maxX - minX) * 0.04
-        let low = result.histogramScale?.minimum ?? (pad.isFinite && (minX - pad).isFinite ? minX - pad : sampleLow)
-        let high = result.histogramScale?.maximum ?? (pad.isFinite && (maxX + pad).isFinite ? maxX + pad : sampleHigh)
+        let domain = result.histogramScale?.range ?? CapabilityHistogramScale.padded(minX...maxX)
+        let low = domain.lowerBound, high = domain.upperBound
+        let axis = ChartXAxisTransform(domain: domain)
+        let start = axis.coordinate(low), end = axis.coordinate(high)
         let curves = [(result.within, subgroupCurve), (result.overall, "Общая")]
         let visibleCurves = curves.filter { $0.0 != nil }.map(\.1)
         let colors: [Color] = visibleCurves.map { $0 == "Общая" ? .pink : .indigo }
@@ -26,20 +27,21 @@ struct CapabilityHistogram: View {
                        options.upper != nil && result.plotUpper == nil ? "USL" : nil,
                        options.target != nil && result.plotTarget == nil ? "Цель" : nil].compactMap { $0 }
         let referenceText = references.map { "\($0.0) \(number($0.1))" }.joined(separator: " · ")
-        let distance = high - low
+        let distance = end - start
         return VStack(alignment: .leading, spacing: 8) {
             Text(result.sixpack == nil ? options.graphTitle ?? "Гистограмма и нормальные кривые" : "Гистограмма пригодности").font(.headline)
             Chart {
                 ForEach(result.bins.filter { $0.upper > low && $0.lower < high }) { bin in
-                    RectangleMark(xStart: .value("От", max(low, bin.lower)), xEnd: .value("До", min(high, bin.upper)),
+                    RectangleMark(xStart: .value("От", axis.coordinate(max(low, bin.lower))),
+                                  xEnd: .value("До", axis.coordinate(min(high, bin.upper))),
                                   yStart: .value("Начало", 0), yEnd: .value("Частота", bin.count))
                         .foregroundStyle(accent.opacity(0.6))
                 }
                 ForEach(curves.indices, id: \.self) { index in
                     if let model = curves[index].0 {
                         ForEach(0...180, id: \.self) { i in
-                            let x = low + distance * (Double(i) / 180)
-                            let z = (x - result.mean) / model.sigma
+                            let x = start + distance * (Double(i) / 180)
+                            let z = standardized(axis.value(x), sigma: model.sigma)
                             let height = exp(-z * z / 2) * (width / model.sigma) * Double(result.count) / sqrt(2 * .pi)
                             if height.isFinite && x.isFinite {
                                 LineMark(x: .value("Измерение", x), y: .value("Ожидаемая частота", height),
@@ -52,13 +54,28 @@ struct CapabilityHistogram: View {
                 }
                 ForEach(references.indices, id: \.self) { i in
                     if (low...high).contains(references[i].1) {
-                        RuleMark(x: .value(references[i].0, references[i].1))
+                        RuleMark(x: .value(references[i].0, axis.coordinate(references[i].1)))
                             .foregroundStyle(references[i].0 == "Цель" ? Color.teal : Color.orange)
                             .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
                     }
                 }
             }
-            .chartXScale(domain: low...high)
+            .chartXScale(domain: start...end)
+            .chartXAxis {
+                if axis.isScaled {
+                    AxisMarks(values: .automatic(desiredCount: 5)) { tick in
+                        AxisGridLine()
+                        AxisTick()
+                        if let x = tick.as(Double.self) {
+                            AxisValueLabel(anchor: .top, collisionResolution: .greedy) {
+                                Text(number(axis.value(x))).fixedSize()
+                            }
+                        }
+                    }
+                } else {
+                    AxisMarks()
+                }
+            }
             .chartForegroundStyleScale(domain: visibleCurves, range: colors)
             .chartXAxisLabel(result.johnsonParameters != nil ? "Измерение после Джонсона"
                             : result.lambda != nil ? "Измерение после Бокса — Кокса" : "Измерение")
@@ -72,7 +89,15 @@ struct CapabilityHistogram: View {
         .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func number(_ value: Double?) -> String {
-        value?.formatted(.number.precision(.fractionLength(0...7))) ?? "—"
+    private func standardized(_ x: Double, sigma: Double) -> Double {
+        let delta = x - result.mean
+        return delta.isFinite ? delta / sigma : ((x / 2 - result.mean / 2) / sigma) * 2
+    }
+
+    private func number(_ value: Double) -> String {
+        if abs(value) >= 1e9 || (value != 0 && abs(value) < 1e-6) {
+            return value.formatted(.number.notation(.scientific).precision(.significantDigits(1...5)))
+        }
+        return value.formatted(.number.precision(.fractionLength(0...7)))
     }
 }

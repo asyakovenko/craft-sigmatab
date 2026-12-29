@@ -1900,7 +1900,7 @@ final class Workspace {
     var loading = false
     private(set) var savingProject = false
     var excelImport: ExcelWorkbook?
-    private var excelImportSource: (url: URL, fromRepository: Bool, destinationID: UUID)?
+    private var excelImportSource: (url: URL, fromRepository: Bool, destinationID: UUID, editID: UUID)?
     var showsFileSecurity = false
     var lockedProject: LockedProject?
     private(set) var fileProtection: ProjectFileProtection?
@@ -1911,6 +1911,7 @@ final class Workspace {
         let data: Data
         let saveToSource: Bool
         let baseline: SigmaProject?
+        let editID: UUID
     }
 
     private enum ProjectRead: Sendable {
@@ -1920,7 +1921,11 @@ final class Workspace {
     }
 
     private(set) var recentFiles = NSDocumentController.shared.recentDocumentURLs
-    var dirty = false
+    // A pending file dialog can outlive edits, including changes to file protection.
+    private var editID = UUID()
+    var dirty = false {
+        didSet { if dirty { editID = UUID() } }
+    }
     private var randomState: MinitabRandomState?
     var error: String?
     private(set) var projectURL: URL?
@@ -2153,7 +2158,7 @@ final class Workspace {
         loading = true
         let textImport = preferences.textImport
         let name = url.deletingPathExtension().lastPathComponent
-        let destination = projectID
+        let destination = projectID, openingEdit = editID
         excelImportSource = nil
         Task {
             defer { loading = false }
@@ -2176,12 +2181,17 @@ final class Workspace {
                         }
                     }
                 }
+                guard destination == projectID, repository == .worksheet || openingEdit == editID else {
+                    error = "Проект изменился во время чтения файла. Сохраните изменения и откройте файл заново."
+                    return
+                }
                 switch read {
                 case .locked(let data):
-                    lockedProject = LockedProject(url: url, data: data, saveToSource: repository == nil, baseline: project)
+                    lockedProject = LockedProject(url: url, data: data, saveToSource: repository == nil,
+                                                  baseline: project, editID: openingEdit)
                 case .excel(let workbook):
                     excelImport = workbook
-                    excelImportSource = (url, repository != nil, destination)
+                    excelImportSource = (url, repository != nil, destination, openingEdit)
                 case .opened(let opened, let digest):
                     if repository == .worksheet {
                         try insertRepositoryWorksheets(opened)
@@ -2218,14 +2228,23 @@ final class Workspace {
     }
 
     func unlock(_ opening: LockedProject, password: String) async throws {
-        guard lockedProject?.id == opening.id, !loading, project == opening.baseline else { throw CancellationError() }
+        guard !loading else { throw CancellationError() }
+        func checkDestination() throws {
+            guard lockedProject?.id == opening.id else { throw CancellationError() }
+            guard editID == opening.editID, project == opening.baseline else {
+                lockedProject = nil
+                error = "Текущий проект изменился. Сохраните изменения и откройте защищённый файл заново."
+                throw CancellationError()
+            }
+        }
+        try checkDestination()
         loading = true
         defer { loading = false }
         let data = opening.data
         let opened = try await Self.readProjectInBackground {
             try ProjectFileProtection.open(data, password: password)
         }
-        guard lockedProject?.id == opening.id, project == opening.baseline else { throw CancellationError() }
+        try checkDestination()
         load(opened.project, url: opening.saveToSource ? opening.url : nil,
              protection: opened.protection, digest: SHA256.hash(data: data))
         if opening.saveToSource { rememberRecentFile(opening.url) }
@@ -2259,7 +2278,8 @@ final class Workspace {
         guard excelImport?.id == importID, let source = excelImportSource else { return }
         excelImport = nil
         excelImportSource = nil
-        guard projectID == source.destinationID, !loading, sessionTask == nil else {
+        guard projectID == source.destinationID, !loading, sessionTask == nil,
+              source.fromRepository || source.editID == editID else {
             error = "Проект назначения изменился или занят расчётом. Откройте файл Excel заново."
             return
         }
@@ -2357,6 +2377,7 @@ final class Workspace {
             expected = projectFileDigest
         } else if target == selected, FileManager.default.fileExists(atPath: target.path) {
             do {
+                _ = try RegularFileStamp(target)
                 expected = SHA256.hash(data: try WorkbookReading.fileData(target))
             } catch {
                 self.error = "Не удалось проверить выбранный файл. Выберите другое имя. \(error.localizedDescription)"
@@ -2406,7 +2427,9 @@ final class Workspace {
         }
         if let expected = request.expectedDigest {
             try Self.replaceDocument(file.data, at: request.target) { url in
-                guard let current = try? WorkbookReading.fileData(url), SHA256.hash(data: current) == expected else {
+                guard let stamp = try? RegularFileStamp(url),
+                      let current = try? WorkbookReading.fileData(url), SHA256.hash(data: current) == expected,
+                      (try? RegularFileStamp(url)) == stamp else {
                     throw SigmaError.invalid("Файл на диске изменился или недоступен. Выберите «Сохранить как…» и укажите другое имя.")
                 }
             }

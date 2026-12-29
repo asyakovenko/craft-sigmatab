@@ -89,6 +89,48 @@ final class AssistantRegressionTests: XCTestCase {
         XCTAssertTrue(tableReport.minitabTables?.contains { $0.title == "Карта проверки" } == true)
     }
 
+    func testQuadraticAssistantPreservesVariationAndPredictsInWorksheetUnits() throws {
+        for shift in [1e9, -1e16] {
+            var a: [Cell] = [], b: [Cell] = [], y: [Cell] = []
+            for i in 0..<48 {
+                let x = Double(2 * ((3 * i * i + 11 * i) % 17 - 8))
+                let z = Double(2 * ((5 * i * i + 7 * i) % 19 - 9))
+                let noise = Double((i * i + 9 * i) % 13 - 6) * 0.05
+                y.append(.number(x + 0.4 * z + noise + x * x / 8 - x * z / 32))
+                a.append(.number(shift + x))
+                b.append(.number(shift + z))
+            }
+            let sheet = Worksheet(id: 1, name: "Study", rowCount: y.count, columns: [
+                Column(id: "C1", name: "Response", kind: .numeric, values: y),
+                Column(id: "C2", name: "X", kind: .numeric, values: a),
+                Column(id: "C3", name: "Z", kind: .numeric, values: b)
+            ])
+            let book = Workbook(name: "Study", sheets: [sheet])
+            let result = try SessionCommands.execute("XMREGRESSION;\nRESPONSE C1;\nCONTINUOUS C2 C3;\nORDER 2.",
+                                                     workbook: book, sheetID: 1)
+            XCTAssertNil(result.issue)
+            XCTAssertEqual(result.workbook, book)
+            let run = try XCTUnwrap(result.reports.first)
+            let fit = try XCTUnwrap(run.regression)
+            // Least squares on the unshifted columns 1, x, z, x², xz.
+            XCTAssertEqual(fit.rSquared, 0.9996005689024829, accuracy: 1e-12)
+            XCTAssertEqual(fit.model.predictors.map(\.name), ["X", "Z"])
+            let equation = try XCTUnwrap(run.minitabTables?.first { $0.title == "Уравнение регрессии" }?.rows.first?.first?.text)
+            XCTAssertTrue(equation.contains(shift > 0 ? "(X − " : "(X + "))
+            let project = SigmaProject(workbook: book, runs: [run])
+            let restored = try SigmaProject.decode(project.encode())
+            let model = try XCTUnwrap(restored.runs.first?.regression?.model)
+            let point = try model.predict([.number(shift + 2), .number(shift - 4)])
+            XCTAssertEqual(point.value, 1.2220172336726576, accuracy: 1e-10)
+            XCTAssertThrowsError(try MinitabWorksheetWriting.encode(sheet, runs: [run])) {
+                XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+            }
+            XCTAssertThrowsError(try MinitabProjectWriting.encode(project)) {
+                XCTAssertTrue($0 is MinitabWorksheetWriting.LinearModelExportError)
+            }
+        }
+    }
+
     func testAssistantRegressionPreservesHierarchyAndCompleteRows() throws {
         let x: [Double] = (0..<30).map { Double($0) - 14 }
         let y: [Cell] = x.enumerated().map { index, value in

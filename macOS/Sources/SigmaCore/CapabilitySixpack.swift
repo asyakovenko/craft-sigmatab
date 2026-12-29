@@ -91,8 +91,9 @@ public enum CapabilitySixpack {
                                                  capability: capability, options: options, cancellation: cancellation)
             return Diagnostics(charts: charts, probability: probability, recent: nil)
         }
-        let center = try capability.historicalMean ?? Statistics.center(transformed)
-        let charts = try controlCharts(layout: layout, groups: groups, center: center, transform: transform,
+        let (origin, center, residual) = try ControlCharts.location(transformed, baseline: nil, historicalMean: capability.historicalMean)
+        let charts = try controlCharts(layout: layout, groups: groups, center: center, origin: origin,
+                                       centerResidual: residual, transform: transform,
                                        capability: capability, options: options, cancellation: cancellation)
         return Diagnostics(charts: charts, probability: probability, recent: recentGroups(groups, layout: layout, options: options))
     }
@@ -105,8 +106,10 @@ public enum CapabilitySixpack {
         }
     }
 
-    static func controlCharts(layout: NormalCapabilityDispersion.Layout, groups: [[Double]], center: Double,
-                              transform: (Double) -> Double, capability: NormalCapability.Options,
+    // Evaluate location rules before restoring rounded worksheet coordinates.
+    // Spread charts and stored observations stay in their original units.
+    static func controlCharts(layout: NormalCapabilityDispersion.Layout, groups: [[Double]], center: Double, origin: Double = 0,
+                              centerResidual: ControlCharts.MeanResidual = .init(), transform: (Double) -> Double, capability: NormalCapability.Options,
                               options: Options, individualsLimits: ControlLimits? = nil,
                               cancellation: () throws -> Void) throws -> [ControlChartSeries] {
         let assistant = options.assistantStability == true
@@ -117,13 +120,15 @@ public enum CapabilitySixpack {
             let sigma = try capability.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(
                 values, method: options.movingRange, span: capability.span, correction: true, cancellation: cancellation
             ).sigma
-            let limits = try individualsLimits ?? ControlCharts.limits(center, sigma, 3)
+            let limits = try individualsLimits ?? ControlCharts.limits(center, sigma, 3, origin: origin)
             let samples = groups.indices.map {
-                ControlCharts.Sample(value: values[$0], label: layout.labels[$0], size: groups[$0].count, limits: limits, sd: sigma)
+                ControlCharts.Sample(value: values[$0].map { $0 - origin }, label: layout.labels[$0],
+                                     size: groups[$0].count, limits: limits, sd: sigma)
             }
             let moving = try movingSeries(values, layout: layout, span: capability.span, sigma: sigma,
                                           tests: spreadTests, cancellation: cancellation)
-            return [ControlCharts.series(.individuals, samples, tests: assistant ? [1, 2] : tests.sorted()), moving]
+            return [ControlCharts.series(.individuals, samples, tests: assistant ? [1, 2] : tests.sorted(), origin: origin,
+                                         locationWidth: individualsLimits == nil ? 3 : nil, centerResidual: centerResidual), moving]
         }
         let maxSize = groups.map(\.count).max() ?? 0
         let useRange = options.dispersion.map { $0 == .range } ?? (maxSize <= 8)
@@ -140,14 +145,17 @@ public enum CapabilitySixpack {
             let group = groups[index], label = layout.labels[index], size = group.count
             guard size > 0 else { return ControlCharts.Sample(label: label, size: 0) }
             let sd = sigma / sqrt(Double(size))
-            return ControlCharts.Sample(value: try Statistics.center(group), label: label, size: size,
-                                        limits: try ControlCharts.limits(center, sd, 3), sd: sd)
+            let readings = origin == 0 ? group : group.map { $0 - origin }
+            let mean = try Statistics.center(readings)
+            return ControlCharts.Sample(value: mean, residual: .init(readings, mean: mean), label: label, size: size,
+                                        limits: try ControlCharts.limits(center, sd, 3, origin: origin), sd: sigma)
         }
         let spread = try subgroupSpread(groups, labels: layout.labels, useRange: useRange, sigma: sigma,
                                         tests: spreadTests, cancellation: cancellation)
         let meanTests = assistant ? [1, 2, 7] : tests.sorted()
         let testLengths = assistant ? [7: min(15, max(12, Int((Double(layout.groups.count) * 0.33).rounded())))] : [:]
-        return [ControlCharts.series(.mean, means, tests: meanTests, testLengths: testLengths), spread]
+        return [ControlCharts.series(.mean, means, tests: meanTests, testLengths: testLengths, origin: origin,
+                                     locationWidth: 3, centerResidual: centerResidual), spread]
     }
 
     static func betweenWithinCharts(layout: NormalCapabilityDispersion.Layout, groups: [[Double]],
@@ -165,9 +173,10 @@ public enum CapabilitySixpack {
             layout, transform: transform, method: withinMethod, options: capability, cancellation: cancellation
         ).sigma
         let means = try groups.map { $0.isEmpty ? nil : try Statistics.sampleCenter($0) }
-        let anchor = means.lazy.compactMap { $0?.mean }.first ?? 0
-        let offsets = means.map { $0.map { ($0.mean - anchor) + $0.residual } }
-        let center = try capability.historicalMean ?? (anchor + Statistics.sampleCenter(Statistics.observations(offsets)).mean)
+        let (origin, offsets) = BetweenWithinCapability.locations(means)
+        // Keep a historical center outside the cluster exactly representable.
+        let anchor = capability.historicalMean.map { ($0 - origin) + origin == $0 ? origin : 0 } ?? origin
+        let center = try capability.historicalMean.map { $0 - anchor } ?? Statistics.sampleCenter(Statistics.observations(offsets)).mean
         let meanSigma: Double
         if let historical = capability.betweenWithin?.historicalBetween {
             meanSigma = hypot(historical, withinSigma / sqrt(Double(chartSize)))
@@ -178,19 +187,20 @@ public enum CapabilitySixpack {
                                                                       cancellation: cancellation).sigma
         }
         let individuals = try means.indices.map { index -> Sample in
-            guard let value = means[index]?.mean else { return Sample(label: layout.labels[index], size: 0) }
+            guard let value = anchor == origin ? offsets[index] : means[index]?.mean else { return Sample(label: layout.labels[index], size: 0) }
             let n = sizes[index]
-            let extra = withinSigma * withinSigma * (1 / Double(n) - 1 / Double(chartSize))
-            let scale = sqrt(max(0, meanSigma * meanSigma + extra))
+            let weight = 1 / Double(n) - 1 / Double(chartSize)
+            let adjustment = withinSigma * sqrt(abs(weight))
+            let scale = weight < 0 ? BetweenWithinCapability.removing(adjustment, from: meanSigma) : hypot(meanSigma, adjustment)
             return Sample(value: value, label: layout.labels[index], size: n,
-                          limits: try ControlCharts.limits(center, scale, 3), sd: scale)
+                          limits: try ControlCharts.limits(center, scale, 3, origin: anchor), sd: scale)
         }
         let tests = Set(options.tests)
         let moving = try movingSeries(offsets, layout: layout, span: capability.span, sigma: meanSigma,
                                       tests: tests, cancellation: cancellation)
         let spread = try subgroupSpread(groups, labels: layout.labels, useRange: useRange, sigma: withinSigma,
                                         tests: tests, cancellation: cancellation)
-        return [ControlCharts.series(.individuals, individuals, tests: tests.sorted()), moving, spread]
+        return [ControlCharts.series(.individuals, individuals, tests: tests.sorted(), origin: anchor), moving, spread]
     }
 
     private static func movingSeries(_ values: [Double?], layout: NormalCapabilityDispersion.Layout,
@@ -221,7 +231,8 @@ public enum CapabilitySixpack {
                 value = high - low
                 (correction, scale) = NormalCapabilityDispersion.rangeConstants(size)
             } else {
-                value = sqrt(try Statistics.sampleMoments(values).summary.variance)
+                let (mean, residual) = try Statistics.sampleCenter(values)
+                value = try Statistics.sampleDeviation(values, center: mean, residual: residual)
                 correction = Statistics.c4(degreesOfFreedom: Double(size - 1))
                 scale = sqrt(1 - correction * correction)
             }

@@ -637,6 +637,83 @@ final class RareEventChartTests: XCTestCase {
         return try WorkbookReading.openProject(file)
     }
 
+    func testEstimatedGeometricProbabilityKeepsHalfAndExactMedian() throws {
+        for count in [11, 12, 31, 94, 255] {
+            let data = Array(repeating: Double?.some(0), count: count - 1) + [Double(count - 2)]
+            let fit = try ControlCharts.geometric(data, input: .between, benneyan: false, options: .init(tests: [2]))
+            XCTAssertEqual(fit.probability, 0.5)
+            XCTAssertEqual(fit.series.points.first?.limits?.center, 0)
+            XCTAssertTrue(fit.series.signals.isEmpty)
+        }
+    }
+
+    func testGeometricKnotNearLargestConsecutiveInteger() throws {
+        let data = [9007199254740985.0, 9007199254740986.0, 9007199254740987.0, 9007199254740988.0]
+        for (rate, indices) in [(1.4997003247565415e-19, [1, 2]), (1.4997003247565417e-19, [1]),
+                                (1.499700324756542e-19, [])] {
+            let fit = try ControlCharts.geometric(data.map(Optional.some), input: .between, probability: rate)
+            XCTAssertEqual(fit.series.signals.map(\.index), indices)
+        }
+    }
+
+    func testGeometricTailSmallerThanNormalDouble() throws {
+        // Independent Mills ratio by continued fraction at 38.4 sigma.
+        let options = ControlChartOptions(limitWidth: 38.4)
+        let rare = try ControlCharts.geometric([741475, 741476], input: .between, probability: 0.001, options: options)
+        XCTAssertEqual(try XCTUnwrap(rare.series.points[0].limits?.upper), 741475.6874346726, accuracy: 1e-8)
+        XCTAssertEqual(rare.series.signals.map(\.index), [2])
+        let frequent = try ControlCharts.geometric([1], input: .between, probability: 0.999, options: options)
+        XCTAssertEqual(frequent.benneyanLength, 741477)
+    }
+
+    func testOpportunityUntilUsesOriginalCountForComparisons() throws {
+        for (x, p, expected) in [(9007199254740996.0, 1.49970032475654e-19, 1),
+                                 (9007199254740994.0, 1.4997003247565405e-19, 0)] {
+            let chart = try ControlCharts.geometric([x], input: .until, probability: p)
+            XCTAssertEqual(chart.series.signals.count, expected)
+        }
+        let counts = (0..<6).map { Optional(0x1p53 + 2.0 * Double($0)) }
+        let trend = try ControlCharts.geometric(counts, input: .until, probability: 0.1, options: .init(tests: [3]))
+        XCTAssertEqual(trend.series.signals.map(\.index), [6])
+    }
+
+    func testGeometricLengthBeforeRoundingAndUnderflowedTail() throws {
+        let almostOne = try ControlCharts.geometric([0], input: .between, probability: 0.9999999999999992)
+        XCTAssertEqual(almostOne.benneyanLength, 8502443813988645)
+        let high = try ControlCharts.geometric([1], input: .between, probability: 0.001,
+                                               options: .init(limitWidth: 39))
+        XCTAssertEqual(try XCTUnwrap(high.series.points.first?.limits?.upper), 764699.5513210162, accuracy: 1e-8)
+        XCTAssertEqual(high.benneyanLength, 111)
+    }
+
+    func testGeometricSignalsRespectDiscreteKnotsAndBenneyanRuns() throws {
+        // At this binary64 probability p > Phi(-3), but p^2 < Phi(-3).
+        let col = Column(id: "C1", name: "Counts", kind: .numeric,
+                         values: [.number(0), .number(0), .missing, .number(0), .number(0), .number(0)])
+        let sheet = Worksheet(id: 1, name: "Events", rowCount: col.values.count, columns: [col])
+        let result = try SessionCommands.execute("""
+            GCHART C1;
+              P 0.0013498980316300946;
+              TEST 1;
+              TRESULTS C2-C3.
+            """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        let chart = try XCTUnwrap(result.reports.first?.controlCharts?.first)
+        XCTAssertEqual(chart.points.first?.limits?.lower, 0)
+        XCTAssertEqual(chart.signals.map(\.index), [2, 5, 6])
+        XCTAssertTrue(chart.points.allSatisfy { $0.tests.isEmpty })
+        XCTAssertEqual(result.worksheet.columns.last?.numbers, [0, 1, nil, 0, 1, 1])
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.controlCharts?.first, chart)
+        XCTAssertEqual(try roundTripMPX(project).runs.first?.controlCharts?.first, chart)
+
+        // The unrounded upper limits lie just below 3 and just above 9.
+        for (rate, x, outside) in [(0.8083206883834674, 3.0, true), (0.4835478420719362, 9.0, false)] {
+            let g = try ControlCharts.geometric([x], input: .between, probability: rate)
+            XCTAssertEqual(g.series.signals.count, outside ? 1 : 0)
+        }
+    }
+
     func testGChartPublishedDateExample() throws {
         let column = try column("PostSurgicalInfections")
         XCTAssertEqual(column.kind, .dateSerial)
@@ -683,6 +760,74 @@ final class RareEventChartTests: XCTestCase {
         XCTAssertEqual(tables.first { $0.title == "Результаты тестов карты T" }?.rows, [[.number(2), .text("39")]])
         XCTAssertEqual(tables.first { $0.headers == ["Показатель", "Значение"] }?.rows,
                        report.metrics.map { [.text($0.name), .number($0.value)] })
+    }
+
+    func testTChartSignalsAtBothLimitsAfterChangingTimeUnits() throws {
+        // Weibull shape 1/2, scale 1.5 days. Bounds from the normal tail at 3,
+        // with observations eight binary64 steps on either side of each limit.
+        let days = [2.7370313412945213e-6, 2.737031341294528e-6, 65.49306872765305, 65.49306872765328]
+        for (unit, multiplier) in [("Days", 1.0), ("Hours", 24.0)] {
+            let column = Column(id: "C1", name: "Time", kind: .numeric, values: days.map { .number($0 * multiplier) })
+            let sheet = Worksheet(id: 1, name: "Intervals", rowCount: days.count, columns: [column])
+            let result = try SessionCommands.execute("""
+                TCHART C1;
+                  UNITS "\(unit)";
+                  WSHAPE 0.5;
+                  WSCALE \(1.5 * multiplier);
+                  TEST 1.
+                """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let series = try XCTUnwrap(result.reports.first?.controlCharts?.first)
+            XCTAssertEqual(series.signals.map(\.index), [1, 4], unit)
+            XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.first?.controlCharts?.first, series)
+            XCTAssertEqual(try roundTripMPX(project).runs.first?.controlCharts?.first, series)
+        }
+    }
+
+    func testTimeRulesKeepUnroundedSideWhenReadingEqualsDisplayedLimit() throws {
+        // Nearest binary64 at z = -3...3 for Weibull shape 1/2, scale 1.5.
+        let edges = [2.7370313412945247e-6, 0.0007943909936746421, 0.044765802250324435,
+                     0.7206795208773021, 5.084041046088922, 21.46872555392574, 65.49306872765317]
+        for (rule, index, outside) in [(1, 0, true), (1, 6, true), (2, 3, true), (5, 1, true),
+                                       (5, 5, false), (6, 2, false), (6, 4, true), (7, 2, true), (8, 4, true)] {
+            let n = ControlCharts.defaultTestLengths[rule - 1]
+            let series = try ControlCharts.eventTime(Array(repeating: edges[index], count: n), input: .days,
+                shape: 0.5, scale: 1.5, options: .init(tests: [rule]), display: .init(percentiles: [50])).series
+            XCTAssertEqual(series.signals.count, outside ? 1 : 0, "rule \(rule), z=\(index - 3)")
+            XCTAssertEqual(series.points.first?.limits?.lower, edges[0])
+            XCTAssertEqual(series.points.first?.limits?.center, edges[3])
+            XCTAssertEqual(series.points.first?.limits?.upper, edges[6])
+            XCTAssertNil(series.rareEventDisplayLines)
+        }
+    }
+
+    func testTimeLimitsWithAlmostCompleteCancellation() throws {
+        // Distances to +3 and -3 are less than 2e-16 of one binary64 step.
+        for (shape, scale, x, outside) in [(0.5, 1.163897515896881, 50.81814666705281, false),
+                                            (1.0, 1.2560015207119863, 0.001696619369916636, true),
+                                            (0.3, 1.503771523270029, 4.0972837576205243e-10, true),
+                                            (0.32, 1.239774036879351, 1.3379798909332257e-9, false)] {
+            let chart = try ControlCharts.eventTime([x], input: .days, shape: shape, scale: scale)
+            XCTAssertEqual(chart.series.signals.count, outside ? 1 : 0)
+        }
+        let midpoint = try ControlCharts.eventTime([1], input: .days, shape: 0.25, scale: 0.045882527447091245)
+        XCTAssertEqual(midpoint.series.points[0].limits?.upper, 87.46926862298751)
+        let zero = try ControlCharts.eventTime([0], input: .days, shape: 0.005, scale: 1,
+                                               options: .init(limitWidth: 2.5))
+        XCTAssertEqual(zero.series.signals.count, 1)
+        let fractional = try ControlCharts.eventTime([1.923848974990618], input: .days, shape: 4, scale: 1.5,
+                                                     options: .init(limitWidth: 1.5))
+        XCTAssertEqual(fractional.series.signals.count, 1)
+    }
+
+    func testTChartKeepsLimitsWhenOnlyTheScaledPowerIsRepresentable() throws {
+        let small = try ControlCharts.eventTime([1, 2], input: .days, shape: 0.008, scale: 1e165)
+        let large = try ControlCharts.eventTime([1, 2], input: .days, shape: 0.002, scale: 1e-200)
+        let lower = try XCTUnwrap(small.series.points.first?.limits?.lower)
+        let upper = try XCTUnwrap(large.series.points.first?.limits?.upper)
+        XCTAssertEqual(lower / 2.1099976110521995e-194, 1, accuracy: 1e-12)
+        XCTAssertEqual(upper / 1.0617450922497558e210, 1, accuracy: 1e-12)
     }
 
     func testExponentialWeibullAndProbabilityZones() throws {

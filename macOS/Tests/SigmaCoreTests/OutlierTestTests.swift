@@ -2,6 +2,48 @@ import XCTest
 @testable import SigmaCore
 
 final class OutlierTestTests: XCTestCase {
+    func testGrubbsAtDecisionBoundaryAndUnderflowOfResidualVariation() throws {
+        for (x, expected) in [(1549.252168523686, 0.05), (1549.252168523686.nextUp, 0.05.nextDown)] {
+            let data = [0.0, 91, x].enumerated().map { OutlierTest.Observation(index: $0.offset + 1, value: $0.element) }
+            let result = try OutlierTest.evaluate(data, method: .grubbs, alternative: .greater, cancellation: {})
+            XCTAssertEqual(result.p < 0.05, expected < 0.05)
+            XCTAssertEqual(result.outlier(alpha: 0.05)?.index, expected < 0.05 ? 3 : nil)
+        }
+        let tiny = [0, 0, 0, 0, Double.leastNonzeroMagnitude, 1]
+        let data = tiny.enumerated().map { OutlierTest.Observation(index: $0.offset + 1, value: $0.element) }
+        let fit = try OutlierTest.evaluate(data, method: .grubbs, alternative: .greater, cancellation: {})
+        XCTAssertEqual(fit.p, 0)
+    }
+
+    func testGrubbsKeepsSmallPositiveTailsSeparateFromPerfectSeparation() throws {
+        for (n, exponent, expected) in [(3, -1, 0.0), (3, 48, 2.938070562424452e-15),
+                                         (4, 27, 1.4802973441087257e-16), (8, 14, 2.115256751209207e-21)] {
+            for sign in [-1.0, 1.0] {
+                var values = (0..<(n - 1)).map { exponent < 0 ? 0 : -sign * Double($0) }
+                values.append(sign * Double(sign: .plus, exponent: max(0, exponent), significand: 1))
+                let rows = values.enumerated().map { OutlierTest.Observation(index: $0.offset + 2, value: $0.element) }
+                for side in [sign > 0 ? Alternative.greater : .less, .twoSided] {
+                    let result = try OutlierTest.evaluate(rows, method: .grubbs, alternative: side, cancellation: {})
+                    XCTAssertEqual(result.candidate.index, n + 1)
+                    XCTAssertEqual(result.p, expected * (side == .twoSided ? 2 : 1), accuracy: expected * 1e-10)
+                }
+            }
+        }
+    }
+
+    func testGrubbsRetainsDecisionAtLargeOffsetsAndExtremeScales() throws {
+        let offsets: [Double] = [0, -10, -8, 6, -2, -32, -16, 12, -16, 2, -2, 6, -8, -10, 0, -12, -12, 0, -10, -8, 6, -2]
+        for (shift, exponent) in [(0.0, 0), (1e16, 0), (1e16, 900), (-1e16, -900)] {
+            let scale = Double(sign: .plus, exponent: exponent, significand: 1)
+            let data = offsets.enumerated().map { index, value in
+                OutlierTest.Observation(index: index + 1, value: (shift + value) * scale)
+            }
+            let result = try OutlierTest.evaluate(data, method: .grubbs, alternative: .twoSided, cancellation: {})
+            XCTAssertEqual(result.p, 0.04997246148075016, accuracy: 1e-12)
+            XCTAssertEqual(result.outlier(alpha: 0.05)?.index, 6)
+        }
+    }
+
     func testDixonRatiosMatchNormalOrderStatisticReference() throws {
         let book = try DelimitedWorkbook.read(Data("X\n1\n2\n4\n5\n6\n9\n10\n18".utf8), name: "Dixon")
         // McBane (2006), Eq. 4, integrated over the upper tail.

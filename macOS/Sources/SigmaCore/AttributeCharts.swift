@@ -11,6 +11,14 @@ public struct AttributeChartResult: Sendable {
 extension ControlChartKind {
     static let attributeKinds: [Self] = [.c, .p, .np, .u, .laneyP, .laneyU]
 
+    var attributeRateLabel: String {
+        switch self {
+        case .p, .np, .laneyP: "Доля дефектных изделий"
+        case .c: "Среднее число дефектов"
+        default: "Дефекты на единицу"
+        }
+    }
+
     var isLaney: Bool { self == .laneyP || self == .laneyU }
 
     public var attributeSymbol: String? {
@@ -101,13 +109,36 @@ extension ControlCharts {
         guard options.historicalMean != nil || !fitting.isEmpty else {
             throw SigmaError.invalid("Для оценки границ требуется хотя бы одна заполненная выборка.")
         }
-        let totalCount = fitting.reduce(0) { $0 + $1.count }
-        let totalExposure = fitting.reduce(0) { $0 + $1.exposure }
-        let center = options.historicalMean ?? (totalCount / totalExposure)
+        let (totalCount, countError) = Statistics.sumParts(fitting.lazy.map(\.count))
+        let (totalExposure, exposureError) = Statistics.sumParts(fitting.lazy.map(\.exposure))
+        // In a U chart the exposure need not be integral. Compute the expected
+        // number of events before converting the limits back to rates.
+        func expectedEvents(_ exposure: Double) -> Double {
+            if let rate = options.historicalMean { return rate * exposure }
+            let product = totalCount * exposure
+            let estimate = product / totalExposure
+            let residual = product.addingProduct(-estimate, totalExposure)
+                + (-product).addingProduct(totalCount, exposure)
+                + (countError * exposure - exposureError * estimate)
+            return estimate + residual / totalExposure
+        }
+        let isU = kind == .u || kind == .laneyU
+        let center = isU ? expectedEvents(1) : options.historicalMean ?? (totalCount / totalExposure)
         guard totalCount.isFinite, totalExposure.isFinite, center.isFinite else { throw Statistics.rangeError }
         let variance = binomial ? center * (1 - center) : center
         let base = sqrt(variance)
         let adjusted = try laney ? options.historicalSigma ?? estimateSigmaZ(estimationRows, center: center, base: base) : 1
+        // Cancel integer factors before multiplying the fitted rate by the
+        // subgroup size. The count limits may be exact even when the unreduced
+        // products exceed binary64's integer precision.
+        func commonFactor(_ x: Double, _ y: Double) -> Double {
+            guard x > 0, y > 1, var a = UInt64(exactly: x), var b = UInt64(exactly: y) else { return 1 }
+            while b != 0 { (a, b) = (b, a % b) }
+            return Double(a)
+        }
+        let factor = !isU && options.historicalMean == nil ? commonFactor(totalCount, totalExposure) : 1
+        let count = options.historicalMean ?? (totalCount / factor)
+        let denominator = options.historicalMean == nil ? totalExposure / factor : 1
         let points = try rows.enumerated().map { index, row -> Sample in
             let label = stampLabel(stamps, row: firstRow + index)
             guard let row else { return Sample(label: label, size: 0) }
@@ -120,7 +151,30 @@ extension ControlCharts {
                 plottedCenter = center * limitSize
                 maximum = limitSize
             }
-            let limits = try limits(plottedCenter, sd, options.limitWidth, nonnegative: true, maximum: maximum)
+            // Keep the rate as a ratio through the addition/subtraction. Rounding
+            // 1/2 - 3 * (1/2) / sqrt(81) before comparing it with 27/81
+            // otherwise produces a false rule 1 signal.
+            let numerator, divisor, squared: Double
+            if isU {
+                numerator = expectedEvents(limitSize)
+                divisor = limitSize
+                squared = numerator
+            } else {
+                let common = commonFactor(limitSize, denominator)
+                numerator = count * (limitSize / common)
+                divisor = (denominator / common) * (kind == .np ? 1 : limitSize)
+                squared = numerator * (binomial ? denominator - count : denominator) / common
+            }
+            let radius = sqrt(squared) * options.limitWidth * adjusted
+            let limits: ControlLimits
+            let upper = (numerator + radius) / divisor
+            if divisor.isNormal, numerator.isNormal, squared.isNormal, radius.isNormal, upper.isFinite {
+                limits = ControlLimits(lower: max(0, (numerator - radius) / divisor),
+                                       center: kind == .np ? numerator / divisor : center,
+                                       upper: maximum.map { min($0, upper) } ?? upper)
+            } else {
+                limits = try Self.limits(plottedCenter, sd, options.limitWidth, nonnegative: true, maximum: maximum)
+            }
             let value = kind == .np ? row.count : row.rate
             let exposure = kind == .c ? nil : row.exposure
             let sampleSize = exposure.flatMap(Int.init(exactly:)) ?? 0

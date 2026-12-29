@@ -72,15 +72,12 @@ public enum AssistantCapability {
         if let diagnostic = result.sixpack {
             rows.append(stabilityRow(diagnostic.charts.flatMap(\.signals).count))
         }
-        var metrics = [AnalysisMetric("Наблюдения", Double(result.count))]
-        if let ppk = result.overall?.centered?.estimate { metrics.append(.init("Ppk", ppk)) }
-        if let z = result.overall?.benchmark { metrics.append(.init("Z процесса", z)) }
-        if let rate = result.overall?.expected.total { metrics.append(.init("Ожидаемо вне допуска, PPM", rate * 1_000_000)) }
         var inputs = columns.map(\.id)
         if !snapshot, case .identifiers(let ids) = grouping { inputs.append(ids.id) }
         var run = AnalysisRun(title: snapshot ? snapshotTitle : completeTitle, worksheet: sheet.name,
                               worksheetID: sheet.id, worksheetRevision: sheet.dataRevision, inputs: inputs,
-                              metrics: metrics, normalCapability: result)
+                              metrics: continuousMetrics(result), normalCapability: result)
+        run.minitabSourceColumns = inputs
         run.minitabTables = [card(rows)]
         if let target = requested.target {
             let values = try NormalCapabilityDispersion.layout(data, grouping: layout).data
@@ -89,6 +86,25 @@ public enum AssistantCapability {
                 headers: ["Цель", "Среднее", "t", "p"], rows: [[.number(target), .number(mean.estimate), .number(mean.statistic), .number(mean.p)]]))
         }
         return run
+    }
+
+    static func continuousMetrics(_ result: NormalCapability.Result) -> [AnalysisMetric] {
+        var metrics = [AnalysisMetric("Наблюдения", Double(result.count))]
+        if let ppk = result.overall?.centered?.estimate { metrics.append(.init("Ppk", ppk)) }
+        if let z = result.overall?.benchmark { metrics.append(.init("Z процесса", z)) }
+        if let rate = result.overall?.expected.total { metrics.append(.init("Ожидаемо вне допуска, PPM", rate * 1_000_000)) }
+        return metrics
+    }
+
+    static func savedContinuousTitle(_ result: NormalCapability.Result, tables: [MinitabProjectTable]) -> String? {
+        let expected = card([])
+        guard tables.contains(where: { table in
+            table.title == expected.title && table.headers == expected.headers && table.rows.count >= 2 &&
+            table.rows[0].first == .text("Нормальность") && table.rows[1].first == .text("Объём данных") &&
+            table.rows[1].dropFirst().first?.number == Double(result.count)
+        }) else { return nil }
+        if result.options.sixpack?.assistantStability == true { return completeTitle }
+        return result.options.scope == .overall && result.sixpack == nil ? snapshotTitle : nil
     }
 
     public static func attribute(_ model: AttributeCapability.Model, counts: Column, sizes: AttributeCapability.Sizes,

@@ -2,6 +2,97 @@ import XCTest
 @testable import SigmaCore
 
 final class GeneralizedPredictionBatchTests: XCTestCase {
+    func testMPXRetainsGeneralizedPredictionsWithoutOriginalWorksheetRecords() throws {
+        var project = try sample()
+        project.runs = project.runs.filter { $0.storedGeneralizedModel != nil }
+        let expected = project.runs
+        let originals = project.runs.compactMap(\.storedGeneralizedModel)
+        XCTAssertEqual(originals.count, 3)
+        for i in project.runs.indices { project.runs[i].minitabGeneralizedRecord = nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for _ in 0..<2 {
+            let file = try MinitabProjectWriting.fileContents(project)
+            XCTAssertTrue(file.compatibilityWarning?.contains("прогноз") == true)
+            try file.data.write(to: url)
+            project = try WorkbookReading.openProject(url)
+            XCTAssertEqual(project.runs.count, originals.count)
+            for original in originals {
+                let restored = try XCTUnwrap(project.runs.first { $0.storedGeneralizedModel == original })
+                let source = try XCTUnwrap(expected.first { $0.storedGeneralizedModel == original })
+                XCTAssertEqual(restored.inputs, source.inputs)
+                XCTAssertEqual(restored.parameters, source.parameters)
+                XCTAssertFalse(project.isOutdated(restored))
+                XCTAssertNil(restored.minitabGeneralizedRecord)
+                let sheet = try XCTUnwrap(project.workbook.sheets.first { $0.id == restored.worksheetID })
+                let ids = original.fit.predictors.map(\.id)
+                let fit = try XCTUnwrap(restored.generalizedFit)
+                XCTAssertEqual(try fit.predict(in: sheet, columns: ids).rows,
+                               try original.fit.predict(in: sheet, columns: ids).rows)
+            }
+        }
+    }
+
+    func testMPXChecksSupplementalModelAndDetectsOutdatedWorksheet() throws {
+        var project = try sample()
+        let run = try XCTUnwrap(project.runs.first { $0.storedGeneralizedModel != nil })
+        project.runs = [run]
+        XCTAssertFalse(try MinitabProjectWriting.fileContents(project).compatibilityWarning?.contains("прогноз") == true)
+        let model = try XCTUnwrap(run.storedGeneralizedModel)
+        let broken = StoredGeneralizedModel(fit: model.fit, coefficients: [])
+        let snapshot = MinitabProjectOutput.TableSnapshot(report: broken, inputs: [], parameters: [])
+        let text = try MinitabProjectOutput.Snapshot(result: snapshot, historical: false).encodedText()
+        let data = try JSONSerialization.data(withJSONObject: [
+            "Outputs": [], "ExtraInformation": [MinitabProjectOutput.ExtraKey.generalizedModel.rawValue: text]
+        ])
+        let damaged = try JSONDecoder().decode(MinitabProjectOutput.self, from: data)
+        XCTAssertTrue(damaged.damagedSnapshot)
+        XCTAssertNil(damaged.generalizedModel)
+
+        let index = try XCTUnwrap(project.workbook.sheets.firstIndex { $0.id == run.worksheetID })
+        project.workbook.sheets[index].dataRevision = UUID()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try MinitabProjectWriting.fileContents(project).data.write(to: url)
+        let reopened = try WorkbookReading.openProject(url)
+        let restored = try XCTUnwrap(reopened.runs.first)
+        XCTAssertTrue(reopened.isOutdated(restored))
+        XCTAssertNil(restored.generalizedFit)
+        XCTAssertTrue(restored.minitabTables?.contains(model.exportTables[0]) == true)
+    }
+
+    func testLatestGeneralizedModelWinsOverEarlierNativeOrReportModel() throws {
+        let project = try sample()
+        let native = try XCTUnwrap(project.runs.first { $0.minitabGeneralizedRecord != nil })
+        let sheet = try XCTUnwrap(project.workbook.sheets.first { $0.id == native.worksheetID })
+        var separate = native
+        separate.id = UUID()
+        separate.minitabGeneralizedRecord = nil
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).mpx")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var copy = project
+        copy.runs = [native, separate]
+        let mwx = try MinitabWorksheetWriting.fileContents(sheet, runs: copy.runs, manualFormulas: false)
+        XCTAssertTrue(mwx.compatibilityWarning?.contains("прогноз") == true)
+        let worksheet = url.deletingPathExtension().appendingPathExtension("mwx")
+        defer { try? FileManager.default.removeItem(at: worksheet) }
+        try mwx.data.write(to: worksheet)
+        XCTAssertTrue(try WorkbookReading.openProject(worksheet).runs.isEmpty)
+        try MinitabProjectWriting.fileContents(copy).data.write(to: url)
+        var reopened = try WorkbookReading.openProject(url)
+        XCTAssertEqual(Set(reopened.runs.map(\.id)), [native.id, separate.id])
+        XCTAssertTrue(reopened.runs.allSatisfy { $0.minitabGeneralizedRecord == nil })
+        XCTAssertEqual(reopened.runs.last { $0.generalizedFit != nil }?.id, separate.id)
+        var latest = native
+        latest.id = UUID()
+        reopened.runs.append(latest)
+        let current = try MinitabWorksheetWriting.fileContents(sheet, runs: reopened.runs, manualFormulas: false)
+        XCTAssertNil(current.compatibilityWarning)
+        try MinitabProjectWriting.fileContents(reopened).data.write(to: url)
+        let again = try WorkbookReading.openProject(url)
+        XCTAssertNotNil(again.runs.last { $0.generalizedFit != nil }?.minitabGeneralizedRecord)
+    }
+
     func testMPXRetainsPredictionRowsAndBindsOnlyToCurrentWorksheet() throws {
         let source = try sample()
         var sheet = source.workbook.sheets[1]

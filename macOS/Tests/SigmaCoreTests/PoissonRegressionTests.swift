@@ -2,6 +2,37 @@ import XCTest
 @testable import SigmaCore
 
 final class PoissonRegressionTests: XCTestCase {
+    func testWeightedPoissonFinalStepAndExactCountResiduals() throws {
+        func col(_ id: String, _ values: [Double]) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: values.map(Cell.number))
+        }
+        let fit = try PoissonRegression.fit(response: col("C1", [987301947, 955844775, 1025045754]),
+            predictors: [col("C2", [0, 1, 2])], weights: col("C3", Array(repeating: 5.336197750668066e-6, count: 3)))
+        XCTAssertEqual(fit.coefficients[1].estimate, 0.01907529391212622, accuracy: 1e-14)
+        XCTAssertLessThan(fit.coefficients[1].p, 0.05)
+        for (count, weight) in [(1e9, 1.0), (1e9, 0x1p72), (999990085.0, 1e23), (81.0, 0.1)] {
+            let exact = try PoissonRegression.fit(response: col("C1", Array(repeating: count, count: 4)),
+                predictors: [col("C2", [0, 1, 2, 3])], weights: col("C3", Array(repeating: weight, count: 4)))
+            XCTAssertNil(exact.devianceRSquared)
+            XCTAssertEqual(exact.goodnessOfFit.map(\.p), [1, 1])
+            XCTAssertEqual(try exact.model.predict([.number(2)]).count, count)
+        }
+    }
+
+    func testPoissonLogRateWaldAtDecisionBoundary() throws {
+        // With two rates, z = log(b/a) / sqrt(1/a + 1/b).
+        let csv = "X,Count\n0,56491193\n1,56512028"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Poisson")
+        let command = "GZLM;\nPOISSON;\nRESPONSE C2;\nCONTINUOUS C1;\nTERMS C1."
+        let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+        XCTAssertNil(result.issue)
+        let fit = try XCTUnwrap(result.reports.first?.poissonRegression)
+        for p in [fit.coefficients[1].p, fit.tests[0].p] {
+            XCTAssertEqual(p, 0.049999999999006006, accuracy: 2e-14)
+            XCTAssertLessThan(p, 0.05)
+        }
+    }
+
     func testPublishedPoissonFitAndPredictionWithAllLinks() throws {
         let book = try resin()
         let sheet = book.sheets[0], columns = sheet.columns

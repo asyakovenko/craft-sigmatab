@@ -83,19 +83,25 @@ public enum AssistantRegression {
         var included = Array(repeating: false, count: response.values.count)
         for row in complete { included[row] = true }
         var maskedResponse = response
+        maskedResponse.storedRowCount = ([response] + predictors).map(\.dataRowCount).max()
         for row in response.values.indices where !included[row] { maskedResponse.values[row] = .missing }
 
+        var origins: [String: Double] = [:]
         let standardized = try continuous.map { column -> Column in
             try cancellation()
             let data = complete.compactMap { column.values[$0].number }
             guard data.count == complete.count else { throw SigmaError.invalid("Укажите числовые непрерывные предикторы.") }
-            let mean = try Statistics.center(data)
-            let sd = sqrt(try Statistics.sampleVariance(data, center: mean))
+            let (summary, residual) = try Statistics.sampleMoments(data)
+            let sd = sqrt(summary.variance)
+            if order == 2, let low = data.min(), let high = data.max(),
+               LinearRegression.needsProductCentering(low: low, high: high) {
+                origins[column.id] = summary.mean
+            }
             guard sd > 0 else { return column }
             var result = column
             for row in complete {
                 if row.isMultiple(of: 1024) { try cancellation() }
-                if let value = column.values[row].number { result.values[row] = .number((value - mean) / sd) }
+                if let value = column.values[row].number { result.values[row] = .number(((value - summary.mean) - residual) / sd) }
             }
             return result
         } + [factor].compactMap { $0 }
@@ -118,8 +124,31 @@ public enum AssistantRegression {
         var fit = selection
         if !chosen.isEmpty {
             let used = Set(chosen.flatMap(\.predictorIDs))
-            fit = try LinearRegression.fit(response: maskedResponse, predictors: predictors.filter { used.contains($0.id) },
+            let products = Set(chosen.filter { $0.predictorIDs.count == 2 }.flatMap(\.predictorIDs))
+            let inputs = predictors.filter { used.contains($0.id) }
+            var coding: [String: LinearRegressionModel.InputCoding] = [:]
+            let adjusted = try inputs.map { column -> Column in
+                guard products.contains(column.id), let origin = origins[column.id] else { return column }
+                let shift = LinearRegressionModel.InputCoding(origin: origin)
+                coding[column.id] = shift
+                var adjusted = column
+                adjusted.name = "(\(column.name) \(origin < 0 ? "+" : "−") \(abs(origin)))"
+                for row in complete {
+                    if row.isMultiple(of: 1024) { try cancellation() }
+                    adjusted.values[row] = try shift.encode(column.values[row])
+                }
+                return adjusted
+            }
+            fit = try LinearRegression.fit(response: maskedResponse, predictors: adjusted,
                                            categorical: categoryIDs.intersection(used), explicitTerms: chosen, cancellation: cancellation)
+            if !coding.isEmpty {
+                // Leave the shift in the equation and ANOVA, but accept worksheet units for prediction.
+                fit.model.surfaceCoding = coding
+                for (i, column) in inputs.enumerated() where coding[column.id] != nil {
+                    fit.model.predictors[i] = RegressionPredictor(id: column.id, name: column.name, levels: [], coding: nil, nested: nil)
+                    fit.model.comparisonCovariateMeans?[column.id] = origins[column.id]
+                }
+            }
             fit.selection = selection.selection
         }
         var run = fit.report(in: sheet)

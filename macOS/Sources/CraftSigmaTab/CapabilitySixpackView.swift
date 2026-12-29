@@ -107,7 +107,7 @@ struct CapabilitySixpackView: View {
 
     private func finite(_ value: Double) -> Double? { value.isFinite ? value : nil }
     private func format(_ value: Double?) -> String {
-        value?.formatted(.number.precision(.fractionLength(0...6))) ?? "—"
+        NormalCapabilityReport.display(value, digits: 6)
     }
 }
 

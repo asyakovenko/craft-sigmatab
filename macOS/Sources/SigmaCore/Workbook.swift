@@ -867,6 +867,12 @@ public enum WorkbookReading {
             let columnReferences = worksheetList.map { sheet in
                 Dictionary(grouping: sheet.minitabIdentity?.columns ?? [:], by: { $0.value.lowercased() })
             }
+            var nativeResponses: [Int: Set<String>] = [:]
+            for run in runs {
+                if let sheet = run.worksheetID, let id = run.predictionFit?.responseIdentity.id {
+                    nativeResponses[sheet, default: []].insert(id)
+                }
+            }
             var runIDs = Set(runs.map(\.id))
             let metadataObject = try? JSONSerialization.jsonObject(with: metadata) as? [String: Any]
             let nativeCommands = (metadataObject?["Commands"] as? [String: Any])?["Items"] as? [Any]
@@ -981,6 +987,14 @@ public enum WorkbookReading {
                         let oneSample = content.oneSample?.result
                         let rankTest = content.rankTest?.result
                         let friedman = content.friedman?.result
+                        // Worksheet records take precedence over older report snapshots.
+                        let supplemental = content.generalizedModel.flatMap { snapshot -> StoredGeneralizedModel? in
+                            guard let source else { return nil }
+                            let response = snapshot.result.report.fit.responseIdentity
+                            let id = MinitabModelWriting.responseID(response, in: source)
+                            if let id, nativeResponses[source.id]?.contains(id) == true { return nil }
+                            return snapshot.result.report
+                        }
                         let batch = source == nil ? nil : content.batchPrediction?.result
                         let mixedForecast = content.mixedPrediction?.result
                         let kMeans = content.kMeans?.result
@@ -1005,11 +1019,12 @@ public enum WorkbookReading {
                             TTestReport.restore(title: $0, tables: selection.tables, lines: lines,
                                                 source: source, sourceColumns: sourceColumns, plots: plotResult)
                         }
-                        let singleTitle: String? = [OneProportion.title, OneVariance.title, TwoVariances.title].first {
+                        let singleTitle: String? = [OneProportion.title, OneVariance.title, TwoVariances.title, OneSampleZ.title].first {
                             group.Title == $0 || group.Title == $0 + " · прежняя версия листа"
                         }
                         let single = singleTitle == OneProportion.title ? OneProportion.savedDetails(in: selection.tables)
                             : singleTitle == OneVariance.title ? OneVariance.savedDetails(in: selection.tables)
+                            : singleTitle == OneSampleZ.title ? OneSampleZ.savedDetails(in: selection.tables)
                             : singleTitle == TwoVariances.title ? TwoVariances.savedDetails(in: selection.tables) : nil
                         let singleWasHistorical = single != nil && group.Title == singleTitle.map { $0 + " · прежняя версия листа" }
                         let proportions = TwoProportions.savedDetails(in: selection.tables)
@@ -1039,6 +1054,7 @@ public enum WorkbookReading {
                             || content.stratifiedTimeSeries?.historical == true || content.graphSummary?.historical == true
                             || content.normalCapability?.historical == true || content.moodMedian?.historical == true
                             || content.oneSample?.historical == true || content.kMeans?.historical == true || content.correlations?.historical == true
+                            || content.generalizedModel?.historical == true
                             || content.batchPrediction?.historical == true || content.mixedPrediction?.historical == true
                             || content.rankTest?.historical == true || content.friedman?.historical == true
                             || content.factorialAnalysis?.historical == true || content.oneWayANOVA?.historical == true
@@ -1054,15 +1070,21 @@ public enum WorkbookReading {
                             || content.treeNetGraphs?.historical == true
                             || tTest?.historical == true || singleWasHistorical || proportionsWereHistorical
                         let gageTitle: String? = gage != nil ? GageLinearity.title : gageRun.map { _ in GageRunChart.title }
+                        let suffix = " · прежняя версия листа"
+                        let assistantCapability = capability.flatMap { result -> NormalCapability.Result? in
+                            guard let name = AssistantCapability.savedContinuousTitle(result, tables: selection.tables),
+                                  group.Title == name || (historical && group.Title == name + suffix) else { return nil }
+                            return result
+                        }
+                        let capabilityTitle = assistantCapability == nil ? capability.map { $0.options.windowTitle ?? $0.analysisTitle } : group.Title
                         let archivedTitle: String? = line.map { $0.options.windowTitle ?? FittedLine.title }
                             ?? agreement.map { _ in AttributeAgreement.title } ?? gageTitle
                             ?? timeSeries.map { $0.options.windowTitle ?? $0.options.title }
-                            ?? capability.map { $0.options.windowTitle ?? $0.analysisTitle }
+                            ?? capabilityTitle
                         let marsTitle = content.marsRegression?.result.title
                         let sourceTitle = marsTitle ?? series?.title ?? archivedTitle ?? factorial?.title ?? binaryDesign?.title
                             ?? tTest?.kind.rawValue ?? group.Title ?? "Результаты Minitab"
                         let rawTitle = single == nil ? (proportionsWereHistorical ? TwoProportions.title : sourceTitle) : (singleTitle ?? sourceTitle)
-                        let suffix = " · прежняя версия листа"
                         let title = source != nil && command.ExtraInformation?.historical == "true"
                             && rawTitle == group.Title && rawTitle.hasSuffix(suffix)
                             ? String(rawTitle.dropLast(suffix.count)) : rawTitle
@@ -1088,17 +1110,25 @@ public enum WorkbookReading {
                         if controlCharts?.contains(where: { $0.kind.attributeCommand != nil || [.individuals, .movingRange, .mean, .range, .standardDeviation].contains($0.kind) }) == true {
                             reportParameters += ControlCharts.controlChartNotes(lines: lines)
                         }
-                        let laneyMetrics: [AnalysisMetric]
-                        if controlCharts?.contains(where: { $0.kind.isLaney }) == true,
+                        let chartSummary = ControlChartTables.summary(in: selection.tables, charts: controlCharts, lines: lines)
+                        let chartMetrics: [AnalysisMetric]
+                        if let assistantCapability {
+                            chartMetrics = AssistantCapability.continuousMetrics(assistantCapability)
+                        } else if let chartSummary {
+                            chartMetrics = chartSummary.metrics
+                        } else if controlCharts?.contains(where: { $0.kind.isLaney }) == true,
                            let sigmaZ = selection.tables.lazy.compactMap(ControlChartTables.laneySigma(in:)).first {
-                            laneyMetrics = [.init(ControlChartTables.laneySigmaTitle, sigmaZ)]
+                            chartMetrics = [.init(ControlChartTables.laneySigmaTitle, sigmaZ)]
                         } else {
-                            laneyMetrics = []
+                            chartMetrics = []
                         }
                         let optimizerInputs = optimization?.targets.map(\.response)
                         let mixedInputs = mixedModel.map { [$0.response] + $0.variables.map(\.name) }
                         let statisticalInputs = proportions?.inputs ?? single?.inputs ?? lagSettings?.inputs
                         var inputs = (snapshotInputs ?? optimizerInputs) ?? statisticalInputs ?? tTest?.inputs ?? probabilityInputs ?? tableInputs
+                        if assistantCapability != nil, !sourceColumns.isEmpty, sourceColumns.count == dependencies.count {
+                            inputs = sourceColumns
+                        }
                         if let series { inputs = [series.variable] }
                         if let mars = content.marsRegression?.result { inputs = [mars.response] + mars.inputs }
                         if let native = content.nativeMARSAlternative?.result.model {
@@ -1175,6 +1205,10 @@ public enum WorkbookReading {
                             prediction?.worksheetID = source.id
                             prediction?.worksheetRevision = revision
                         }
+                        if let saved = content.generalizedModel?.result {
+                            inputs = saved.inputs
+                            reportParameters = saved.parameters
+                        }
                         if let context = batch?.inputs ?? mixedForecast?.inputs {
                             inputs = context
                             reportParameters = batch?.parameters ?? mixedForecast?.parameters ?? []
@@ -1190,12 +1224,14 @@ public enum WorkbookReading {
                                                 ?? content.nativeMARSAlternative?.result.parameters ?? content.predictiveModelDiagram?.result ?? reportParameters,
                                               metrics: content.marsRegression?.result.reportMetrics ?? content.nativeMARSAlternative?.result.metrics
                                                   ?? series?.metrics ?? line?.reportMetrics ?? anova?.reportMetrics ?? tTest?.metrics
-                                                  ?? gageRR?.metrics ?? summary?.metrics ?? laneyMetrics,
+                                                  ?? gageRR?.metrics ?? summary?.metrics ?? chartMetrics,
                                               histogram: summary?.bins ?? [],
                                               regression: linear, oneWayANOVA: anova, mixedPrediction: mixedForecast?.report,
                                               rankTest: rankTest?.report,
                                               friedman: friedman?.report, moodMedian: mood,
-                                              oneSampleNonparametric: oneSample?.report, generalizedPrediction: prediction,
+                                              oneSampleNonparametric: oneSample?.report,
+                                              storedGeneralizedModel: historical ? nil : supplemental,
+                                              generalizedPrediction: prediction,
                                               principalComponents: multi?.principalComponents,
                                               principalComponentsPlot: multi?.principalComponentsPlot,
                                               factorAnalysis: multi?.factorAnalysis, factorPlot: multi?.factorPlot,
@@ -1274,6 +1310,7 @@ public enum WorkbookReading {
                         var snapshotTables = (content.arima?.result.exportTables ?? []) + (oneSample?.tables ?? [])
                         if let rankTest { snapshotTables += rankTest.tables }
                         if let friedman { snapshotTables += friedman.tables }
+                        if let saved = content.generalizedModel?.result, supplemental != nil, !historical { snapshotTables += saved.tables }
                         if let batch { snapshotTables += batch.tables }
                         if let mixedForecast { snapshotTables += mixedForecast.tables }
                         if let gageRR { snapshotTables += gageRR.study.exportTables }
@@ -1305,12 +1342,13 @@ public enum WorkbookReading {
                         }
                         let views = selection.tables.filter {
                             $0 != proportions?.settings && $0 != single?.settings && $0 != tTest?.settings && $0 != tTest?.metricTable && $0 != seriesMetricTable
+                                && $0 != chartSummary?.table
                                 && !snapshotTables.contains($0)
                         }
                         if !selection.tables.isEmpty, lagSettings == nil,
                            !views.isEmpty || (summary == nil && tTest == nil && series == nil && oneSample == nil && rankTest == nil
                                               && friedman == nil && gageRR == nil && kMeans == nil && correlations == nil
-                                              && batch == nil && mixedForecast == nil && typeOne == nil && emp == nil && reliability?.hasGeneratedTables != true
+                                              && supplemental == nil && batch == nil && mixedForecast == nil && typeOne == nil && emp == nil && reliability?.hasGeneratedTables != true
                                               && adf == nil && boxCox == nil
                                               && attributeCapability == nil && nonparametricCapability == nil && nonnormalCapability == nil
                                               && johnson == nil && distributionIdentification == nil && automatedCapability == nil

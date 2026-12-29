@@ -18,6 +18,7 @@ public enum GraphicalSummary {
               Set(sources.map(\.id)).count == sources.count, confidence > 0, confidence < 1 else {
             throw SigmaError.invalid("Выберите числовые переменные, отдельные столбцы групп и уровень доверия между 0 и 100%.")
         }
+        let medianInterval = MedianInterval.grouped(confidence: confidence)
         var results: [Result] = []
         for response in responses {
             var samples: [[Cell]: [Double]] = [:]
@@ -47,9 +48,10 @@ public enum GraphicalSummary {
                 let sample = n > 1 ? try DistributionIdentification.describe(sorted, missing: 0) : nil
                 let mean = sample?.mean ?? sorted[0]
                 let deviation = sample?.sigma
+                let variance = n > 1 ? try? Statistics.reportedVariance(sorted) : nil
                 var meanCI: [Double?] = [nil, nil], deviationCI = meanCI, medianCI = meanCI
                 if let deviation {
-                    let median = try MedianInterval.interpolated(sorted, confidence: confidence)
+                    let median = try medianInterval(sorted)
                     medianCI = [median.lower, median.upper]
                     if deviation > 0 {
                         let test = try Statistics.oneSample((count: n, mean: mean, stdev: deviation), null: 0, confidence: confidence, alternative: .twoSided)
@@ -67,7 +69,7 @@ public enum GraphicalSummary {
                 func cell(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
                 let stats: [(String, Double?)] = [
                     ("N", Double(n)), ("Среднее", mean), ("Стандартное отклонение", deviation),
-                    ("Дисперсия", deviation.map { $0 * $0 }), ("Асимметрия", sample?.skewness),
+                    ("Дисперсия", variance), ("Асимметрия", sample?.skewness),
                     ("Эксцесс", sample?.kurtosis), ("Минимум", sorted.first), ("Первый квартиль", box.lowerQuartile),
                     ("Медиана", box.median), ("Третий квартиль", box.upperQuartile), ("Максимум", sorted.last),
                     ("Андерсон — Дарлинг (A²)", ad?.statistic)
@@ -85,9 +87,13 @@ public enum GraphicalSummary {
                     headers: ["Нижний ус", "Q1", "Медиана", "Q3", "Верхний ус", "Выброс"],
                     rows: [[box.low, box.lowerQuartile, box.median, box.upperQuartile, box.high].map(Cell.number) + [.missing]]
                         + box.outliers.map { [.missing, .missing, .missing, .missing, .missing, .number($0)] })
+                var parameters = labels
+                if n > 1 && variance == nil {
+                    parameters.append("Дисперсия выходит за числовой диапазон. Расчёт выполнен по стандартному отклонению.")
+                }
                 var run = AnalysisRun(title: ([title, response.name] + labels).joined(separator: " · "), worksheet: sheet.name,
                                       worksheetID: sheet.id, worksheetRevision: sheet.dataRevision,
-                                      inputs: [response.name], parameters: labels, metrics: [])
+                                      inputs: [response.name], parameters: parameters, metrics: [])
                 run.minitabTables = (hist.first?.minitabTables ?? []) + [boxTable, statsTable, intervals]
                 run.minitabSourceColumns = [response.id] + groups.map(\.id)
                 run.minitabCommandLines = command.components(separatedBy: .newlines)

@@ -66,7 +66,16 @@ public struct CapabilityHistogramScale: Codable, Equatable, Sendable {
     public let maximum: Double
     public var range: ClosedRange<Double> { minimum...maximum }
 
-    var valid: Bool { minimum < maximum && (maximum - minimum).isFinite }
+    var ordered: Bool { minimum.isFinite && maximum.isFinite && minimum < maximum }
+    var valid: Bool { ordered && (maximum - minimum).isFinite }
+
+    public static func padded(_ range: ClosedRange<Double>) -> ClosedRange<Double> {
+        let left = range.lowerBound, right = range.upperBound
+        let span = right - left
+        let padding = span.isFinite ? span * 0.04 : right * 0.04 - left * 0.04
+        let low = left - padding, high = right + padding
+        return (low.isFinite ? low : left)...(high.isFinite ? high : right)
+    }
 
     init(bins: [HistogramBin], references: [Double?]) {
         minimum = min(bins[0].lower, references.compactMap { $0 }.min() ?? .infinity)
@@ -78,7 +87,8 @@ public struct CapabilityHistogramScale: Codable, Equatable, Sendable {
         self.maximum = maximum
     }
 
-    static func scales(for extents: [Self], independent: Bool, minimum: [Double?]?, maximum: [Double?]?) throws -> [Self] {
+    static func scales(for extents: [Self], independent: Bool, minimum: [Double?]?, maximum: [Double?]?,
+                       supportsRescaling: Bool = false) throws -> [Self] {
         guard let low = extents.map(\.minimum).min(), let high = extents.map(\.maximum).max() else { return [] }
         func value(_ values: [Double?]?, _ index: Int) -> Double? {
             guard let values else { return nil }
@@ -87,10 +97,12 @@ public struct CapabilityHistogramScale: Codable, Equatable, Sendable {
         return try extents.enumerated().map { index, local in
             let left = independent ? local.minimum : low
             let right = independent ? local.maximum : high
-            let padding = (right - left) * 0.04
-            let axis = Self(minimum: value(minimum, index) ?? (left - padding),
-                            maximum: value(maximum, index) ?? (right + padding))
-            guard axis.valid else { throw SigmaError.invalid("Минимум шкалы гистограммы должен быть меньше максимума.") }
+            let automatic = padded(left...right)
+            let axis = Self(minimum: value(minimum, index) ?? automatic.lowerBound,
+                            maximum: value(maximum, index) ?? automatic.upperBound)
+            guard supportsRescaling ? axis.ordered : axis.valid else {
+                throw SigmaError.invalid("Минимум шкалы гистограммы должен быть меньше максимума.")
+            }
             return axis
         }
     }

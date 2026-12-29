@@ -2,6 +2,37 @@ import XCTest
 @testable import SigmaCore
 
 final class TypeOneGageTests: XCTestCase {
+    func testBiasDecisionAndCapabilitySurviveChangesOfUnits() throws {
+        for scale in [1.0, 0x1p-537, 0x1p-560, 0x1p515] {
+            let column = Column(id: "C1", name: "Readings", kind: .numeric,
+                                values: (0...4).map { .number(Double($0) * scale) })
+            let sheet = Worksheet(id: 1, name: "Gage", rowCount: 5, columns: [column])
+            let output = try SessionCommands.execute("""
+                TOGAGE C1;
+                  REFERENCE \(scale / 8);
+                  TOLERANCE \(100 * scale);
+                  VDA5.
+                """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue, "Scale \(scale)")
+            guard output.issue == nil else { continue }
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let restored = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(restored, project)
+            let fit = try XCTUnwrap(restored.runs.first?.typeOneGage)
+            XCTAssertEqual(fit.standardDeviation / scale, sqrt(2.5), accuracy: 1e-12)
+            XCTAssertEqual(fit.bias / scale, 1.875, accuracy: 1e-12)
+            // Two-sided t with four df, t = 1.875 * sqrt(2).
+            let t = 1.875 * sqrt(2.0)
+            let z = t / sqrt(4 + t*t)
+            let probability = 1 - 1.5*z + 0.5*z*z*z
+            XCTAssertEqual(try XCTUnwrap(fit.biasTest?.probability), probability, accuracy: 1e-12)
+            XCTAssertGreaterThan(try XCTUnwrap(fit.biasTest?.probability), 0.05)
+            XCTAssertEqual(try XCTUnwrap(fit.capability?.cgk), 16.25 / (6 * sqrt(2.5)), accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(fit.vda5?.processUncertainty) / scale,
+                           sqrt(2.5 + 1.875 * 1.875 / 3), accuracy: 1e-12)
+        }
+    }
+
     func testPublishedThicknessStudyThroughSession() throws {
         let folder = ProcessInfo.processInfo.environment["MINITAB_TYPE_ONE_GAGE_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/type-one-gage"

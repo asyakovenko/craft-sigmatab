@@ -21,7 +21,24 @@ struct RegressionResultView: View {
     let tint: Color
     private var hasNesting: Bool { result.model.predictors.contains { $0.nested != nil } }
 
+    @Environment(\.workspacePrintLayout) private var printLayout
+
     var body: some View {
+        if printLayout {
+            // ImageRenderer cannot render the segmented control or scrollable tables.
+            VStack(alignment: .leading, spacing: 9) {
+                modelSummary
+                Text(Section.coefficients.rawValue).font(.headline)
+                coefficientTable
+                Text(Section.anova.rawValue).font(.headline)
+                anovaTable
+            }
+        } else {
+            interactiveReport
+        }
+    }
+
+    private var interactiveReport: some View {
         VStack(alignment: .leading, spacing: 13) {
             modelSummary
             Picker("Раздел регрессии", selection: $section) {
@@ -84,7 +101,7 @@ struct RegressionResultView: View {
 
     private var coefficientTable: some View {
         let rows = result.coefficients.map { row in
-            [row.term, show(row.estimate), show(row.standardError), show(row.t), show(row.p),
+            [row.term, show(row.estimate), show(row.standardError), show(row.t), reportedPValue(row.p, format: show),
              bounds(row.lower, row.upper), show(row.vif)]
         }
         return VStack(alignment: .leading, spacing: 9) {
@@ -126,13 +143,13 @@ struct RegressionResultView: View {
         let headers = ["Шаг", "Изменение", "p", "S", "R²", "Скорр. R²", "AICc", "BIC", "Cp"]
             + (validation == nil ? [] : ["R² проверки", "S проверки", "MAD проверки"]) + ["Модель"]
         let rows = selection.steps.enumerated().map { index, step in
-            let values = [String(index), step.change, show(step.p), show(step.s), percent(step.rSquared),
+            let values = [String(index), step.change, reportedPValue(step.p, format: show), show(step.s), percent(step.rSquared),
                           percent(step.adjustedRSquared), show(step.aicc), show(step.bic), show(step.mallowsCP)]
             let scores = validation == nil ? [] : [step.validationRSquared.map(percent) ?? "—", show(step.validationS), show(step.validationMAD)]
             return values + scores + [index == selection.selectedStep ? "Итоговая" : ""]
         }
         let details = selection.steps.enumerated().flatMap { index, step in
-            (step.coefficients ?? []).map { [String(index), $0.term, show($0.estimate), show($0.p)] }
+            (step.coefficients ?? []).map { [String(index), $0.term, show($0.estimate), reportedPValue($0.p, format: show)] }
         }
         return VStack(alignment: .leading, spacing: 12) {
             if validation?.showPlot == true { validationPlot(selection) }
@@ -178,7 +195,7 @@ struct RegressionResultView: View {
     private var anovaTable: some View {
         table(headers: ["Источник", "DF", "Сумма квадратов", "Средний квадрат", "F", "p"],
               rows: result.anova.map { row in
-                  [row.source, String(row.df), show(row.sumSquares), show(row.meanSquare), show(row.f), show(row.p)]
+                  [row.source, String(row.df), show(row.sumSquares), show(row.meanSquare), show(row.f), reportedPValue(row.p, format: show)]
               })
     }
 
@@ -245,7 +262,16 @@ struct RegressionResultView: View {
         .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
     }
 
+    @ViewBuilder
     private func table(headers: [String], rows: [[String]]) -> some View {
+        if printLayout {
+            AnalysisResultsTable(header: headers, rows: rows)
+        } else {
+            scrollingTable(headers: headers, rows: rows)
+        }
+    }
+
+    private func scrollingTable(headers: [String], rows: [[String]]) -> some View {
         ScrollView(.horizontal) {
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
                 GridRow {

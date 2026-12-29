@@ -772,6 +772,7 @@ public enum FactorialAnalysis {
         }
 
         var numericResponse = response
+        numericResponse.storedRowCount = roles.map(\.dataRowCount).max()
         numericResponse.kind = .numeric
         let completeSet = Set(complete)
         numericResponse.values = response.values.enumerated().map { completeSet.contains($0.offset) ? $0.element : .missing }

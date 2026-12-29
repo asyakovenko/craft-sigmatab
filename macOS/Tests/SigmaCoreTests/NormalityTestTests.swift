@@ -3,6 +3,35 @@ import XCTest
 @testable import SigmaCore
 
 final class NormalityTestTests: XCTestCase {
+    func testNormalityAndProbabilityPlotRemainStableAtExtremeScales() throws {
+        // SciPy 1.18.1: anderson, Pearson correlation of normal scores and kstest.
+        let expected: [(NormalityTest.Method, Double)] = [
+            (.andersonDarling, 0.14519075589185526),
+            (.ryanJoiner, 0.9905707792602658),
+            (.kolmogorovSmirnov, 0.12265955970404113)
+        ]
+        for scale in [1.0, 4e-162, 1e-170, 1e155] {
+            let data = [-4.0, -3, -1, 0, 1, 2, 5].map { $0 * scale }
+            let column = Column(id: "C1", name: "Value", kind: .numeric, values: data.map(Cell.number))
+            for (method, statistic) in expected {
+                do {
+                    let fit = try NormalityTest.fit(column, method: method, scale: .percent, graphTitle: nil,
+                                                    probabilities: [0.5], labelsReferenceValues: true, cancellation: {})
+                    XCTAssertEqual(fit.plot.sigma / scale, sqrt(28.0 / 3), accuracy: 1e-12)
+                    XCTAssertEqual(fit.plot.test.statistic, statistic, accuracy: 1e-12)
+                    XCTAssertEqual(fit.plot.points.map(\.value), data)
+                    XCTAssertEqual(try XCTUnwrap(fit.references.first?.value) / scale, 0, accuracy: 1e-12)
+                } catch { XCTFail("\(method) at \(scale): \(error)") }
+            }
+            do {
+                let plot = try NormalProbabilityPlot.fit(sorted: data)
+                XCTAssertEqual(plot.sigma / scale, sqrt(8), accuracy: 1e-12)
+                XCTAssertEqual(plot.test.statistic, expected[0].1, accuracy: 1e-12)
+                XCTAssertNotNil(NormalProbabilityPlot.residuals(data))
+            } catch { XCTFail("Unadjusted plot at \(scale): \(error)") }
+        }
+    }
+
     func testNormalityIsInvariantWhenMeasurementsShiftTogether() throws {
         let data = [0.0, 2, 2, 4, 4, 6, 8, 10]
         for method in NormalityTest.Method.allCases {
@@ -84,6 +113,102 @@ final class NormalityTestTests: XCTestCase {
         let title = try XCTUnwrap(legacy.runs[index].minitabGraphs?.first?.title)
         legacy.runs[index].minitabGraphs = [MinitabProjectGraph(title: title)]
         XCTAssertTrue(try SigmaProject.decode(legacy.encode()) == project)
+    }
+
+    func testAndersonDarlingSmallStatisticsOnLongNormalScoreSeries() throws {
+        // Direct defining sum at 45 decimal digits, Blom scores with the final observation shifted.
+        for (n, delta, expected) in [(1001, 0.0, 0.001960606380592169),
+                                     (10000, 0.0, 0.000281259191669697),
+                                     (100000, 1.9, 0.000305089408106713)] {
+            var data = (1...n).map { Statistics.normalQuantile((Double($0) - 0.375) / (Double(n) + 0.25)) }
+            data[n - 1] += delta
+            let test = try NormalProbabilityPlot.evaluate(sorted: data, cancellation: {})
+            XCTAssertEqual(test.statistic, expected, accuracy: 1e-12, "n = \(n)")
+        }
+    }
+
+    func testNormalityCriticalKnotsAndAdjacentValues() {
+        for (cuts, levels) in [([0.966, 0.976, 0.981], [0.01, 0.05, 0.1]),
+                               ([0.775, 0.819, 0.895, 0.995, 1.035], [0.15, 0.10, 0.05, 0.025, 0.01])] {
+            for (cut, level) in zip(cuts, levels) {
+                let (p, mark) = NormalityTest.probability(at: cut, critical: cuts, levels: levels)
+                XCTAssertEqual(p, level)
+                XCTAssertEqual(mark?.rawValue, level == 0.01 ? "<" : nil)
+                let increasing = levels[0] == 0.01
+                let low = NormalityTest.probability(at: cut.nextDown, critical: cuts, levels: levels)
+                let high = NormalityTest.probability(at: cut.nextUp, critical: cuts, levels: levels)
+                XCTAssertEqual(low.1?.rawValue, cut == cuts.first ? (increasing ? "<" : ">") : nil)
+                XCTAssertEqual(high.1?.rawValue, cut == cuts.last ? (increasing ? ">" : "<") : nil)
+                if level == 0.05 {
+                    XCTAssertEqual(low.0 < 0.05, increasing)
+                    XCTAssertEqual(high.0 < 0.05, !increasing)
+                }
+            }
+        }
+    }
+
+    func testRyanJoinerRanksOriginalMeasurementsBeforeStandardizing() throws {
+        // Distinct doubles can have identical z scores. Only raw ties share a rank.
+        for unit: Double in [0x1p-550, 1, 0x1p510] {
+            for sign: Double in [-1, 1] {
+                for tied in [false, true] {
+                    let x: [Double] = [0, tied ? 0 : 0x1p-65, 8, 44]
+                    let column = Column(id: "C1", name: "X", kind: .numeric,
+                                        values: x.map { .number(sign * unit * $0) } + [.missing])
+                    let sheet = Worksheet(id: 1, name: "Ties", rowCount: 5, columns: [column])
+                    let result = try SessionCommands.execute("NORMTEST C1;\nRJTEST;\nSPVALUE C2.",
+                        workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+                    XCTAssertNil(result.issue)
+                    let saved = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+                    let fit = try XCTUnwrap(saved.runs.first?.minitabTables.flatMap(NormalityTest.read))
+                    XCTAssertEqual(fit.count, 4)
+                    XCTAssertEqual(fit.plot.test.statistic, tied ? 0.9250342181865431 : 0.864897955711865, accuracy: 1e-12)
+                    XCTAssertEqual(fit.plot.test.pValue, tied ? 0.1 : 0.04185968670014081, accuracy: 1e-12)
+                    XCTAssertEqual(fit.pBound?.rawValue, tied ? ">" : nil)
+                    XCTAssertEqual(result.worksheet.columns.last?.values.first?.number, fit.plot.test.pValue)
+                }
+            }
+        }
+    }
+
+    func testRyanJoinerCriticalValuesAndStoredBounds() throws {
+        // Blom scores (scipy.special.ndtri), upper observation shifted by delta.
+        // MtbCore uses the small-sample critical values through n = 50 inclusive.
+        let examples: [(Int, Double, Double, String?)] = [
+            (3, 0, 0.1, ">"), (10, 2, 0.08597370797, nil), (20, 2, 0.04295499221, nil),
+            (49, 1.759, 0.05150128689, nil), (50, 1.758, 0.05132355540, nil),
+            (51, 1.757, 0.04957591864, nil),
+            (49, 1.8, 0.04658601238, nil), (50, 1.8, 0.04642670736, nil),
+            (51, 1.7, 0.06477266924, nil), (600, 0, 0.1, ">"),
+            (600, 1.7, 0.07115517074, nil), (600, 1.8, 0.04474190804, nil),
+            (600, 4, 0.01, "<"), (1000, 1.8, 0.05347794624, nil),
+            (1001, 1.8, 0.04722673889086, nil), (1250, 1.8, 0.04810847241171, nil),
+            (2000, 1.8, 0.05088106166280, nil), (5000, 1.9, 0.04107444668630, nil)
+        ]
+        for (n, delta, expected, bound) in examples {
+            var data = (1...n).map { Statistics.normalQuantile((Double($0) - 0.375) / (Double(n) + 0.25)) }
+            data[n - 1] += delta
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: data.map(Cell.number) + [.missing])
+            let sheet = Worksheet(id: 1, name: "RJ", rowCount: n + 1, columns: [column])
+            let result = try SessionCommands.execute("NORMTEST C1;\nRJTEST;\nSPVALUE C2.",
+                workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: sheet.id)
+            XCTAssertNil(result.issue)
+            let fit = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(NormalityTest.read))
+            XCTAssertEqual(fit.count, n)
+            let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+            XCTAssertEqual(tables[0].rows[0][1].text, n > 1000 ? "RJ · пороги Craft 1" : "RJ")
+            XCTAssertEqual(fit.tables, tables)
+            if n == 1001 {
+                var old = tables
+                var rows = old[0].rows
+                rows[0][1] = .text("RJ")
+                old[0] = .init(section: old[0].section, title: old[0].title, headers: old[0].headers, rows: rows)
+                XCTAssertEqual(NormalityTest.read(old)?.tables, old)
+            }
+            XCTAssertEqual(fit.pBound?.rawValue, bound, "n = \(n)")
+            XCTAssertEqual(fit.plot.test.pValue, expected, accuracy: 1e-10, "n = \(n)")
+            XCTAssertEqual(result.worksheet.columns.last?.values.first?.number, fit.plot.test.pValue)
+        }
     }
 
     func testPublishedFatContentMethodsAndProjectRoundTrip() throws {

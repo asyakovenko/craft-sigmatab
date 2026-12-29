@@ -245,6 +245,125 @@ extension ControlCharts {
         public var id: Self { self }
     }
 
+    // For integer observations compare powers with the target probability.
+    // Logarithms locate the knot, but can round to the wrong side of it.
+    private struct GeometricLimits {
+        private typealias Sum = Statistics.Expansion
+        private let rate: Double
+        private let tail: Double
+        private var target = Sum()
+
+        private let until: Bool
+
+        init(rate: Double, width: Double, until: Bool) {
+            self.rate = rate
+            self.until = until
+            // A rounded zero is valid for the lower bound. The upper bound
+            // and the run length use logNormalCDF for very wide limits.
+            tail = erfc(width / sqrt(2)) / 2
+            if width == 3 {
+                // Three components of Phi(-3) from the normal density integral.
+                for part in [0x1.61de1f985b5d7p-10, -0x1.dd537b698460ep-65, 0x1.41bfdc4cedc01p-119] {
+                    target.add(part)
+                }
+            } else {
+                target.add(tail)
+            }
+        }
+
+        // Find k with base^k >= target > base^(k+1). The difference from
+        // the first power also gives the numerator of the interpolation.
+        private func crossing(_ position: Double, survival: Sum, zeros: Bool = false) throws -> EventLimit {
+            func multiply(_ a: Sum, _ b: Sum) -> Sum {
+                var product = Sum(), result = Sum()
+                for x in a.parts {
+                    for y in b.parts { product.addProduct(x, y) }
+                }
+                for _ in 0..<4 {
+                    let part = product.parts.reduce(0, +)
+                    if part == 0 { break }
+                    result.add(part)
+                    product.add(-part)
+                }
+                return result
+            }
+            func evaluate(_ k: Double, includeNext: Bool = false) -> (Double, Double) {
+                var power = Sum(), factor = Sum(), n = k
+                power.add(1)
+                if !zeros { factor.add(1) }
+                factor.add(zeros ? rate : -rate)
+                while n > 0 {
+                    if n.truncatingRemainder(dividingBy: 2) == 1 { power = multiply(power, factor) }
+                    n = (n / 2).rounded(.down)
+                    if n > 0 { factor = multiply(factor, factor) }
+                }
+                if includeNext { for part in power.parts { power.addProduct(-part, rate) } }
+                let value = power.parts.reduce(0, +)
+                for part in survival.parts { power.add(-part) }
+                return (value, power.parts.reduce(0, +))
+            }
+            guard position.isFinite else { throw Statistics.rangeError }
+            if position >= (zeros ? 0x1p53 : 0x1p52) {
+                // Refine a large count locally. Adjacent integer exponents
+                // need not be representable, so evaluate x+1 by one extra product.
+                let (power, gap) = evaluate(position)
+                let delta = (gap / power) / (zeros ? 1 - rate : rate)
+                let estimate = position + (zeros ? delta : delta - 1)
+                guard estimate.isFinite else { throw Statistics.rangeError }
+                if zeros { return .init(value: ceil(estimate), remainder: 0) }
+                let edge = until ? (position + delta).rounded() : estimate.rounded()
+                let (_, remainder) = evaluate(edge, includeNext: !until)
+                return .init(value: estimate.rounded(), remainder: remainder, comparison: edge)
+            }
+            var k = position.rounded(.down)
+            var current = evaluate(k)
+            // Subnormal custom tails may not distinguish adjacent powers.
+            // Abort if the proposal is too far from the discrete crossing.
+            let initial = k
+            while k > 0 && current.1 < 0 {
+                guard initial - k < 16 else { throw Statistics.rangeError }
+                k -= 1
+                current = evaluate(k)
+            }
+            while k - initial <= 16 {
+                let next = evaluate(k + 1)
+                if next.1 < 0 {
+                    let (power, difference) = current
+                    if zeros { return .init(value: difference > 0 ? k + 1 : k, remainder: 0) }
+                    guard k > 0 else { return .init(value: 0, remainder: 0, comparison: until ? 1 : 0) }
+                    let fraction = min(1, (difference / power) / rate)
+                    let base = until ? k : k - 1
+                    let edge = base + fraction
+                    let direction = edge == base + 1 ? -1.0 : edge == base ? difference : 0
+                    return .init(value: k - 1 + fraction, remainder: direction, comparison: edge)
+                }
+                k += 1
+                current = next
+            }
+            throw Statistics.rangeError
+        }
+
+        func boundary(_ side: Int) throws -> EventLimit {
+            var survival = Sum()
+            if side < 0 {
+                survival.add(1)
+                for part in target.parts { survival.add(-part) }
+            } else if side == 0 {
+                survival.add(0.5)
+            } else {
+                survival = target
+            }
+            let logSurvival = side < 0 ? log1p(-tail) : side == 0 ? -log(2.0) : log(tail)
+            let position = logSurvival / log1p(-rate)
+            return try crossing(position, survival: survival)
+        }
+
+        func runLength() throws -> Double {
+            let position = log(tail) / log(rate)
+            return try crossing(position, survival: target, zeros: true).value
+        }
+    }
+
     public static func geometric(_ data: [Double?], input: GeometricInput, probability: Double? = nil,
                                  benneyan: Bool = true, options: ControlChartOptions = .init(tests: [1, 2]),
                                  display: RareEventDisplaySettings = .init()) throws -> GeometricChartResult {
@@ -270,12 +389,23 @@ extension ControlCharts {
             rate = probability
         } else {
             guard actual.count >= 2 else { throw SigmaError.invalid("Для оценки вероятности нужны хотя бы два интервала.") }
-            rate = try (1 - 1 / Double(actual.count)) / (1 + Statistics.center(actual))
+            // Divide once. For example, ten zeros followed by nine give
+            // exactly 10/20, so the median must stay on the zero knot.
+            let n = Double(actual.count)
+            let shrink = Double(sign: .plus, exponent: -n.exponent - 1, significand: 1)
+            let counts = input == .until ? data.compactMap { $0 } : actual
+            let (sum, error) = Statistics.sumParts(counts.lazy.map { $0 * shrink })
+            let (total, residual) = Statistics.sumParts([input == .until ? 0 : n * shrink, sum, error])
+            let numerator = (n - 1) * shrink
+            let estimate = numerator / total
+            rate = estimate + (numerator.addingProduct(-estimate, total) - estimate * residual) / total
         }
         guard rate > 0, rate < 1 else { throw SigmaError.invalid("Вероятность события должна быть строго между 0 и 1.") }
-        let tail = try normalTail(options.limitWidth)
+        let distribution = GeometricLimits(rate: rate, width: options.limitWidth, until: input == .until)
+        let center = try distribution.boundary(0)
         let logFailure = log1p(-rate)
         func quantile(logSurvival: Double) -> Double {
+            if logSurvival == -log(2.0) { return center.value }
             let position = logSurvival / logFailure
             let upper = ceil(position)
             guard upper > 1 else { return 0 }
@@ -283,17 +413,134 @@ extension ControlCharts {
             let fraction = -expm1(logSurvival - (upper - 1) * logFailure) / rate
             return upper - 2 + min(1, max(0, fraction))
         }
-        let limits = ControlLimits(lower: quantile(logSurvival: log1p(-tail)), center: quantile(logSurvival: -log(2)),
-                                   upper: quantile(logSurvival: log(tail)))
-        guard limits.upper.isFinite else { throw Statistics.rangeError }
-        let length = benneyan ? ceil(log(tail) / log(rate)) : nil
+        let lower = try distribution.boundary(-1)
+        let upper: EventLimit
+        let length: Double?
+        if options.limitWidth >= 35 {
+            // Powers near an underflowing normal tail can have identical
+            // binary64 values at successive counts. Stay in log space.
+            let logTail = Statistics.logNormalCDF(-options.limitWidth)
+            let bound = quantile(logSurvival: logTail)
+            upper = .init(value: bound, remainder: 0, comparison: input == .until ? bound + 1 : bound)
+            length = benneyan ? ceil(logTail / log(rate)) : nil
+        } else {
+            upper = try distribution.boundary(1)
+            length = benneyan ? try distribution.runLength() : nil
+        }
+        let limits = ControlLimits(lower: lower.value, center: center.value, upper: upper.value)
+        guard limits.upper.isFinite, length?.isFinite != false else { throw Statistics.rangeError }
         let samples = values.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: limits) }
+        let zones = EventZones(outer: .init(lower: lower, upper: upper), center: center,
+                               untilCounts: input == .until ? data : nil)
         var chart = series(.g, samples, tests: options.orderedTests, unit: input == .dates ? .days : .opportunities,
-                           benneyanLength: length.flatMap(Int.init(exactly:)))
+                           zoneLimits: zones, benneyanLength: length.flatMap(Int.init(exactly:)))
         chart.rareEventDisplayLines = try display.lines(count: samples.count, limits: limits, quantile: quantile)
         return GeometricChartResult(series: chart, intervals: actual.count,
                                     missing: values.count - actual.count - (input == .dates ? 1 : 0),
                                     probability: rate, benneyanLength: length)
+    }
+
+    // The sign of the discarded part decides a signal when a reading and
+    // a control limit round to the same binary64 number.
+    struct EventLimit {
+        let value: Double
+        let remainder: Double
+        var comparison: Double?
+
+        func gap(_ x: Double) -> Double {
+            let value = comparison ?? self.value
+            return x == value ? -remainder : x - value
+        }
+
+        // log(-log(1-Phi(z))) at half-sigma steps from -3 to 3, then log(2).
+        // Each component is the rounded residual after the preceding ones.
+        // Generated from the Gaussian integral in verify.py.
+        private static let logHazard = [
+            [-0x1.a6d9ebfca2739p+2, -0x1.a0949d3a6124ep-53, 0x1.05957bc1d6ecap-108],
+            [-0x1.4506b9437e841p+2, -0x1.c71e0add7970dp-52, -0x1.275aafc6912aep-106],
+            [-0x1.e2c71055c5e0fp+1, -0x1.efa38e1fc2ebep-53, -0x1.8aa1fac4b2639p-109],
+            [-0x1.55f611204859dp+1, -0x1.58c06f32c7bc9p-53, 0x1.5e40023bd80cap-109],
+            [-0x1.c181df4195eb8p+0, 0x1.b2257f5e3e917p-54, 0x1.9ea15bbf321ecp-112],
+            [-0x1.fe8465b7c53a0p-1, -0x1.3851d3467f1d2p-56, -0x1.35b1291a65328p-110],
+            [-0x1.774f29bdd6b9fp-2, 0x1.7c1fc8982991dp-56, -0x1.96de04efd540ep-111],
+            [0x1.4bdda08d4a801p-3, 0x1.1513012ddc2c1p-59, -0x1.9c2c1eec73863p-113],
+            [0x1.387bf3104151ap-1, -0x1.8921dd78985f2p-57, 0x1.a0cf9445c09e3p-111],
+            [0x1.fdabc050bb825p-1, -0x1.275d0e65e00a4p-57, -0x1.ed849b0fcaa45p-111],
+            [0x1.549ffa617831cp+0, -0x1.5e1251fa4af2ap-54, 0x1.a9f24c83ba8aep-108],
+            [0x1.a029a8d2b8fafp+0, -0x1.723977074aadap-56, -0x1.62ed562f5d43dp-110],
+            [0x1.e363abb2271ddp+0, 0x1.dbe39b5cfd8bdp-57, -0x1.b40dc9fd87e0ap-111],
+        ]
+        private static let ln2 = [0x1.62e42fefa39efp-1, 0x1.abc9e3b39803fp-56, 0x1.7b57a079a1934p-111]
+
+        static func weibull(halfSteps: Int, shape: Double, scale: Double) -> Self {
+            let hazard = logHazard[halfSteps + 6]
+            let x = hazard[0] / shape
+            if x < -1500 { return .init(value: 0, remainder: 1) }
+            if x > 1500 { return .init(value: .infinity, remainder: 0) }
+            if abs(x) < 0x1p-56 { return .init(value: scale, remainder: x) }
+
+            // Keep the exponent separate so that the scale can offset overflow
+            // or underflow in exp(x). Evaluate exp(x - k log(2)) for |r| < 0.347.
+            let k = (x / ln2[0]).rounded()
+            let exponent = Int(k) + scale.exponent
+            if exponent < -1076 { return .init(value: 0, remainder: 1) }
+            typealias Sum = Statistics.Expansion
+            func divide(_ numerator: Sum, by divisor: Double) -> Sum {
+                var rest = numerator, quotient = Sum()
+                for _ in 0..<4 {
+                    let part = rest.parts.reduce(0, +) / divisor
+                    quotient.add(part)
+                    rest.addProduct(-part, divisor)
+                }
+                return quotient
+            }
+            var logValue = Sum()
+            for part in hazard { logValue.add(part) }
+            var r = divide(logValue, by: shape)
+            for part in ln2 { r.addProduct(-k, part) }
+            var sum = Sum()
+            sum.add(1)
+            for i in (1...30).reversed() {
+                var term = Sum()
+                for a in r.parts {
+                    for b in sum.parts { term.addProduct(a, b) }
+                }
+                sum = divide(term, by: Double(i))
+                sum.add(1)
+            }
+            var product = Sum()
+            for part in sum.parts { product.addProduct(part, scale.significand) }
+            // Round once at the destination precision, retaining the sign of
+            // the discarded part even for a limit rounded all the way to zero.
+            let unscaled = product.parts.reduce(0, +)
+            let step = Double(sign: .plus, exponent: -1074 - exponent, significand: 1)
+            var rounded = step > unscaled.ulp ? (unscaled / step).rounded() * step : unscaled
+            product.add(-rounded)
+            let up = product.leading > 0
+            let adjacent = up ? rounded.nextUp : rounded.nextDown
+            let delta = up ? max(adjacent - rounded, step) : min(adjacent - rounded, -step)
+            var beyond = product
+            beyond.add(-delta / 2)
+            if up ? beyond.leading > 0 : beyond.leading < 0 {
+                rounded += delta
+                product.add(-delta)
+            }
+            return .init(value: Double(sign: .plus, exponent: exponent, significand: rounded),
+                         remainder: product.leading)
+        }
+    }
+
+    struct EventLimits {
+        let lower, upper: EventLimit
+
+        func outside(_ x: Double) -> Bool { lower.gap(x) < 0 || upper.gap(x) > 0 }
+    }
+
+    struct EventZones {
+        let outer: EventLimits
+        let center: EventLimit
+        var one, two: EventLimits?
+        var untilCounts: [Double?]?
     }
 
     public static func eventTime(_ data: [Double?], input: EventTimeInput, distribution: EventTimeDistribution = .weibull,
@@ -312,18 +559,37 @@ extension ControlCharts {
             throw SigmaError.invalid("Параметры распределения должны быть положительными. Для экспоненциального закона форма равна 1.")
         }
         let fitted = try fitEventTime(actual, shape: distribution == .exponential ? 1 : shape, scale: scale)
+        func standard(_ z: Int) -> EventLimit {
+            EventLimit.weibull(halfSteps: z, shape: fitted.shape, scale: fitted.scale)
+        }
+        let center = standard(0)
         func quantile(logSurvival: Double) -> Double {
-            exp(log(fitted.scale) + log(-logSurvival) / fitted.shape)
+            if logSurvival == -log(2.0) { return center.value }
+            // Keep the unit multiplier outside the logarithm near control limits.
+            let factor = pow(-logSurvival, 1 / fitted.shape)
+            if factor.isNormal { return fitted.scale * factor }
+            // The product can be representable even when the factor alone is not.
+            return exp(log(fitted.scale) + log(-logSurvival) / fitted.shape)
         }
-        let center = quantile(logSurvival: -log(2))
-        func percentiles(_ width: Double) throws -> ControlLimits {
-            let tail = try normalTail(width)
-            let upper = quantile(logSurvival: log(tail))
-            guard upper.isFinite else { throw Statistics.rangeError }
-            return ControlLimits(lower: quantile(logSurvival: log1p(-tail)), center: center, upper: upper)
+        func percentiles(_ width: Double) throws -> EventLimits {
+            let result: EventLimits
+            if let z = Int(exactly: width * 2), (1...6).contains(z) {
+                result = .init(lower: standard(-z), upper: standard(z))
+            } else {
+                let tail = try normalTail(width)
+                // Non-tabulated custom widths use the system normal tail.
+                func custom(_ logSurvival: Double) -> EventLimit {
+                    let value = quantile(logSurvival: logSurvival)
+                    return .init(value: value, remainder: value == 0 ? 1 : 0)
+                }
+                result = .init(lower: custom(log1p(-tail)), upper: custom(log(tail)))
+            }
+            guard result.upper.value.isFinite else { throw Statistics.rangeError }
+            return result
         }
-        let limits = try percentiles(options.limitWidth)
-        let zones = try (one: percentiles(1), two: percentiles(2))
+        let outer = try percentiles(options.limitWidth)
+        let limits = ControlLimits(lower: outer.lower.value, center: center.value, upper: outer.upper.value)
+        let zones = try EventZones(outer: outer, center: center, one: percentiles(1), two: percentiles(2))
         let samples = values.map { Sample(value: $0, size: $0 == nil ? 0 : 1, limits: limits) }
         var chart = series(.t, samples, tests: options.orderedTests, unit: input == .hours ? .hours : .days, zoneLimits: zones)
         chart.rareEventDisplayLines = try display.lines(count: samples.count, limits: limits, quantile: quantile)

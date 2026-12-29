@@ -309,7 +309,8 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         }
     }
 
-    func matches(in column: Column, at row: Int, allowed: Set<Cell>, limits: ClosedRange<Double>?, threshold: Double?) -> Bool {
+    func matches(in column: Column, at row: Int, allowed: Set<Cell>, limits: ClosedRange<Double>?,
+                 threshold: Double?, outlierOrigin: Double) -> Bool {
         let cell = column.values[row]
         if criterion == .missing { return cell == .missing }
         guard cell != .missing else { return false }
@@ -323,7 +324,7 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         }
         if criterion == .outlier {
             guard let value = cell.number, let limits else { return false }
-            return !limits.contains(value)
+            return !limits.contains(value - outlierOrigin)
         }
         if criterion == .specification {
             guard let value = cell.number, values.count == 2 else { return false }
@@ -381,10 +382,9 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         let low: Double
         let high: Double
         if let cutoff = values.first?.number {
-            guard let mean = try? Statistics.center(observations),
-                  let variance = try? Statistics.sampleVariance(observations, center: mean) else { return nil }
-            let distance = cutoff * sqrt(variance)
-            (low, high) = (mean - distance, mean + distance)
+            guard let sample = try? Statistics.meanAndDeviation(observations), let sd = sample.deviation else { return nil }
+            let distance = cutoff * sd
+            (low, high) = (sample.mean - distance, sample.mean + distance)
         } else {
             guard observations.count >= 3 else { return nil }
             if outlierIQRType == 1 {
@@ -424,16 +424,16 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
             let chart = try ControlCharts.attributes(.p, counts: data, sizes: sizes)
             return IndexSet(chart.series.signals.map { $0.index - 1 })
         }
-        let center = try Statistics.center(Statistics.observations(data))
+        let (origin, center, residual) = try ControlCharts.location(Statistics.observations(data), baseline: nil, historicalMean: nil)
         if parameters.size == 1 {
             let methods: [NormalCapability.Estimator] = [.averageMovingRange, .medianMovingRange, .successive]
             guard methods.indices.contains(controlIndividualMethod) else { return [] }
             let sigma = try NormalCapabilityDispersion.movingEstimate(
                 data, method: methods[controlIndividualMethod], span: controlMovingSpan, correction: !controlBiased, cancellation: {}).sigma
             guard sigma > 0 else { return [] }
-            let limits = try ControlCharts.limits(center, sigma, 3)
+            let limits = try ControlCharts.limits(center, sigma, 3, origin: origin)
             return IndexSet(data.indices.filter { row in
-                data[row].map { $0 < limits.lower || $0 > limits.upper } ?? false
+                data[row].map { ControlCharts.outside($0 - origin, limits, sd: sigma, width: 3, centerResidual: residual) } ?? false
             })
         }
         guard data.count >= 2 else { return [] }
@@ -448,9 +448,12 @@ public struct WorksheetConditionalFormat: Equatable, Sendable {
         guard sigma > 0 else { return [] }
         var rows = IndexSet()
         for group in groups where !group.values.isEmpty {
-            let mean = try Statistics.center(group.values)
-            let limits = try ControlCharts.limits(center, sigma / sqrt(Double(group.values.count)), 3)
-            if mean < limits.lower || mean > limits.upper {
+            let shifted = origin == 0 ? group.values : group.values.map { $0 - origin }
+            let mean = try Statistics.center(shifted)
+            let sd = sigma / sqrt(Double(group.values.count))
+            let limits = try ControlCharts.limits(center, sd, 3, origin: origin)
+            if ControlCharts.outside(mean, limits, sd: sigma, width: 3, residual: .init(shifted, mean: mean),
+                                     centerResidual: residual) {
                 rows.insert(integersIn: group.firstRow..<min(group.firstRow + parameters.size, data.count))
             }
         }
@@ -539,9 +542,19 @@ extension Column {
         let end = dataRowCount
         var result: [Int: WorksheetConditionalFormat] = [:]
         let hasRanks = rules.contains { $0.criterion.isRanked }
-        let numeric = hasRanks || rules.contains(where: { $0.criterion == .outlier })
-            ? values.prefix(end).compactMap(\.number) : []
+        let hasOutliers = rules.contains { $0.criterion == .outlier }
+        var numeric = hasRanks || hasOutliers ? values.prefix(end).compactMap(\.number) : []
         let ranked = hasRanks ? numeric.sorted() : []
+        var origin = 0.0
+        if hasOutliers, let minimum = numeric.min(), let maximum = numeric.max() {
+            origin = Statistics.origin(minimum: minimum, maximum: maximum)
+            if origin != 0 {
+                for index in numeric.indices {
+                    if index.isMultiple(of: 1024) { try cancellation() }
+                    numeric[index] -= origin
+                }
+            }
+        }
         var frequencies: [Cell: Int] = [:]
         var observations = 0
         if rules.contains(where: { $0.criterion.isFrequency }) {
@@ -608,7 +621,8 @@ extension Column {
             }
             for row in 0..<end {
                 if row.isMultiple(of: 1024) { try cancellation() }
-                if rule.matches(in: self, at: row, allowed: allowed, limits: limits, threshold: threshold) { result[row] = rule }
+                if rule.matches(in: self, at: row, allowed: allowed, limits: limits,
+                                threshold: threshold, outlierOrigin: origin) { result[row] = rule }
             }
         }
         return result

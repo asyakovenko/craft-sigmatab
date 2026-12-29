@@ -37,12 +37,12 @@ extension LinearRegressionResult {
             if expanded {
                 let n = Double(observations.count)
                 let p = Double(coefficients.count + 1)
-                let sse = s * s * Double(errorDF)
+                let logSSE = 2 * log(s) + log(Double(errorDF))
                 let weights = model.weightColumn.flatMap { name in sheet.columns.first { $0.name == name } }
                 let weightAdjustment = weights.map { column in
                     observations.reduce(0.0) { sum, row in sum + log(column.values[row.row - 1].number ?? 1) }
                 } ?? 0
-                let likelihood = n * (log(2 * .pi) + 1 + log(sse) - log(n)) - weightAdjustment
+                let likelihood = n * (log(2 * .pi) + 1 + logSSE - log(n)) - weightAdjustment
                 let aicc = n > p + 1 ? likelihood + 2 * p + 2 * p * (p + 1) / (n - p - 1) : nil
                 titles += ["PRESS", "AICc", "BIC"]
                 row += [cell(press), cell(aicc), cell(likelihood + p * log(n))]
@@ -88,9 +88,8 @@ extension LinearRegressionResult {
                 guard term.predictorIDs.count == 1, let id = term.predictorIDs.first,
                       continuous.contains(where: { $0.id == id }), let column = sheet.columns.first(where: { $0.id == id }) else { return nil }
                 let values = observations.compactMap { column.values[$0.row - 1].number }
-                let mean = try Statistics.center(values)
-                let sd = sqrt(try Statistics.sampleVariance(values, center: mean))
-                return [.text(column.name), .number(mean), .number(sd)]
+                let sample = try Statistics.sampleMoments(values).summary
+                return [.text(column.name), .number(sample.mean), .number(sqrt(sample.variance))]
             }
             add("Ковариаты", ["Ковариата", "Среднее", "Стандартное отклонение"], covariates)
         }
@@ -124,15 +123,27 @@ extension LinearRegressionResult {
             }
             let values = try tests.flatMap { test in
                 let error = try test.denominator.map(termRow)
-                let meanSquare = error?.meanSquare ?? s * s
                 let denominatorDF = error?.df ?? errorDF
-                guard meanSquare > 0, denominatorDF > 0 else {
+                guard (error.map { ($0.scaledMeanSquare ?? $0.sumSquares) > 0 } ?? (s > 0)), denominatorDF > 0 else {
                     throw SigmaError.invalid("Для TEST требуется положительный средний квадрат знаменателя.")
                 }
                 return try test.numerators.map { term -> [Cell] in
                     let effect = try termRow(term)
-                    let statistic = (effect.meanSquare ?? 0) / meanSquare
-                    let probability = try Statistics.fSurvival(statistic, numeratorDF: Double(effect.df), denominatorDF: Double(denominatorDF))
+                    // Reuse the ratios computed before rounding the worksheet mean squares.
+                    let statistic: Double
+                    if let numerator = effect.scaledMeanSquare, let denominator = error?.scaledMeanSquare, denominator > 0 {
+                        statistic = numerator / denominator
+                    } else if error == nil, let f = effect.f {
+                        statistic = f
+                    } else {
+                        let denominator = error == nil ? s * s : error?.meanSquare
+                        guard let numerator = effect.meanSquare, let denominator, denominator > 0 else {
+                            throw Statistics.rangeError
+                        }
+                        statistic = numerator / denominator
+                    }
+                    let probability = try (error == nil ? effect.p : nil) ??
+                        Statistics.fSurvival(statistic, numeratorDF: Double(effect.df), denominatorDF: Double(denominatorDF))
                     return [.text(effect.source), .text(error?.source ?? "Ошибка"), .number(Double(effect.df)),
                             .number(Double(denominatorDF)), cell(statistic), cell(probability)]
                 }

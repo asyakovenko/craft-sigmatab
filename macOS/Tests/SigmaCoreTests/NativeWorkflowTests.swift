@@ -2285,6 +2285,59 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(try Statistics.describe([large, large]).mean, large)
     }
 
+    func testTwoSamplePlotIntervalsRespectMeasurementScale() throws {
+        // For df = 2 the central probability is t / sqrt(2 + t²).
+        let margin = 0.95 * sqrt(2 / (3 * (1 - 0.95 * 0.95)))
+        for scale in [1.0, 4e-162, 1e-170, 1e155] {
+            let columns = [1.0, 2.0].enumerated().map { index, factor in
+                Column(id: "C\(index + 1)", name: "Sample \(index + 1)", kind: .numeric,
+                       values: [0.0, 1, 2].map { .number($0 * scale * factor) })
+            }
+            let sheet = Worksheet(id: 1, name: "Data", rowCount: 3, columns: columns)
+            let result = try SessionCommands.execute("TWOSAMPLE 95 C1 C2;\nGINDPLOT;\nGBOXPLOT.",
+                                                     workbook: Workbook(name: "Book", sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            let samples = try XCTUnwrap(result.reports.first?.tTestPlots?.samples)
+            XCTAssertEqual(samples.count, 2)
+            for (sample, factor) in zip(samples, [1.0, 2.0]) {
+                XCTAssertEqual(try XCTUnwrap(sample.lower) / scale, factor * (1 - margin), accuracy: 1e-11)
+                XCTAssertEqual(try XCTUnwrap(sample.upper) / scale, factor * (1 + margin), accuracy: 1e-11)
+            }
+        }
+    }
+
+    func testInferenceSurvivesChangesOfMeasurementUnits() throws {
+        for scale in [1.0, 4e-162, 1e-170, 1e155] {
+            let data: [Double?] = [0, scale, nil, 2 * scale]
+            let summary = try Statistics.describe(data)
+            XCTAssertEqual(try XCTUnwrap(summary.stdev) / scale, 1, accuracy: 1e-12)
+            let one = try Statistics.oneSample(data, null: 0)
+            let paired = try Statistics.pairedAnalysis(data, [0, 0, scale, 0], null: 0, confidence: 0.95, alternative: .twoSided).result
+            for result in [one, paired] {
+                XCTAssertEqual(result.missing, 1)
+                XCTAssertEqual(result.statistic, sqrt(3), accuracy: 1e-12)
+                // Two-sided Student t with two degrees of freedom.
+                XCTAssertEqual(result.p, 1 - sqrt(3.0 / 5), accuracy: 1e-12)
+                XCTAssertEqual(result.standardError / scale, 1 / sqrt(3), accuracy: 1e-12)
+            }
+            let table = try XCTUnwrap(paired.sampleStatisticsTable(labels: ["A", "B"]))
+            XCTAssertEqual(try XCTUnwrap(table.rows[0][3].number) / scale, 1, accuracy: 1e-12)
+            XCTAssertEqual(table.rows[1][3], .number(0))
+            for pooled in [false, true] {
+                let x = [0.0, 0, 2 * scale], y = [0.0, 2 * scale, 2 * scale]
+                let raw = try Statistics.twoSample(x, y, equalVariance: pooled)
+                let sd = 2 / sqrt(3.0) * scale
+                let stats = try Statistics.twoSample((3, 2 * scale / 3, sd), (3, 4 * scale / 3, sd),
+                                                     null: 0, equalVariance: pooled, confidence: 0.95, alternative: .twoSided)
+                for result in [raw, stats] {
+                    XCTAssertEqual(result.df, 4, accuracy: 1e-12)
+                    XCTAssertEqual(result.statistic, -1 / sqrt(2), accuracy: 1e-12)
+                    XCTAssertEqual(result.p, 14.0 / 27, accuracy: 1e-12)
+                }
+            }
+        }
+    }
+
     func testTwoSampleInferenceIsInvariantUnderCommonShift() throws {
         for shift in [0.0, 1e14, 1e16] {
             for pooled in [false, true] {
@@ -2337,6 +2390,31 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertEqual(test.p, 0.003832702287830592, accuracy: 1e-14)
             XCTAssertEqual(test.lower, shift)
             XCTAssertEqual(test.upper, shift + step)
+        }
+    }
+
+    func testNormalQuantileResolvesTheSmallestProbability() {
+        // scipy.special.ndtri on the two smallest positive binary64 probabilities.
+        let tiny = Double.leastNonzeroMagnitude
+        XCTAssertEqual(Statistics.normalQuantile(tiny), -38.467405617144344, accuracy: 1e-13)
+        XCTAssertLessThan(Statistics.normalQuantile(tiny), Statistics.normalQuantile(2 * tiny))
+    }
+
+    func testLargeNullDifferenceKeepsRepresentableTAndOneSidedLimit() throws {
+        for unit in [1.0, 0x1p1020] {
+            for sign in [1.0, -1.0] {
+                let values: [Double?] = [3 * sign * unit, nil, 9 * sign * unit]
+                let tail: Alternative = sign == 1 ? .greater : .less
+                let t = try Statistics.oneSample(values, null: -10 * sign * unit, alternative: tail)
+                XCTAssertEqual(t.statistic, sign * 16 / 3, accuracy: 1e-14)
+                XCTAssertEqual(t.df, 1)
+                XCTAssertEqual(t.p, atan(3.0 / 16) / .pi, accuracy: 1e-14)
+                let limit = try XCTUnwrap(sign == 1 ? t.lower : t.upper)
+                XCTAssertEqual(limit / unit, sign * (6 - 3 / tan(.pi / 20)), accuracy: 1e-11)
+                let paired = try Statistics.paired(values, [0, 0, 0], null: -10 * sign * unit, alternative: tail)
+                XCTAssertEqual(paired.statistic, t.statistic)
+                XCTAssertEqual(paired.p, t.p)
+            }
         }
     }
 
@@ -2792,6 +2870,34 @@ final class NativeWorkflowTests: XCTestCase {
         }
     }
 
+    private func checkFactorialWorksheetExport(_ project: SigmaProject, replacing response: String,
+                                               keeping other: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let result = try SessionCommands.execute(#"WSAVE "Check.MWX"."#, workbook: project.workbook,
+                                                 sheetID: sheet.id, availableModels: project.runs, execDirectory: folder)
+        XCTAssertNil(result.issue, file: file, line: line)
+        let export = try XCTUnwrap(result.worksheetExports.first)
+        XCTAssertTrue(export.compatibilityWarning?.contains("факторн") == true, file: file, line: line)
+        try export.data.write(to: export.destination)
+        let reopened = try WorkbookReading.openProject(export.destination)
+        XCTAssertEqual(reopened.workbook.sheets.first?.columns.map(\.values), sheet.columns.map(\.values), file: file, line: line)
+        let responses = reopened.runs.compactMap { $0.factorialPredictionModel?.responseColumnID }
+        XCTAssertEqual(responses, [other], file: file, line: line)
+
+        let original = try XCTUnwrap(project.runs.first { $0.storedFactorialRegression?.responseColumnID == response })
+        let latest = try XCTUnwrap(project.runs.last { $0.factorialAnalysis != nil && $0.factorialPredictionModel?.responseColumnID == response })
+        let restored = try SigmaProject.decode(project.encode())
+        XCTAssertEqual(restored.runs.last { $0.id == latest.id }?.factorialPredictionModel, latest.factorialPredictionModel)
+        let resaved = try MinitabWorksheetWriting.fileContents(sheet, runs: [latest, original], manualFormulas: false)
+        XCTAssertNil(resaved.compatibilityWarning, file: file, line: line)
+        try resaved.data.write(to: export.destination)
+        let fresh = try WorkbookReading.openProject(export.destination)
+        XCTAssertEqual(fresh.runs.compactMap { $0.factorialPredictionModel?.responseColumnID }, [response], file: file, line: line)
+    }
+
     func testNativeDispersionWeightsFeedFactorialLocationModel() throws {
         struct Reference: Decodable {
             let weights: [Double]
@@ -2823,6 +2929,8 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertNil(execution.issue)
         XCTAssertEqual(execution.reports.count, 2)
         let output = execution.workbook.sheets[0]
+        let updated = SigmaProject(workbook: execution.workbook, runs: project.runs + execution.reports)
+        try checkFactorialWorksheetExport(updated, replacing: "C32", keeping: "C30")
         for (id, expected) in [("C34", reference.weights), ("C35", reference.fitted)] {
             let column = try XCTUnwrap(output.columns.first { $0.id == id })
             XCTAssertEqual(column.values.count, expected.count)
@@ -3069,6 +3177,12 @@ final class NativeWorkflowTests: XCTestCase {
             XCTAssertNil(execution.issue)
             let report = try XCTUnwrap(execution.reports.last)
             let result = try XCTUnwrap(report.factorialAnalysis)
+            if workbook.sheets[0].dataRevision == sheet.dataRevision {
+                let updated = SigmaProject(workbook: execution.workbook, runs: sample.runs + execution.reports)
+                try checkFactorialWorksheetExport(updated, replacing: "C30", keeping: "C32")
+                let file = try MinitabProjectWriting.fileContents(updated)
+                XCTAssertTrue(file.compatibilityWarning?.contains("факторн") == true)
+            }
             XCTAssertTrue(result.anova.isEmpty)
             XCTAssertEqual(result.fit.coefficients.count, 6)
             for (index, coefficient) in result.fit.coefficients.enumerated() {

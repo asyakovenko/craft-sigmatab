@@ -3,6 +3,20 @@ import XCTest
 @testable import SigmaCore
 
 final class OneSampleEquivalenceTests: XCTestCase {
+    func testShiftedMeanDoesNotFalselyConfirmEquivalence() throws {
+        let y: [Double] = [-10, 8, 4, 12, -2, -4, 6, -6, -6, 6, -4, -2, 12, 4, 8, -10]
+        let column = Column(id: "C1", name: "Y", kind: .numeric, values: y.map { .number(1e16 + $0) })
+        let sheet = Worksheet(id: 0, name: "Test", rowCount: y.count, columns: [column])
+        let output = try SessionCommands.execute("TOST C1 10000000000000000;\nLLIMIT -4;\nULIMIT 4.",
+                                                 workbook: Workbook(name: "Test", sheets: [sheet]), sheetID: 0)
+        let tables = try XCTUnwrap(output.reports.first?.minitabTables)
+        let estimate = try XCTUnwrap(tables.first { $0.title?.hasPrefix("Разность") == true })
+        XCTAssertEqual(estimate.rows.first?.first?.number, 1)
+        let row = try XCTUnwrap(tables.first { $0.title == "Решение" }?.rows.first)
+        XCTAssertEqual(try XCTUnwrap(row[2].number), 0.06228024488312137, accuracy: 1e-12)
+        XCTAssertEqual(row[3].text, "Эквивалентность не подтверждена")
+    }
+
     func testPublishedSnackBagSealAndProjectRoundTrip() throws {
         let fallback = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Documents/REA/Minitab-22/20261125-analysis-components/one-sample-equivalence")

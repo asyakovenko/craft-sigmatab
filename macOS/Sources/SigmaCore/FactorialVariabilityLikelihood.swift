@@ -84,7 +84,7 @@ extension FactorialAnalysis {
                                       leverage: leverage, cooksDistance: nil))
         }
         let regression = LinearRegressionResult(model: model, coefficients: coefficients, anova: [], observations: observations,
-            missing: response.values.count - n, excludedZeroWeights: nil, errorDF: n - width, s: 0,
+            missing: response.dataRowCount - n, excludedZeroWeights: nil, errorDF: n - width, s: 0,
             rSquared: 0, adjustedRSquared: 0, predictedRSquared: nil, press: nil,
             residualHistogram: [], marginalMeans: nil)
         let oneBasedRows = rows.map { $0 + 1 }

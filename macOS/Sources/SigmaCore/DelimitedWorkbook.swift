@@ -410,11 +410,11 @@ public enum DelimitedWorkbook {
 
         func endRecord() throws {
             try endField()
-            let blank = row.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            func isBlank() -> Bool { row.allSatisfy { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
             defer { quotedFields.removeAll(keepingCapacity: true) }
-            if skipBlankRows == true && blank { row = []; return }
+            if skipBlankRows == true && isBlank() { row = []; return }
             textColumns.formUnion(quotedFields)
-            if let width = records.first?.count, row.count < width, padShortRows || (skipBlankRows == false && blank) {
+            if let width = records.first?.count, row.count < width, padShortRows || (skipBlankRows == false && isBlank()) {
                 row.append(contentsOf: repeatElement("", count: width - row.count))
             }
             guard row.count == (records.first?.count ?? row.count) else {

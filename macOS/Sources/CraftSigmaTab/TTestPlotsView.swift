@@ -38,29 +38,30 @@ struct TTestPlotsView: View {
     private func histogram(_ sample: TTestPlots.Sample) -> some View {
         let bins = sample.bins ?? []
         let frequency = Double(bins.map(\.count).max() ?? 1)
-        let scale = domain(adding: [bins.first?.lower, bins.last?.upper].compactMap { $0 })
+        let axis = ChartXAxisTransform(domain: domain(adding: [bins.first?.lower, bins.last?.upper].compactMap { $0 }))
         return Chart {
             ForEach(bins) { bin in
-                RectangleMark(xStart: .value("От", bin.lower), xEnd: .value("До", bin.upper),
+                RectangleMark(xStart: .value("От", axis.coordinate(bin.lower)), xEnd: .value("До", axis.coordinate(bin.upper)),
                               yStart: .value("Частота", 0), yEnd: .value("Частота", bin.count))
                     .foregroundStyle(accent.opacity(0.35))
             }
             if let reference = plots.reference {
-                RuleMark(x: .value("H₀", reference)).foregroundStyle(Color.orange)
+                RuleMark(x: .value("H₀", axis.coordinate(reference))).foregroundStyle(Color.orange)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
             if showsInference {
-                RuleMark(xStart: .value("Граница ДИ", sample.lower ?? scale.lowerBound),
-                         xEnd: .value("Граница ДИ", sample.upper ?? scale.upperBound),
+                RuleMark(xStart: .value("Граница ДИ", axis.coordinate(sample.lower ?? axis.domain.lowerBound)),
+                         xEnd: .value("Граница ДИ", axis.coordinate(sample.upper ?? axis.domain.upperBound)),
                          y: .value("Частота", frequency * 1.08))
                     .foregroundStyle(accent)
                     .lineStyle(StrokeStyle(lineWidth: 2))
-                PointMark(x: .value("Среднее", sample.mean), y: .value("Частота", frequency * 1.08))
+                PointMark(x: .value("Среднее", axis.coordinate(sample.mean)), y: .value("Частота", frequency * 1.08))
                     .foregroundStyle(accent)
                     .symbol(.diamond)
             }
         }
-        .chartXScale(domain: scale)
+        .chartXScale(domain: axis.coordinate(axis.domain.lowerBound)...axis.coordinate(axis.domain.upperBound))
+        .chartXAxis { labels(axis, horizontal: true) }
         .chartYScale(domain: 0...(frequency * 1.21))
         .chartXAxisLabel(sample.label)
         .chartYAxisLabel("Частота")
@@ -68,20 +69,22 @@ struct TTestPlotsView: View {
     }
 
     private func comparison(_ kind: TTestPlots.Kind) -> some View {
-        let scale = domain(adding: [])
+        let axis = ChartXAxisTransform(domain: domain(adding: []))
+        let scale = axis.coordinate(axis.domain.lowerBound)...axis.coordinate(axis.domain.upperBound)
         return Chart {
             ForEach(plots.samples.indices, id: \.self) { index in
                 let sample = plots.samples[index], x = Double(index)
-                if kind == .boxplot, let box = sample.box { BoxPlotMarks(summary: box, x: x, accent: accent) }
-                if showsInference { intervalMarks(sample, x: x + 0.25, scale: scale) }
+                if kind == .boxplot, let box = sample.box { BoxPlotMarks(summary: box, x: x, accent: accent, divisor: axis.scale) }
+                if showsInference { intervalMarks(sample, x: x + 0.25, axis: axis) }
             }
             if let reference = plots.reference {
-                RuleMark(y: .value("H₀", reference)).foregroundStyle(Color.orange)
+                RuleMark(y: .value("H₀", axis.coordinate(reference))).foregroundStyle(Color.orange)
                     .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
         }
         .chartXScale(domain: -0.55...(Double(plots.samples.count) - 0.45))
         .chartYScale(domain: scale)
+        .chartYAxis { labels(axis, horizontal: false) }
         .chartXAxis {
             AxisMarks(values: plots.samples.indices.map(Double.init)) { value in
                 if let x = value.as(Double.self), let index = Int(exactly: x), plots.samples.indices.contains(index) {
@@ -91,18 +94,18 @@ struct TTestPlotsView: View {
         }
         .chartOverlay { proxy in
             ComparisonPlotPoints(groups: plots.samples.map { kind == .individual ? $0.values : $0.box?.outliers ?? [] },
-                                 scale: scale, accent: accent, spread: kind == .individual, proxy: proxy)
+                                 scale: scale, accent: accent, spread: kind == .individual, proxy: proxy, divisor: axis.scale)
         }
         .accessibilityLabel(kind.title)
     }
 
     @ChartContentBuilder
-    private func intervalMarks(_ sample: TTestPlots.Sample, x: Double, scale: ClosedRange<Double>) -> some ChartContent {
-        RuleMark(x: .value("Выборка", x), yStart: .value("Граница ДИ", sample.lower ?? scale.lowerBound),
-                 yEnd: .value("Граница ДИ", sample.upper ?? scale.upperBound))
+    private func intervalMarks(_ sample: TTestPlots.Sample, x: Double, axis: ChartXAxisTransform) -> some ChartContent {
+        RuleMark(x: .value("Выборка", x), yStart: .value("Граница ДИ", axis.coordinate(sample.lower ?? axis.domain.lowerBound)),
+                 yEnd: .value("Граница ДИ", axis.coordinate(sample.upper ?? axis.domain.upperBound)))
             .foregroundStyle(accent)
             .lineStyle(StrokeStyle(lineWidth: 2))
-        PointMark(x: .value("Выборка", x), y: .value("Среднее", sample.mean))
+        PointMark(x: .value("Выборка", x), y: .value("Среднее", axis.coordinate(sample.mean)))
             .foregroundStyle(accent)
             .symbol(.diamond)
     }
@@ -115,9 +118,10 @@ struct TTestPlotsView: View {
             if showsInference { values += [sample.mean, sample.lower, sample.upper].compactMap { $0 } }
         }
         let lo = values.min() ?? 0, hi = values.max() ?? 1
-        let padding = max((hi - lo) * 0.04, max(lo.ulp, hi.ulp) * 4)
-        if ((hi + padding) - (lo - padding)).isFinite, padding > 0 { return (lo - padding)...(hi + padding) }
-        return lo...hi
+        let padding = max(hi * 0.04 - lo * 0.04, max(lo.ulp, hi.ulp) * 4)
+        let lower = max(-Double.greatestFiniteMagnitude, lo - padding)
+        let upper = min(Double.greatestFiniteMagnitude, hi + padding)
+        return lower...upper
     }
 
     private func sampleNote(_ sample: TTestPlots.Sample) -> some View {
@@ -133,8 +137,28 @@ struct TTestPlotsView: View {
             .foregroundStyle(.secondary)
     }
 
+    @AxisContentBuilder
+    private func labels(_ axis: ChartXAxisTransform, horizontal: Bool) -> some AxisContent {
+        if axis.isScaled {
+            AxisMarks(values: .automatic(desiredCount: 5)) { tick in
+                AxisGridLine()
+                AxisTick()
+                if let x = tick.as(Double.self) {
+                    AxisValueLabel(anchor: horizontal ? .top : .leading, collisionResolution: .greedy) {
+                        Text(format(axis.value(x))).fixedSize()
+                    }
+                }
+            }
+        } else {
+            AxisMarks()
+        }
+    }
+
     private func format(_ value: Double) -> String {
-        value.formatted(.number.precision(.significantDigits(1...8)))
+        if abs(value) >= 1e12 || (value != 0 && abs(value) < 1e-6) {
+            return value.formatted(.number.notation(.scientific).precision(.significantDigits(1...5)))
+        }
+        return value.formatted(.number.precision(.significantDigits(1...8)))
     }
 }
 
@@ -143,20 +167,22 @@ struct BoxPlotMarks: ChartContent {
     let x: Double
     let accent: Color
 
+    var divisor: Double = 1
+
     var body: some ChartContent {
-        RuleMark(x: .value("Выборка", x), yStart: .value("Нижний ус", min(summary.low, summary.lowerQuartile)),
-                 yEnd: .value("Первый квартиль", max(summary.low, summary.lowerQuartile))).foregroundStyle(accent)
-        RuleMark(x: .value("Выборка", x), yStart: .value("Третий квартиль", min(summary.high, summary.upperQuartile)),
-                 yEnd: .value("Верхний ус", max(summary.high, summary.upperQuartile))).foregroundStyle(accent)
-        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Нижний ус", summary.low))
+        RuleMark(x: .value("Выборка", x), yStart: .value("Нижний ус", min(summary.low / divisor, summary.lowerQuartile / divisor)),
+                 yEnd: .value("Первый квартиль", max(summary.low / divisor, summary.lowerQuartile / divisor))).foregroundStyle(accent)
+        RuleMark(x: .value("Выборка", x), yStart: .value("Третий квартиль", min(summary.high / divisor, summary.upperQuartile / divisor)),
+                 yEnd: .value("Верхний ус", max(summary.high / divisor, summary.upperQuartile / divisor))).foregroundStyle(accent)
+        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Нижний ус", summary.low / divisor))
             .foregroundStyle(accent)
-        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Верхний ус", summary.high))
+        RuleMark(xStart: .value("Выборка", x - 0.07), xEnd: .value("Выборка", x + 0.07), y: .value("Верхний ус", summary.high / divisor))
             .foregroundStyle(accent)
         RectangleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14),
-                      yStart: .value("Первый квартиль", summary.lowerQuartile),
-                      yEnd: .value("Третий квартиль", summary.upperQuartile))
+                      yStart: .value("Первый квартиль", summary.lowerQuartile / divisor),
+                      yEnd: .value("Третий квартиль", summary.upperQuartile / divisor))
             .foregroundStyle(accent.opacity(0.35))
-        RuleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14), y: .value("Медиана", summary.median))
+        RuleMark(xStart: .value("Выборка", x - 0.14), xEnd: .value("Выборка", x + 0.14), y: .value("Медиана", summary.median / divisor))
             .foregroundStyle(accent)
             .lineStyle(StrokeStyle(lineWidth: 2))
     }
@@ -172,6 +198,7 @@ struct ComparisonPlotPoints: View {
     var sourceRows: [[Int]?]? = nil
     var brushing: GraphBrushing? = nil
     var brushingEnabled = false
+    var divisor: Double = 1
 
     var body: some View {
         GeometryReader { geometry in
@@ -227,7 +254,7 @@ struct ComparisonPlotPoints: View {
             for (index, value) in values.enumerated() {
                 let offsetX = spread && width > 0 ? (Double(random.nextUniform()) * 2 - 1) * width : 0
                 let offsetY = height > 0 ? (Double(random.nextUniform()) * 2 - 1) * height : 0
-                let fraction = span > 0 ? (value - scale.lowerBound) / span : 0.5
+                let fraction = span > 0 ? (value / divisor - scale.lowerBound) / span : 0.5
                 visit(group, index, CGPoint(x: centers[group] + offsetX, y: bottom + (top - bottom) * fraction + offsetY))
             }
         }

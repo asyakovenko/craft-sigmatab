@@ -640,8 +640,7 @@ public enum MARSRegression {
             // MtbCore describes the response column over the selected rows without case weights.
             let sorted = rows.compactMap { values[$0] }.sorted()
             guard let minimum = sorted.first, let maximum = sorted.last else { throw Statistics.rangeError }
-            let mean = try Statistics.center(sorted)
-            let deviation = sorted.count > 1 ? sqrt(try Statistics.sampleVariance(sorted, center: mean)) : nil
+            let (mean, deviation) = try Statistics.meanAndDeviation(sorted)
             let quantiles = [0.25, 0.5, 0.75].map { Statistics.empiricalPercentile($0, in: sorted) }
             var row: [Cell] = [.text(title), .number(Double(sorted.count))]
             if !testing.isEmpty { row.append(.number(100 * Double(sorted.count) / total)) }

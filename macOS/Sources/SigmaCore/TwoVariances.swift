@@ -40,7 +40,9 @@ enum TwoVariances {
     struct Options {
         var standardDeviation = false
         var hypothesis = OneVariance.Hypothesis(value: 1, usesStandardDeviation: false)
-        var confidence = 0.95
+        var alpha = Decimal(5) / 100
+        var significance: Double { Double(alpha.description) ?? .nan }
+        var confidence: Double { Double((1 - alpha).description) ?? .nan }
         var alternative = Alternative.twoSided
         var useF = false
         var tables = Set(Table.allCases)
@@ -58,40 +60,51 @@ enum TwoVariances {
     }
 
     static func report(_ first: OneVariance.Sample, _ second: OneVariance.Sample, options: Options,
-                       sheet: Worksheet, columns: [String], valueAxis: String, command: [String]) throws -> AnalysisRun {
-        guard [first, second].allSatisfy({ $0.count >= 2 && $0.variance > 0 && $0.variance.isFinite }) else {
+                       sheet: Worksheet, columns: [String], valueAxis: String, command: [String],
+                       cancellation: () throws -> Void = {}) throws -> AnalysisRun {
+        guard [first, second].allSatisfy({ $0.count >= 2 && $0.deviation > 0 && $0.deviation.isFinite }) else {
             throw SigmaError.invalid("Для двух выборок нужны положительные дисперсии и не менее двух наблюдений в каждой.")
         }
-        guard options.confidence > 0, options.confidence < 1, options.hypothesis.value > 0,
+        guard options.significance > 0, options.significance < 1, options.confidence > 0,
+              options.confidence < 1, options.hypothesis.value > 0,
               options.hypothesis.value.isFinite else {
             throw SigmaError.invalid("Укажите положительное отношение при H₀ и уровень доверия между 0 и 100%.")
         }
         let fOnly = options.useF || first.observations == nil || second.observations == nil
-        let ratio = first.variance / second.variance
+        let ratio = first.varianceRatio(to: second)
+        let sdRatio = first.deviationRatio(to: second)
         let estimates: [Inference]
         let individual: [(Double?, Double?)]
+        func limit(_ sample: OneVariance.Sample, _ factor: Double) -> Double? {
+            let value = options.standardDeviation ? sample.deviation * sqrt(factor)
+                : exp(sample.logVariance + log(factor))
+            return value > 0 && value.isFinite ? value : nil
+        }
         if fOnly {
             estimates = [try fTest(first, second, ratio: ratio, options: options)]
             individual = try [first, second].map { sample in
                 let df = Double(sample.count - 1)
-                let tail = (1 - options.confidence) / 2
-                return (try sample.variance * (df / ChiSquare.quantile(tail, df: df, upperTail: true)),
-                        try sample.variance * (df / ChiSquare.quantile(tail, df: df)))
+                let tail = options.significance / 2
+                return (try limit(sample, df / ChiSquare.quantile(tail, df: df, upperTail: true)),
+                        try limit(sample, df / ChiSquare.quantile(tail, df: df)))
             }
         } else {
             guard let a = first.observations, let b = second.observations else { throw Statistics.rangeError }
-            let gamma1 = try kurtosis(a, variance: first.variance)
-            let gamma2 = try kurtosis(b, variance: second.variance)
-            estimates = [try bonett(first, second, gamma1: gamma1, gamma2: gamma2, options: options),
-                         try levene(a, b, options: options)]
-            let critical = -Statistics.normalQuantile((1 - options.confidence) / 2)
+            let gamma1 = try kurtosis(first)
+            let gamma2 = try kurtosis(second)
+            estimates = [bonett(n1: Double(first.count), n2: Double(second.count),
+                                observed: ratio.isNormal ? log(ratio) : first.logVariance - second.logVariance,
+                                gamma1: gamma1, gamma2: gamma2, options: options),
+                         try levene(a, b, scaleX: first.deviation.binade, scaleY: second.deviation.binade,
+                                    options: options, cancellation: cancellation)]
+            let critical = -Statistics.normalQuantile(options.significance / 2)
             individual = zip([first, second], [gamma1, gamma2]).map { sample, kurtosis in
                 let n = Double(sample.count)
                 guard critical < n else { return (nil, nil) }
                 let c = n / (n - critical)
                 let error = sqrt((kurtosis - (n - 3) / n) / (n - 1))
-                return (sample.variance * c * exp(-c * critical * error),
-                        sample.variance * c * exp(c * critical * error))
+                return (limit(sample, c * exp(-c * critical * error)),
+                        limit(sample, c * exp(c * critical * error)))
             }
         }
         let scale = options.standardDeviation ? "σ" : "σ²"
@@ -99,23 +112,26 @@ enum TwoVariances {
             guard let value, value.isFinite else { return .missing }
             return .number(value)
         }
-        func scaled(_ variance: Double?) -> Cell {
-            numeric(variance.map { options.standardDeviation ? sqrt($0) : $0 })
+        // A positive ratio may have an unrepresentable square. Do not report a rounded zero.
+        func positive(_ value: Double?) -> Cell {
+            guard let value, value > 0 else { return .missing }
+            return numeric(value)
         }
+        let estimate = positive(options.standardDeviation ? sdRatio : ratio)
         var tables: [MinitabProjectTable] = []
         if options.tables.contains(.statistics) {
             tables.append(.init(section: title, title: "Выборки",
                                 headers: ["Выборка", "N", "Стандартное отклонение", "Дисперсия",
                                           "Нижняя граница для \(scale)", "Верхняя граница для \(scale)"],
                                 rows: zip([first, second], individual).map { sample, range in
-                [.text(sample.label), .number(Double(sample.count)), .number(sqrt(sample.variance)),
-                 .number(sample.variance), scaled(range.0), scaled(range.1)]
+                [.text(sample.label), .number(Double(sample.count)), .number(sample.deviation),
+                 sample.varianceCell, numeric(range.0), numeric(range.1)]
             }))
         }
         if options.tables.contains(.confidence) {
             tables.append(.init(section: title, title: "Доверительный интервал для отношения",
                                 headers: ["Метод", "Отношение \(scale)", "Нижняя граница", "Верхняя граница"],
-                                rows: estimates.map { [.text($0.name), scaled(ratio), scaled($0.lower), scaled($0.upper)] }))
+                                rows: estimates.map { [.text($0.name), estimate, positive($0.lower), positive($0.upper)] }))
         }
         if options.tables.contains(.test) {
             tables.append(.init(section: title, title: "Проверка гипотезы",
@@ -127,7 +143,7 @@ enum TwoVariances {
         if options.tables.contains(.statistics) {
             tables.append(.init(section: title, title: "Отношения выборочных оценок",
                                 headers: ["Отношение стандартных отклонений", "Отношение дисперсий"],
-                                rows: [[numeric(sqrt(ratio)), numeric(ratio)]]))
+                                rows: [[positive(sdRatio), positive(ratio)]]))
         }
         let hypothesis = options.hypothesis
         let rate = hypothesis.usesStandardDeviation ? "σ₁ / σ₂" : "σ₁² / σ₂²"
@@ -136,23 +152,29 @@ enum TwoVariances {
                                 headers: ["H₀", "H₁", "α"],
                                 rows: [[.text("\(rate) = \(hypothesis.value)"),
                                         .text("\(rate) \(options.alternative.symbol) \(hypothesis.value)"),
-                                        .number(1 - options.confidence)]]))
+                                        .number(options.significance)]]))
+        }
+        var warnings = OneVariance.Sample.warnings([first, second])
+        if positive(ratio) == .missing {
+            warnings.append("Отношение дисперсий выходит за числовой диапазон. Для сравнения используйте отношение стандартных отклонений.")
         }
         var result = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
                                  worksheetRevision: sheet.dataRevision, inputs: [first.label, second.label],
-                                 parameters: [], metrics: [])
+                                 parameters: warnings, metrics: [])
         if options.plots.contains(.summary) {
-            let multiplier = options.standardDeviation ? 0.5 : 1.0
+            let reference = options.standardDeviation == hypothesis.usesStandardDeviation ? hypothesis.value
+                : (options.standardDeviation ? sqrt(hypothesis.value) : hypothesis.value * hypothesis.value)
             let limits = zip([first, second], individual).map { sample, limits in
-                [Cell.text(sample.label), scaled(sample.variance), scaled(limits.0), scaled(limits.1), .missing]
+                [Cell.text(sample.label), options.standardDeviation ? .number(sample.deviation) : sample.varianceCell,
+                 numeric(limits.0), numeric(limits.1), .missing]
             }
             let ratios = estimates.map {
-                [Cell.text($0.name), scaled(ratio), scaled($0.lower), scaled($0.upper), numeric($0.p)]
+                [Cell.text($0.name), estimate, positive($0.lower), positive($0.upper), numeric($0.p)]
             }
-            guard scaled(ratio) != .missing else { throw Statistics.rangeError }
+            guard estimate != .missing else { throw Statistics.rangeError }
             tables += TwoVarianceSummary.tables(ratios: ratios, samples: limits, statistic: scale,
                                                 confidence: options.confidence,
-                                                reference: numeric(exp(multiplier * hypothesis.logVariance)))
+                                                reference: positive(reference))
         }
         if !options.plots.isEmpty {
             let samples = [first, second]
@@ -210,10 +232,11 @@ enum TwoVariances {
     static func fTest(_ a: OneVariance.Sample, _ b: OneVariance.Sample, ratio: Double,
                               options: Options) throws -> Inference {
         let n1 = Double(a.count - 1), n2 = Double(b.count - 1)
-        let statistic = exp(log(a.variance) - log(b.variance) - options.hypothesis.logVariance)
+        let logRatio = ratio.isNormal ? log(ratio) : a.logVariance - b.logVariance
+        let statistic = exp(logRatio - options.hypothesis.logVariance)
         let right = try Statistics.fSurvival(statistic, numeratorDF: n1, denominatorDF: n2)
         let left = try Statistics.fSurvival(1 / statistic, numeratorDF: n2, denominatorDF: n1)
-        let tail = (1 - options.confidence) / (options.alternative == .twoSided ? 2 : 1)
+        let tail = options.significance / (options.alternative == .twoSided ? 2 : 1)
         func upperQuantile(_ numerator: Double, _ denominator: Double) throws -> Double {
             var lo = 0.0, hi = 1.0
             for _ in 0..<64 {
@@ -224,30 +247,49 @@ enum TwoVariances {
             let probability = (lo + hi) / 2
             return (1 - probability) / probability * denominator / numerator
         }
+        func bound(_ factor: Double) -> Double {
+            if options.standardDeviation { return a.deviationRatio(to: b) * sqrt(factor) }
+            return ratio.isNormal ? ratio * factor : exp(logRatio + log(factor))
+        }
         return Inference(name: "F-тест",
-                         lower: options.alternative == .less ? nil : try ratio / upperQuantile(n1, n2),
-                         upper: options.alternative == .greater ? nil : try ratio * upperQuantile(n2, n1),
+                         lower: options.alternative == .less ? nil : try bound(1 / upperQuantile(n1, n2)),
+                         upper: options.alternative == .greater ? nil : try bound(upperQuantile(n2, n1)),
                          statistic: statistic, df1: n1, df2: n2, p: pValue(left: left, right: right, options.alternative))
     }
 
-    static func kurtosis(_ values: [Double], variance: Double) throws -> Double {
+    static func kurtosis(_ sample: OneVariance.Sample) throws -> Double {
+        guard let (values, deviation) = sample.momentData else { throw Statistics.rangeError }
+        return try kurtosis(values, deviation: deviation)
+    }
+
+    static func kurtosis(_ values: [Double], deviation: Double) throws -> Double {
         let n = Double(values.count)
         let trim = values.count > 5 ? n / (2 * sqrt(n - 4)) : 0
         let whole = Int(trim)
         let ordered = values.sorted()
         let kept = Array(ordered.dropFirst(whole).dropLast(whole))
-        let mean = try Statistics.center(kept)
+        let (mean, residual) = try Statistics.sampleCenter(kept)
         let fraction = trim - Double(whole)
-        let adjustment = fraction * ((mean - ordered[whole]) + (mean - ordered[ordered.count - whole - 1]))
-        let center = mean + adjustment / (n - 2 * trim)
-        let deviation = sqrt(variance)
-        return n / ((n - 1) * (n - 1)) * values.reduce(0.0) { $0 + pow(($1 - center) / deviation, 4) }
+        let left = (mean - ordered[whole]) + residual
+        let right = (mean - ordered[ordered.count - whole - 1]) + residual
+        let correction = residual + fraction * (left + right) / (n - 2 * trim)
+        return n / ((n - 1) * (n - 1)) * values.reduce(0.0) { $0 + pow((($1 - mean) - correction) / deviation, 4) }
     }
 
-    static func bonett(_ a: OneVariance.Sample, _ b: OneVariance.Sample, gamma1: Double, gamma2: Double,
-                               options: Options) throws -> Inference {
-        let n1 = Double(a.count), n2 = Double(b.count)
-        let observed = log(a.variance) - log(b.variance)
+    // Stage reports only need p. Keep the two deviations in worksheet units:
+    // their squares can round to zero or overflow even when the ratio is ordinary.
+    static func bonettProbability(_ x: [Double], _ y: [Double], deviations: (Double?, Double?),
+                                  alternative: Alternative) throws -> Double? {
+        guard let a = deviations.0, let b = deviations.1, a > 0, b > 0 else { return nil }
+        let ratio = a / b
+        let observed = 2 * (ratio.isNormal ? log(ratio) : log(a) - log(b))
+        return try bonett(n1: Double(x.count), n2: Double(y.count), observed: observed,
+                          gamma1: kurtosis(x, deviation: a), gamma2: kurtosis(y, deviation: b),
+                          options: .init(alternative: alternative)).p
+    }
+
+    static func bonett(n1: Double, n2: Double, observed: Double, gamma1: Double, gamma2: Double,
+                       options: Options) -> Inference {
         let r1 = (n1 - 3) / n1, r2 = (n2 - 3) / n2
 
         func fromKurtosis(_ gamma: Double) -> Double {
@@ -261,7 +303,7 @@ enum TwoVariances {
 
         let null = options.hypothesis.logVariance
         let nullSE = standardError(at: null)
-        let critical = -Statistics.normalQuantile((1 - options.confidence) / (options.alternative == .twoSided ? 2 : 1))
+        let critical = -Statistics.normalQuantile(options.significance / (options.alternative == .twoSided ? 2 : 1))
         let maxSE = fromKurtosis((n1 + n2) * max(gamma1 / n1, gamma2 / n2))
         func equalizer(_ z: Double, _ a: Double, _ b: Double) -> Double {
             log1p(-z / b) - log1p(-z / a)
@@ -275,12 +317,13 @@ enum TwoVariances {
                 let logRatio = center + direction * (critical < 0 ? -mid : mid)
                 if mid < abs(critical) * standardError(at: logRatio) { lo = mid } else { hi = mid }
             }
-            return exp(center + direction * (critical < 0 ? -1 : 1) * (lo + hi) / 2)
+            let limit = center + direction * (critical < 0 ? -1 : 1) * (lo + hi) / 2
+            return exp(options.standardDeviation ? limit / 2 : limit)
         }
         var statistic: Double?
         var p: Double?
         if nullSE > 0, nullSE.isFinite {
-            if a.count == b.count {
+            if n1 == n2 {
                 let z = (observed - null) / nullSE
                 statistic = z * z
                 p = pValue(left: erfc(-z / sqrt(2)) / 2, right: erfc(z / sqrt(2)) / 2, options.alternative)
@@ -313,36 +356,88 @@ enum TwoVariances {
         return (low + high) / 2
     }
 
-    private static func levene(_ a: [Double], _ b: [Double], options: Options) throws -> Inference {
-        func deviations(_ values: [Double]) throws -> (mean: Double, variance: Double) {
-            let median = RankTests.median(values.sorted())
-            let deviations = values.map { abs($0 - median) }
-            let average = try Statistics.center(deviations)
-            return (average, try Statistics.sampleVariance(deviations, center: average))
+    static func leveneDeviations(_ values: [Double], scale: Double) throws
+        -> (count: Int, mean: Double, variance: Double, residual: Double, spread: Double) {
+        let sorted = values.sorted()
+        // Subtract before averaging the middle pair. Their midpoint may round to one endpoint.
+        let low = sorted[(sorted.count - 1) / 2] / scale, high = sorted[sorted.count / 2] / scale
+        // The middle half-gap is common to all deviations. Adding it to
+        // each observation can erase their spread or double the variance.
+        let offsets = values.map { value in
+            let z = value / scale
+            return z <= low ? low - z : z - high
         }
-        let x = try deviations(a), y = try deviations(b)
+        let (summary, residual) = try Statistics.sampleMoments(offsets)
+        let (mean, lowPart) = Statistics.sumParts([high / 2, -low / 2, summary.mean, residual])
+        let spread = max(low - sorted[0] / scale, sorted[sorted.count - 1] / scale - high)
+        return (summary.count, mean, summary.variance, lowPart, spread)
+    }
+
+    private static func levene(_ a: [Double], _ b: [Double], scaleX: Double, scaleY: Double,
+                               options: Options, cancellation: () throws -> Void) throws -> Inference {
+        // A single unit can erase the smaller sample's variance before applying H₀.
+        let x = try leveneDeviations(a, scale: scaleX), y = try leveneDeviations(b, scale: scaleY)
+        let shift = scaleX.exponent - scaleY.exponent
         let n1 = Double(a.count), n2 = Double(b.count), df = n1 + n2 - 2
         let v1 = x.variance * ((n1 - 1) / df) * (1 / n1 + 1 / n2)
         let v2 = y.variance * ((n2 - 1) / df) * (1 / n1 + 1 / n2)
-        let null = exp(options.hypothesis.logVariance / 2)
-        let error = hypot(sqrt(v1), null * sqrt(v2))
-        let score = error > 0 ? (x.mean - null * y.mean) / error : nil
-        let p = try score.map {
+        let h = options.hypothesis
+        let ratio = h.usesStandardDeviation ? h.value : sqrt(h.value)
+        // Divide both terms by a power of two, not by a rounded reciprocal of H₀.
+        // The contrast can be much smaller than either rounded mean.
+        let power = max(0, ratio.exponent - shift)
+        let wx = Double(sign: .plus, exponent: -power, significand: 1)
+        let wy = Double(sign: .plus, exponent: -power - shift, significand: ratio)
+        var rootError = 0.0
+        if !h.usesStandardDeviation {
+            // Recover the low part of sqrt(H₀) without squaring a tiny root in worksheet units.
+            let r = ratio.significand
+            let square = Double(sign: .plus, exponent: h.value.exponent - 2 * ratio.exponent,
+                                significand: h.value.significand)
+            rootError = square.addingProduct(-r, r) / (2 * square)
+        }
+        let delta = (wx * x.mean).addingProduct(-wy, y.mean)
+        let correction = (wx * x.residual).addingProduct(-wy, y.residual + rootError * y.mean)
+        let error = hypot(wx * sqrt(v1), wy * sqrt(v2))
+        let score = error > 0 ? (delta + correction) / error : nil
+        var statistic = score.map { $0 * $0 }
+        var p = try score.map {
             try pValue(left: StudentT.survival(-$0, df: df), right: StudentT.survival($0, df: df), options.alternative)
         }
-        let probability = (1 - options.confidence) / (options.alternative == .twoSided ? 2 : 1)
+        // A tiny standard error can amplify the last bits of sqrt(H0)
+        // enough to move even a seemingly distant p across the cutoff.
+        let small = 64 * Double.ulpOfOne * max(wx * x.mean, wy * y.mean)
+        // Keep the full exponent range of Double for a large F or a
+        // tiny tail far from the decision boundary.
+        let spread = max(wx * x.spread, wy * y.spread)
+        let cancellationRisk = error < small && spread > 0 && abs(delta + correction) < min(small, spread * 0x1p20)
+        let nearLevel = p.map { $0 > 0 && $0 < 1 && abs($0 - options.significance) <= 1e-8 * options.significance }
+        if cancellationRisk || nearLevel == true {
+            let refined = try EqualVariances.leveneBoundary([a, b], scales: [scaleX, scaleY], alpha: options.alpha,
+                                                            hypothesis: h, alternative: options.alternative,
+                                                            cancellation: cancellation)
+            statistic = refined.statistic
+            p = refined.p
+        }
+        let probability = options.significance / (options.alternative == .twoSided ? 2 : 1)
         let critical = try StudentT.inverseSurvival(probability, df: df)
         func lower(_ mean1: Double, _ mean2: Double, _ variance1: Double, _ variance2: Double) -> Double? {
             guard mean1 > critical * sqrt(variance1) else { return nil }
             let c = (mean1 - critical * sqrt(variance1)) * (mean1 + critical * sqrt(variance1))
-            let discriminant = variance2 * c + variance1 * mean2 * mean2
-            let denominator = mean1 * mean2 + critical * sqrt(max(0, discriminant))
+            // The discriminant has fourth-power units. Compute its square
+            // root directly so a change of units cannot erase a finite limit.
+            let root = hypot(sqrt(variance2) * sqrt(c), sqrt(variance1) * mean2)
+            let denominator = mean1 * mean2 + critical * root
             return denominator > 0 ? c / denominator : nil
         }
         let lo = options.alternative == .less ? nil : lower(x.mean, y.mean, v1, v2)
         let hi = options.alternative == .greater ? nil : lower(y.mean, x.mean, v2, v1).map { 1 / $0 }
-        return Inference(name: "Левен", lower: lo.map { $0 * $0 }, upper: hi.map { $0 * $0 },
-                         statistic: score.map { $0 * $0 }, df1: 1, df2: df, p: p)
+        func bound(_ value: Double) -> Double {
+            let sd = Double(sign: .plus, exponent: shift, significand: value)
+            return options.standardDeviation ? sd : sd * sd
+        }
+        return Inference(name: "Левен", lower: lo.map(bound), upper: hi.map(bound),
+                         statistic: statistic, df1: 1, df2: df, p: p)
     }
 
     private static func pValue(left: Double, right: Double, _ direction: Alternative) -> Double {

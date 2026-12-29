@@ -6,10 +6,11 @@ public enum BalancedANOVA {
 
     private struct Group {
         var n = 0
-        var mean = 0.0
+        var sum = 0.0
+        var mean: Double { sum / Double(n) }
         mutating func add(_ value: Double) {
             n += 1
-            mean += (value - mean) / Double(n)
+            sum += value
         }
     }
 
@@ -78,15 +79,19 @@ public enum BalancedANOVA {
         }
         let order = terms.indices.sorted { terms[$0].indices.count < terms[$1].indices.count }
         var groups = [[Cell]: Group](), grand = Group()
+        var origin = 0.0
         var observations = [(row: Int, key: [Cell], y: Double)]()
         for row in response.values.indices {
             if row.isMultiple(of: 512) { try cancellation() }
             guard let y = response.values[row].number, y.isFinite else { continue }
             let key = factors.map { row < $0.values.count ? $0.values[row] : .missing }
             guard !key.contains(.missing) else { continue }
-            groups[key, default: Group()].add(y)
-            grand.add(y)
-            observations.append((row, key, y))
+            // Keep the common offset out of the effects and residuals.
+            if grand.n == 0 { origin = y }
+            let centered = y - origin
+            groups[key, default: Group()].add(centered)
+            grand.add(centered)
+            observations.append((row, key, centered))
         }
         guard grand.n > 0 else { throw SigmaError.invalid("Нет совместных наблюдений.") }
         var expectedCells = 1, levelCounts = [Int]()
@@ -101,7 +106,10 @@ public enum BalancedANOVA {
             levelCounts.append(count)
         }
         guard factors.count == 1 || (expectedCells == groups.count && Set(groups.values.map(\.n)).count == 1) else { throw balanceError }
-        var fitted = Array(repeating: grand.mean, count: observations.count)
+        // With all interactions present, fitted values are the cell means.
+        let full = masks.contains((1 << factors.count) - 1)
+        var fitted = full ? observations.map { groups[$0.key]!.mean }
+                          : Array(repeating: grand.mean, count: observations.count)
         for i in order {
             try cancellation()
             let dims = terms[i].indices, bits = terms[i].mask
@@ -118,7 +126,9 @@ public enum BalancedANOVA {
                 effects[key] = effect
                 ss += Double(cell.n) * effect * effect
             }
-            for (j, o) in observations.enumerated() { fitted[j] += effects[dims.map { o.key[$0] }]! }
+            if !full {
+                for (j, o) in observations.enumerated() { fitted[j] += effects[dims.map { o.key[$0] }]! }
+            }
             terms[i].df = df; terms[i].groups = cells; terms[i].effects = effects; terms[i].ss = ss
         }
         let errorDF = grand.n - 1 - terms.reduce(0) { $0 + $1.df }
@@ -127,7 +137,7 @@ public enum BalancedANOVA {
         var errorSS = 0.0, totalSS = 0.0
         for (j, o) in observations.enumerated() {
             let residual = o.y - fitted[j]
-            fits[o.row] = fitted[j]; residuals[o.row] = residual
+            fits[o.row] = origin + fitted[j]; residuals[o.row] = residual
             errorSS += residual * residual
             totalSS += (o.y - grand.mean) * (o.y - grand.mean)
         }
@@ -222,7 +232,7 @@ public enum BalancedANOVA {
                 return false
             }
             tables.append(.init(section: nil, title: "Средние для " + t.name, headers: t.indices.map { factors[$0].name } + ["N", response.name],
-                                rows: keys.map { key in let group = t.groups[key]!; return key + [.number(Double(group.n)), .number(group.mean)] }))
+                                rows: keys.map { key in let group = t.groups[key]!; return key + [.number(Double(group.n)), .number(origin + group.mean)] }))
         }
         var run = AnalysisRun(title: title + " для " + response.name, worksheet: sheet.name, worksheetID: sheet.id,
                               worksheetRevision: sheet.dataRevision, inputs: ([response] + factors).map(\.name), metrics: [])

@@ -203,7 +203,8 @@ public enum RankTests {
     }
 
     static func midpoint(_ a: Double, _ b: Double) -> Double {
-        a.sign == b.sign ? a + (b - a) / 2 : (a + b) / 2
+        let sum = a + b
+        return sum.isFinite ? sum / 2 : a / 2 + b / 2
     }
 
     // Search representable values and return the first with enough pairs below it.
@@ -226,12 +227,30 @@ public enum RankTests {
         return selected == 0 ? 0 : selected
     }
 
+    // Resolve a near-integer cutoff without rounding the normal quantile.
+    static func coversNormalRank(square: Decimal, confidence: Double, alternative: Alternative) throws -> Bool {
+        // (2Φ(z) - 1)² = 2/π · z² · exp(-z²) · (1 + z²/3 + z⁴/15 + …)².
+        // z < 8.3 even for the largest binary64 confidence below 1.
+        var sum = Decimal(1), term = sum
+        for i in 1...180 {
+            term *= square / Decimal(2 * i + 1)
+            let next = sum + term
+            if next == sum { break }
+            sum = next
+        }
+        let area = 2 * square * EqualVariances.exponential(-square) * sum * sum / EqualVariances.pi
+        let level = EqualVariances.decimal(confidence)
+        let target = alternative == .twoSided ? level : 2 * level - 1
+        guard !area.isNaN else { throw Statistics.rangeError }
+        return area >= target * target
+    }
+
     private static func locationShift(_ a: [Double], _ b: [Double], confidence: Double,
                                       alternative: Alternative, sd: Double,
                                       cancellation: () throws -> Void) throws -> Shift {
         let (count, overflow) = a.count.multipliedReportingOverflow(by: b.count)
         let minimum = a[0] - b[b.count - 1], maximum = a[a.count - 1] - b[0]
-        guard !overflow, minimum.isFinite, maximum.isFinite else { throw Statistics.rangeError }
+        guard !overflow else { throw Statistics.rangeError }
 
         // Binary search the ordered floating-point values. Each count scans the
         // sorted samples once, without allocating the Cartesian product.
@@ -247,16 +266,81 @@ public enum RankTests {
                 return below
             }
         }
+        // Recover the exact neighbors when the two middle differences round to
+        // distinct values. Only the boundary between the two ranks is needed.
+        func centralMean(_ lower: Double, _ upper: Double) throws -> Double {
+            guard lower != upper else { return lower }
+            var left = (a[0], b[b.count - 1]), right = (a[a.count - 1], b[0])
+            var j = 0
+            for (i, x) in a.enumerated() {
+                if i.isMultiple(of: 256) { try cancellation() }
+                while j < b.count, x - b[j] > lower {
+                    if j.isMultiple(of: 1024) { try cancellation() }
+                    j += 1
+                }
+                if j > 0, x - b[j - 1] == upper,
+                   NormalCapability.distance(x, b[j - 1]) < NormalCapability.distance(right.0, right.1) {
+                    right = (x, b[j - 1])
+                }
+                if j < b.count, x - b[j] == lower,
+                   NormalCapability.distance(x, b[j]) > NormalCapability.distance(left.0, left.1) {
+                    left = (x, b[j])
+                }
+            }
+            if lower.isFinite && upper.isFinite,
+               NormalCapability.distance(left.0, left.1).low == 0,
+               NormalCapability.distance(right.0, right.1).low == 0 {
+                return midpoint(lower, upper)
+            }
+
+            // Compare the unrounded sum with two trial values. Cancel opposite
+            // signs first. If the remainder overflows, all terms left have its sign.
+            func residual(_ x: Double, _ y: Double, _ extra: Double = 0) -> Double {
+                var parts = [left.0, -left.1, right.0, -right.1, -x, -y, -extra].sorted()
+                var sum = Statistics.Expansion()
+                while !parts.isEmpty {
+                    let part = sum.leading > 0 ? parts.removeFirst() : parts.removeLast()
+                    if !(sum.leading + part).isFinite { return part }
+                    sum.add(part)
+                }
+                return sum.leading
+            }
+            let limit = Double.greatestFiniteMagnitude
+            let ceil = try selectPair(rank: 1, minimum: max(-limit, lower), maximum: min(limit, upper),
+                                      cancellation: cancellation) { residual($0, $0) <= 0 ? 1 : 0 }
+            // Half an ulp beyond the last finite value rounds to infinity.
+            if ceil == limit && residual(ceil, ceil, limit.ulp) >= 0 ||
+               ceil == -limit && residual(ceil, ceil, -limit.ulp) <= 0 {
+                throw Statistics.rangeError
+            }
+            let floor = ceil.nextDown
+            guard floor.isFinite else { return ceil }
+            let gap = residual(ceil, floor)
+            if gap == 0 { return ceil.bitPattern.isMultiple(of: 2) ? ceil : floor }
+            return gap > 0 ? ceil : floor
+        }
         let middle = Double(count) / 2
         let middleRank = count / 2 + count % 2
         let central = try orderStatistic(middleRank)
-        let estimate = try count.isMultiple(of: 2) ? midpoint(central, orderStatistic(middleRank + 1)) : central
+        let estimate = try count.isMultiple(of: 2) ? centralMean(central, orderStatistic(middleRank + 1)) : central
         let tails = alternative == .twoSided ? 2.0 : 1.0
-        let quantile = Statistics.normalQuantile(1 - (1 - confidence) / tails)
-        let cutoff = max(1, Int(floor(middle + 0.5 - quantile * sd)))
+        let quantile = -Statistics.normalQuantile((1 - confidence) / tails)
+        let position = middle + 0.5 - quantile * sd
+        var cutoff = max(1, Int(floor(position)))
+        // Rounding just below an integer can select the next, narrower interval.
+        // Test coverage at that rank directly, retaining the exact input level.
+        let nearest = position.rounded()
+        if nearest >= 2, abs(position - nearest) <= 16 * middle.ulp {
+            let rank = Int(nearest)
+            let gap = Decimal(count + 1 - 2 * rank)
+            let square = 3 * gap * gap / (Decimal(count) * Decimal(a.count + b.count + 1))
+            let covered = try coversNormalRank(square: square, confidence: confidence, alternative: alternative)
+            cutoff = covered ? rank : rank - 1
+        }
         let achieved = 1 - tails * normalTail((middle - Double(cutoff) + 0.5) / sd)
         let lower = try alternative == .less ? nil : orderStatistic(cutoff)
         let upper = try alternative == .greater ? nil : orderStatistic(count - cutoff + 1)
+        guard estimate.isFinite, lower?.isFinite != false, upper?.isFinite != false else { throw Statistics.rangeError }
         return Shift(estimate: estimate, lower: lower, upper: upper, achievedConfidence: achieved)
     }
 }

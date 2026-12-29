@@ -2,6 +2,22 @@ import Charts
 import SigmaCore
 import SwiftUI
 
+extension NormalityTest {
+    var interpretationNote: String? {
+        var notes = [String]()
+        if method == .ryanJoiner && count > 1000 && !usesCraftThresholds {
+            notes.append("Результат сохранён с прежними порогами. Повторите проверку на исходных данных.")
+        }
+        if count == 3 {
+            notes.append("Для оценки нормальности трёх наблюдений мало. Соберите больше данных.")
+        }
+        if hasRepeatedValues {
+            notes.append("Значения повторяются. Если вы округляли данные, повторите проверку на исходных измерениях.")
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
+    }
+}
+
 struct NormalProbabilityPlotView: View {
     let plot: NormalProbabilityPlot
     let count: Int
@@ -32,8 +48,12 @@ struct NormalProbabilityPlotView: View {
             Text(title).font(.headline)
             if let normality {
                 let statistic = plot.test.statistic.formatted(.number.precision(.fractionLength(3)))
-                Text("\(normality.method.rawValue) \(statistic)  ·  p \(normality.displayPValue)  ·  N \(count)")
+                let label = normality.usesCraftThresholds ? normality.methodLabel + "  ·  R =" : normality.methodLabel
+                Text("\(label) \(statistic)  ·  p \(normality.displayPValue)  ·  N \(count)")
                     .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                if let note = normality.interpretationNote {
+                    Text(note).font(.caption).fixedSize(horizontal: false, vertical: true)
+                }
             } else if showsTest {
                 let ad = plot.test.statistic.formatted(.number.precision(.fractionLength(3)))
                 let p = plot.test.pValue.formatted(.number.precision(.fractionLength(3)))

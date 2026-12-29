@@ -80,6 +80,7 @@ public enum SplitPlotANOVA {
 
         var observations: [Observation] = []
         observations.reserveCapacity(rowCount)
+        var origin = 0.0
         for row in 0..<rowCount {
             if row.isMultiple(of: 512) { try cancellation() }
             let responseCell = cell(response, row: row)
@@ -90,7 +91,9 @@ public enum SplitPlotANOVA {
             let plot = try level(cell(wholePlots, row: row), column: wholePlots, row: row)
             let hard = try level(cell(hardFactor, row: row), column: hardFactor, row: row)
             let easy = try level(cell(easyFactor, row: row), column: easyFactor, row: row)
-            observations.append(Observation(value: value, wholePlot: plot, hard: hard, easy: easy))
+            // All sums of squares must use the same origin across whole plots.
+            if row == 0 { origin = value }
+            observations.append(Observation(value: value - origin, wholePlot: plot, hard: hard, easy: easy))
         }
 
         let hardLevels = Array(Set(observations.map(\.hard))).sorted(by: Cell.levelPrecedes)

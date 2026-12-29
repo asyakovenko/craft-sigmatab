@@ -3,6 +3,194 @@ import XCTest
 @testable import SigmaCore
 
 final class TwoVariancesTests: XCTestCase {
+    func testLeveneRetainsSquareRootCorrectionForSubnormalVarianceHypothesis() throws {
+        for unit in [1.0, 0x1p-537] {
+            let first = try OneVariance.Sample(label: "X", values: [-1, 3, 3].flatMap { i -> [Double] in
+                let t = (sqrt(2.0) + Double(i) * Double.ulpOfOne) * unit
+                return [t, -t]
+            })
+            let second = try OneVariance.Sample(label: "Y", values: [1, -1, 1, -1, 1, -1])
+            let null = OneVariance.Hypothesis(value: 2 * unit * unit, usesStandardDeviation: false)
+            let report = try TwoVariances.report(first, second, options: .init(standardDeviation: true, hypothesis: null, plots: [.summary]),
+                                                 sheet: .init(id: 1, name: "Probe", rowCount: 0, columns: []),
+                                                 columns: [], valueAxis: "", command: [])
+            let result = report.twoVarianceSummary?.ratios.first { $0.label == "Левен" }
+            XCTAssertEqual(try XCTUnwrap(result?.p), 0.03184170588146283, accuracy: 1e-13)
+        }
+    }
+
+    func testSmallestInputUnitDoesNotChangeVarianceTestDecisions() throws {
+        for unit in [1.0, Double.leastNonzeroMagnitude] {
+            for useF in [false, true] {
+                let x: [Double] = useF ? [1, 1, 2, 4, 5, 5, 7, 7] : [1, 1, 2, 3, 4, 4, 5, 7]
+                let y: [Double] = useF ? [2, 3, 4, 5, 9, 11, 13, 14] : [0, 3, 4, 4, 7, 9, 11, 15]
+                let first = try OneVariance.Sample(label: "X", values: x.map { $0 * unit })
+                let second = try OneVariance.Sample(label: "Y", values: y.map { $0 * unit })
+                let report = try TwoVariances.report(first, second, options: .init(useF: useF),
+                                                     sheet: .init(id: 1, name: "Probe", rowCount: 0, columns: []),
+                                                     columns: [], valueAxis: "", command: [])
+                let tests = try XCTUnwrap(report.minitabTables?.first { $0.title == "Проверка гипотезы" })
+                let expected = useF ? [0.10493280518079806] : [0.0688650678048135, 0.05509622113274614]
+                XCTAssertEqual(tests.rows.count, expected.count)
+                for (row, p) in zip(tests.rows, expected) {
+                    XCTAssertEqual(try XCTUnwrap(row[4].number), p, accuracy: 1e-12)
+                }
+            }
+        }
+    }
+
+    func testLeveneContrastDoesNotRoundAwayTinyDifferencesAroundHypothesis() throws {
+        // Symmetric samples have median zero. After subtracting the null and dividing
+        // by ulp(1), the pooled t test compares the duplicated offsets with six zeros.
+        for (h, offsets, p) in [(1.5, [0, 2, 4], 0.02088241086532862),
+                                (1.25, [-4, 14, 14], 0.06122879567016655),
+                                (1.5, [0, 2, 5], 0.029405126406446987)] {
+            let first = try OneVariance.Sample(label: "X", values: offsets.flatMap { i -> [Double] in
+                let value = h + Double(i) * Double.ulpOfOne
+                return [value, -value]
+            })
+            let second = try OneVariance.Sample(label: "Y", values: [1, -1, 1, -1, 1, -1])
+            for sd in [true, false] {
+                let null = OneVariance.Hypothesis(value: sd ? h : h * h, usesStandardDeviation: sd)
+                let report = try TwoVariances.report(first, second, options: .init(hypothesis: null, plots: [.summary]),
+                                                     sheet: .init(id: 1, name: "Probe", rowCount: 0, columns: []),
+                                                     columns: [], valueAxis: "", command: [])
+                let result = report.twoVarianceSummary?.ratios.first { $0.label == "Левен" }
+                XCTAssertEqual(try XCTUnwrap(result?.p), p, accuracy: 1e-13)
+            }
+        }
+    }
+
+    func testSeparateUnitsKeepRatioIntervalsAndLeveneDecisionAfterReopening() throws {
+        // Scale the hypothesis with the observations. The SD ratio fits in Double even
+        // when its square does not. Levene uses a pooled t on median deviations.
+        let data = [[0, 2, 4, 6, 8, 10, 12, 14], [0, 1, 1, 2, 3, 5, 8, 10]]
+        for power in [0, -300, 300] {
+            let unit = Double(sign: .plus, exponent: power, significand: 1)
+            let scale = unit * unit
+            let columns = data.enumerated().map { i, values in
+                Column(id: "C\(i + 1)", name: i == 0 ? "A" : "B", kind: .numeric,
+                       values: values.map { .number(Double($0) * (i == 0 ? unit : 1 / unit)) })
+            }
+            let sheet = Worksheet(id: 1, name: "Separate units", rowCount: 8, columns: columns)
+            let book = Workbook(name: sheet.name, sheets: [sheet])
+            for method in ["", "USEF;\n"] {
+                let command = "TWOVARIANCES C1 C2;\nSTDEV;\nSTEST \(0.7 * scale);\n\(method)GINTERVAL."
+                let result = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+                XCTAssertNil(result.issue)
+                let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: result.reports).encode())
+                let report = try XCTUnwrap(saved.runs.first)
+                let summary = try XCTUnwrap(report.twoVarianceSummary)
+                let table = try XCTUnwrap(report.minitabTables?.first { $0.title == "Доверительный интервал для отношения" })
+                XCTAssertEqual(summary.ratios.count, method.isEmpty ? 2 : 1)
+                for (i, ratio) in summary.ratios.enumerated() {
+                    let limits: (Double, Double)
+                    switch ratio.label {
+                    case "Левен":
+                        limits = (0.6559346131367029, 4.8589551521035235)
+                        XCTAssertEqual(try XCTUnwrap(ratio.p), 0.0673367529855208, accuracy: 1e-12)
+                    case "Бонетт": limits = (0.6530489502617952, 4.48158221449058)
+                    case "F-тест": limits = (0.6062898449714319, 3.028362736072227)
+                    default: return XCTFail(ratio.label)
+                    }
+                    XCTAssertEqual(ratio.estimate / scale, 1.3550149717883164, accuracy: 1e-13)
+                    XCTAssertEqual(try XCTUnwrap(ratio.lower) / scale, limits.0, accuracy: 1e-11)
+                    XCTAssertEqual(try XCTUnwrap(ratio.upper) / scale, limits.1, accuracy: 1e-11)
+                    XCTAssertEqual(table.rows[i][1].number, ratio.estimate)
+                    XCTAssertEqual(table.rows[i][2].number, ratio.lower)
+                    XCTAssertEqual(table.rows[i][3].number, ratio.upper)
+                }
+            }
+        }
+    }
+
+    func testLeveneIntervalAndSummaryRemainInvariantUnderChangesOfUnits() throws {
+        // SciPy 1.18.1, median-centred Levene. Invert the equal-variance t test
+        // on the two samples of absolute deviations for each 95% endpoint.
+        for scale in [1.0, 1e-100, 1e100] {
+            let data: [[Double]] = [[0, 2, 4, 6, 8, 10, 12, 14], [0, 1, 1, 2, 3, 5, 8, 10]]
+            let columns = data.enumerated().map { i, values in
+                Column(id: "C\(i + 1)", name: i == 0 ? "A" : "B", kind: .numeric,
+                       values: values.map { .number($0 * scale) })
+            }
+            let sheet = Worksheet(id: 1, name: "Units", rowCount: 8, columns: columns)
+            let result = try SessionCommands.execute("TWOVARIANCES C1 C2;\nSTDEV;\nGINTERVAL.",
+                                                     workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            let report = try XCTUnwrap(result.reports.first)
+            let ratio = try XCTUnwrap(report.twoVarianceSummary?.ratios.first { $0.label == "Левен" })
+            XCTAssertEqual(try XCTUnwrap(ratio.p), 0.32335407172686026, accuracy: 1e-11)
+            XCTAssertEqual(try XCTUnwrap(ratio.lower), 0.6559346131367029, accuracy: 1e-11, "\(scale)")
+            XCTAssertEqual(try XCTUnwrap(ratio.upper), 4.8589551521035235, accuracy: 1e-11, "\(scale)")
+            let intervals = try XCTUnwrap(report.minitabTables?.first { $0.title == "Доверительный интервал для отношения" })
+            let row = try XCTUnwrap(intervals.rows.first { $0.first == .text("Левен") })
+            XCTAssertEqual(row[2].number, ratio.lower)
+            XCTAssertEqual(row[3].number, ratio.upper)
+        }
+    }
+
+    func testLeveneKeepsRepresentableLargeStatisticsAndTinyTails() throws {
+        for u in [0x1p-150, 0x1p-400] {
+            let d = 0x1p-60
+            let columns = [Column(id: "C1", name: "X", kind: .numeric, values: [-u, 0, 1, 1].map(Cell.number)),
+                           Column(id: "C2", name: "Y", kind: .numeric, values: [-d, -d, 1, 1].map(Cell.number))]
+            let sheet = Worksheet(id: 1, name: "Study", rowCount: 4, columns: columns)
+            for test in ["STEST", "VTEST"] {
+                let cmd = "TWOVARIANCES C1 C2;\n\(test) 1."
+                let result = try SessionCommands.execute(cmd, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+                XCTAssertNil(result.issue)
+                let table = try XCTUnwrap(result.reports.first?.minitabTables?.first { $0.headers.last == "p-value" })
+                let row = try XCTUnwrap(table.rows.first { $0.first == .text("Левен") })
+                let expected = 1 - 2*d/u
+                XCTAssertEqual(try XCTUnwrap(row[1].number) / (expected * expected), 1, accuracy: 1e-12)
+                if u == 0x1p-150 {
+                    XCTAssertEqual(try XCTUnwrap(row[4].number) / 2.930394835746929e-163, 1, accuracy: 1e-10)
+                }
+            }
+        }
+    }
+
+    func testLeveneSubtractsWeightedGapsBeforeRoundingVarianceRoot() throws {
+        for (u, boundary) in [(0x1p-73, 6.835821560804621e-17), (0x1p-77, 6.835809464108341e-17)] {
+            for d in [boundary, boundary.nextUp] {
+                let columns = [Column(id: "C1", name: "X", kind: .numeric, values: [-u, 0, sqrt(2), sqrt(2)].map(Cell.number)),
+                               Column(id: "C2", name: "Y", kind: .numeric, values: [-d, -d, 1, 1].map(Cell.number))]
+                let sheet = Worksheet(id: 1, name: "Study", rowCount: 4, columns: columns)
+                let result = try SessionCommands.execute("TWOVARIANCES C1 C2;\nVTEST 2.",
+                                                         workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+                XCTAssertNil(result.issue)
+                let table = try XCTUnwrap(result.reports.first?.minitabTables?.first { $0.headers.last == "p-value" })
+                let row = try XCTUnwrap(table.rows.first { $0.first == .text("Левен") })
+                let p = try XCTUnwrap(row[4].number)
+                XCTAssertEqual(p < 0.05, d > boundary)
+            }
+        }
+    }
+
+    func testLeveneDecisionRetainsVarianceRatioAndAlternative() throws {
+        for (alternative, boundary) in [(0, 2.091834642046394), (-1, 1.7555555450658107), (1, 0.5696202565681355)] {
+            for y in [boundary, alternative == 1 ? boundary.nextDown : boundary.nextUp] {
+                for h in [2.0, 2 * Double.leastNonzeroMagnitude] {
+                    let columns = [sqrt(h), y].enumerated().map { i, t in
+                        Column(id: "C\(i + 1)", name: "Group \(i + 1)", kind: .numeric,
+                               values: [-t, t, -2*t, 2*t].map(Cell.number))
+                    }
+                    let sheet = Worksheet(id: 1, name: "Study", rowCount: 4, columns: columns)
+                    let cmd = "TWOVARIANCES C1 C2;\nVTEST \(h);\nALTERNATIVE \(alternative)."
+                    let result = try SessionCommands.execute(cmd, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+                    XCTAssertNil(result.issue)
+                    let tables = try XCTUnwrap(result.reports.last?.minitabTables)
+                    let level = try XCTUnwrap(tables.first { $0.headers.last == "α" }?.rows.first?.last?.number)
+                    let tests = try XCTUnwrap(tables.first { $0.headers.last == "p-value" })
+                    let p = try XCTUnwrap(tests.rows.first { $0.first == .text("Левен") }?.last?.number)
+                    XCTAssertEqual(level, 0.05)
+                    XCTAssertEqual(p < level, y != boundary)
+                    XCTAssertEqual(p, 0.05, accuracy: 1e-16)
+                }
+            }
+        }
+    }
+
     func testPlotsUseBothSamplesAndSurviveProjectExchange() throws {
         guard let folder = ProcessInfo.processInfo.environment["MINITAB_TWO_VARIANCES_SAMPLES"] else {
             throw XCTSkip("MINITAB_TWO_VARIANCES_SAMPLES is not set")

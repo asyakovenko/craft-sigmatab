@@ -47,7 +47,7 @@ public enum ResamplingMethod: String, CaseIterable, Codable, Sendable {
                 guard sum.isFinite else { throw Statistics.rangeError }
                 return sum
             case .variance, .deviation:
-                let variance = try Statistics.sampleVariance(values, center: Statistics.center(values))
+                let variance = try Statistics.sampleMoments(values).summary.variance
                 return self == .variance ? variance : sqrt(variance)
             case .proportion:
                 throw SigmaError.invalid("Для доли укажите события и испытания.")
@@ -154,7 +154,7 @@ enum Resampling {
                 }
             }
         }
-        let average = try Statistics.center(resamples)
+        let (average, residual) = try Statistics.sampleCenter(resamples)
         guard estimate.isFinite else { throw Statistics.rangeError }
         var metrics = [AnalysisMetric(name, estimate), AnalysisMetric("Число повторов", Double(n)),
                        AnalysisMetric("Среднее повторов", average)]
@@ -167,7 +167,7 @@ enum Resampling {
         var headers = ["Повторы", "Среднее"]
         var results: [Cell] = [.number(Double(n)), .number(average)]
         if !usesProportion, n > 1 {
-            let deviation = sqrt(try Statistics.sampleVariance(resamples, center: average))
+            let deviation = sqrt(try Statistics.sampleVariance(resamples, center: average, residual: residual))
             headers.append("Ст. откл.")
             results.append(.number(deviation))
             metrics.append(.init("Стандартное отклонение повторов", deviation))

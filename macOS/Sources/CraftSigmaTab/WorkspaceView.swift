@@ -1177,7 +1177,7 @@ private struct ResultView: View {
     private var capabilityAndGageResults: some View {
         if let charts = run.controlCharts {
             let betweenWithin = run.minitabCommandLines?.first?.uppercased().hasPrefix("BWCH") == true
-            let shortRun = run.minitabCommandLines?.first?.uppercased().hasPrefix("ZMRC") == true
+            let shortRun = ControlChartTables.isShortRun(run.minitabCommandLines ?? [])
             ForEach(charts) { series in
                 ControlChartView(series: series, accent: accent, interactive: !isPrinting || series.rareEventSplit == nil,
                                  subgroupMeans: betweenWithin,
@@ -1457,7 +1457,7 @@ private struct ResultView: View {
         if let optimized = run.responseOptimization, optimized.showsPlot {
             ResponseOptimizerResultView(result: optimized).id(run.id)
         }
-        if !outdated, let source, let model = optimizationModel(run), !optimizerModels.isEmpty {
+        if !isPrinting, !outdated, let source, let model = optimizationModel(run), !optimizerModels.isEmpty {
             DisclosureGroup(ResponseOptimizer.title) {
                 ResponseOptimizerForm(models: optimizationCandidates(first: model).map { .linear($0, errorDF: nil) }, selected: model.response,
                                       worksheet: source, addResult: addResult)
@@ -1467,7 +1467,7 @@ private struct ResultView: View {
         if let grid = run.surfacePlot {
             ResponseSurfacePlotView(grid: grid).id(run.id)
         }
-        if let model = optimizationModel(run),
+        if !isPrinting, let model = optimizationModel(run),
            model.predictors.filter({ !$0.isCategorical }).count >= 2 {
             DisclosureGroup("Графики поверхности отклика") {
                 ResponseSurfacePlotForm(model: model, source: run, worksheet: source, addResult: addResult)
@@ -1478,7 +1478,7 @@ private struct ResultView: View {
             RegressionResultView(result: regression, source: run, addResult: addResult, tint: accent)
                 .id(run.id)
         }
-        if run.mixedEffects == nil, !outdated, let source, !run.comparisonTerms.isEmpty {
+        if !isPrinting, run.mixedEffects == nil, !outdated, let source, !run.comparisonTerms.isEmpty {
             DisclosureGroup("Сравнение средних") {
                 MeanComparisonForm(source: run, worksheet: source, addResult: addResult)
             }
@@ -1509,7 +1509,7 @@ private struct ResultView: View {
             StoredGeneralizedModelView(model: stored, source: run, addResult: addResult)
                 .id(run.id)
         }
-        if let fit = run.predictionFit, let source {
+        if !isPrinting, let fit = run.predictionFit, let source {
             DisclosureGroup("Прогноз по столбцам") {
                 GeneralizedBatchView(fit: fit, model: run, sheet: source, addResult: addResult, store: storePrediction)
             }
@@ -1959,9 +1959,13 @@ private struct ResultView: View {
                     if displayed {
                         DisplayedDataTable(table: table).id("\(run.id)-\(index)")
                     } else {
+                        let probability = table.probabilityColumn(generalLinear: run.generalLinearTablesOnly != nil)
                         AnalysisResultsTable(header: table.headers, rows: table.rows.enumerated().map { row, values in
                             values.enumerated().map { column, cell in
                                 let triangle = covariance || (correlation && table.section == "Матрица корреляций")
+                                if column == probability, let p = cell.number {
+                                    return reportedPValue(p) { $0.map { Cell.number($0).text } ?? "—" }
+                                }
                                 return triangle && column > row + 1 ? "" : cell.text
                             }
                         })

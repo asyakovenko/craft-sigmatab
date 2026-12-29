@@ -1,6 +1,7 @@
 import Foundation
 
 enum LikelihoodRegression {
+    typealias CenteredScore = (Int, Double) -> Double
     static let maxParameters = 128
     static let dependent = SigmaError.invalid("Предикторы линейно зависимы или не меняются.")
 
@@ -15,6 +16,7 @@ enum LikelihoodRegression {
         let covariance: MixedMatrix
         let eta: [Double]
         let loss: Double
+        var finalRows: [Row]? = nil
     }
 
     struct DesignMatrix {
@@ -49,15 +51,34 @@ enum LikelihoodRegression {
     }
 
     static func fit(x: MixedMatrix, initial: Double, noConvergence: SigmaError, cancellation: () throws -> Void,
+                    centeredScore: CenteredScore? = nil,
                     stopAfterStep: ((Int, [Double], MixedMatrix) -> Bool)? = nil,
                     evaluate: (Int, Double) -> Row) throws -> Fit {
+        // Iterate on changes from the intercept. Adding a tiny fitted effect to
+        // a large log mean before computing the score can flip a Wald decision.
         var start = Array(repeating: 0.0, count: x.columns)
-        start[0] = initial
-        return try fit(x: x, start: start, iterations: 80, noConvergence: noConvergence,
-                       cancellation: cancellation, stopAfterStep: stopAfterStep, evaluate: evaluate)
+        guard let centeredScore else {
+            start[0] = initial
+            return try fit(x: x, start: start, iterations: 80, noConvergence: noConvergence,
+                           cancellation: cancellation, stopAfterStep: stopAfterStep, evaluate: evaluate)
+        }
+        let fitted = try fit(x: x, start: start, iterations: 80, refine: true, noConvergence: noConvergence,
+                             cancellation: cancellation, stopAfterStep: stopAfterStep.map { stop in
+            { iteration, offsets, covariance in stop(iteration, offsets.map { initial + $0 }, covariance) }
+        }) { index, offset in
+            let row = evaluate(index, initial + offset)
+            guard abs(offset) < 0.5 else { return row }
+            let score = centeredScore(index, offset)
+            guard score.isFinite else { return row }
+            return Row(loss: row.loss, score: score, weight: row.weight)
+        }
+        var estimates = fitted.estimates
+        estimates[0] += initial
+        return Fit(estimates: estimates, covariance: fitted.covariance,
+                   eta: fitted.eta.map { initial + $0 }, loss: fitted.loss, finalRows: fitted.finalRows)
     }
 
-    static func fit(x: MixedMatrix, start: [Double], iterations: Int,
+    static func fit(x: MixedMatrix, start: [Double], iterations: Int, refine: Bool = false,
                     likelihoodTolerance: Double = 0, coefficientTolerance: Double = 1e-8,
                     noConvergence: SigmaError, cancellation: () throws -> Void,
                     stepReported: (Double) -> Void = { _ in },
@@ -85,8 +106,11 @@ enum LikelihoodRegression {
             let step = covariance.multiply(gradient)
             let direction = x.multiply(step).values
             guard let largest = direction.map(abs).max(), largest.isFinite else { throw noConvergence }
-            if largest <= coefficientTolerance || converged {
-                return Fit(estimates: estimates, covariance: covariance, eta: eta, loss: loss)
+            // Use one final accepted Newton correction and refresh its covariance.
+            let finishing = largest <= coefficientTolerance
+            if converged || finishing && (!refine || largest == 0 || iteration == iterations) {
+                return Fit(estimates: estimates, covariance: covariance, eta: eta, loss: loss,
+                           finalRows: refine ? evaluations : nil)
             }
             guard iteration < iterations else { throw noConvergence }
             var fraction = 1.0
@@ -96,8 +120,12 @@ enum LikelihoodRegression {
                 let nextEta = zip(eta, direction).map { $0 + fraction * $1 }
                 let next = nextEta.enumerated().map { evaluate($0.offset, $0.element) }
                 let nextLoss = next.reduce(0.0) { $0 + $1.loss }
-                if nextLoss.isFinite, nextLoss <= loss + 8 * loss.ulp {
-                    converged = (likelihoodTolerance > 0 && abs(loss - nextLoss) <= likelihoodTolerance
+                // For canonical log/logit the curvature changes by at most
+                // exp(largest) along the step. At convergence a full Newton
+                // step still decreases the exact loss even if its rounded
+                // difference is lost in the per-row log likelihoods.
+                if nextLoss.isFinite, finishing || nextLoss <= loss + 8 * loss.ulp {
+                    converged = finishing || (likelihoodTolerance > 0 && abs(loss - nextLoss) <= likelihoodTolerance
                         && fraction * largest <= coefficientTolerance)
                         || (stopAfterStep?(iteration + 1, nextEta, covariance) ?? false)
                     eta = nextEta

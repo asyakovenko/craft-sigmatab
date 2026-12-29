@@ -210,17 +210,58 @@ public enum NonparametricCapability {
         try cancellation()
         let count = sorted.count
         let (mean, residual) = try Statistics.sampleCenter(sorted)
-        let stdev = sqrt(try Statistics.sampleVariance(sorted, center: mean, residual: residual))
-        // Interpolate on the scale of the spread before computing index ratios.
-        let origin = Statistics.origin(minimum: sorted[0], maximum: sorted[count - 1])
-        let offsets = origin == 0 ? sorted : sorted.map { $0 - origin }
-        let tail = erfc(options.tolerance / (2 * sqrt(2))) / 2
-        let low = Statistics.empiricalPercentile(tail, in: offsets)
-        let high = Statistics.empiricalPercentile(1 - tail, in: offsets)
-        let median = Statistics.empiricalPercentile(0.5, in: offsets)
-        let cnpl = options.lower.flatMap { index(median - ($0 - origin), median - low) }
-        let cnpu = options.upper.flatMap { index(($0 - origin) - median, high - median) }
-        let cnp = options.lower.flatMap { lower in options.upper.flatMap { index($0 - lower, high - low) } }
+        let stdev = try Statistics.sampleDeviation(sorted, center: mean, residual: residual)
+        // (n+1)Φ(-tolerance/2) - 1 is the zero-based lower percentile rank.
+        // Skip the series when both tails are safely clamped at the endpoints.
+        let half = options.tolerance / 2
+        let midpoint = Double(count + 1) / 2
+        var position = Statistics.Expansion()
+        if erfc(half / sqrt(2)) * midpoint >= 0.5 {
+            let area = try MedianInterval.centralNormalArea(distance: half, n: 1)
+            position.add(midpoint - 1)
+            for part in area.parts { position.addProduct(-part, midpoint) }
+        }
+        var i = max(0, Int(position.leading))
+        if position.leading <= 0 {
+            position = Statistics.Expansion()
+        } else {
+            position.add(-Double(i))
+            if position.leading < 0 { i -= 1; position.add(1) }
+        }
+
+        // Scale each interpolation locally. An unrelated large observation
+        // must not round a subnormal percentile before the capability ratio.
+        typealias Point = (sum: Statistics.MeanResidual, unit: Double)
+        func quantile(_ a: Double, _ b: Double, _ weights: [Double]) -> Point {
+            let magnitude = weights.isEmpty ? abs(a) : max(abs(a), abs(b))
+            let unit = magnitude < 0x1p-512 ? 0x1p-512 : 1.0
+            var sum = Statistics.MeanResidual()
+            sum.add(a / unit, times: 2)
+            for weight in weights {
+                sum.add(a / unit, times: -2 * weight)
+                sum.add(b / unit, times: 2 * weight)
+            }
+            return (sum, unit)
+        }
+        let median = quantile(sorted[(count - 1) / 2], sorted[count / 2], [0.5])
+        let low = quantile(sorted[i], sorted[i + 1], position.parts)
+        let high = quantile(sorted[count - 1 - i], sorted[count - 2 - i], position.parts)
+        func difference(_ a: Point, _ b: Point) -> NormalCapability.Distance {
+            let unit = max(a.unit, b.unit)
+            var delta = Statistics.MeanResidual()
+            delta.add(a.sum, times: a.unit / unit)
+            delta.add(b.sum, times: -b.unit / unit)
+            let result = delta.distance
+            return (result.shift + unit.exponent, result.high, result.low)
+        }
+        let lower = options.lower.map { quantile($0, $0, []) }
+        let upper = options.upper.map { quantile($0, $0, []) }
+        let cnpl = lower.flatMap { index(difference(median, $0), difference(median, low)) }
+        let cnpu = upper.flatMap { index(difference($0, median), difference(high, median)) }
+        let cnp = lower.flatMap { a in upper.flatMap { index(difference($0, a), difference(high, low)) } }
+        func measurement(_ q: Point) throws -> Double {
+            try NormalCapability.index(q.sum.distance, sigma: 2, divisor: 1 / q.unit)
+        }
         let cnpk = [cnpl, cnpu].compactMap { $0 }.min()
         let below = options.lower.map { limit in sorted.prefix(while: { $0 < limit }).count }
         let above = options.upper.map { limit in sorted.reversed().prefix(while: { $0 > limit }).count }
@@ -228,17 +269,43 @@ public enum NonparametricCapability {
         let bins = try Statistics.histogram(data)
         try cancellation()
         return Result(options: options, inputs: columns.map(\.name), count: count, missing: data.count - count,
-                      mean: mean, median: origin + median, stdev: stdev,
-                      lowerPercentile: origin + low, upperPercentile: origin + high,
+                      mean: mean, median: try measurement(median), stdev: stdev,
+                      lowerPercentile: try measurement(low), upperPercentile: try measurement(high),
                       cnp: cnp, cnpl: cnpl, cnpu: cnpu, cnpk: cnpk,
                       below: below.map { Performance(count: $0, n: count, options: options) },
                       above: above.map { Performance(count: $0, n: count, options: options) },
                       outside: Performance(count: outside, n: count, options: options), bins: bins)
     }
 
-    private static func index(_ specification: Double, _ spread: Double) -> Double? {
-        guard spread > 0, spread.isFinite else { return nil }
-        let value = specification / spread
+    private static func index(_ numerator: NormalCapability.Distance, _ spread: NormalCapability.Distance) -> Double? {
+        guard spread.high > 0 else { return nil }
+        if numerator.high == 0 { return 0 }
+        let a = numerator.high.significand, b = spread.high.significand
+        let q = a / b
+        let low = (numerator.high < 0 ? -numerator.low : numerator.low) / numerator.high.binade
+        let tail = spread.low / spread.high.binade
+        let error = a.addingProduct(-q, b) + low - q * tail
+        var rounded = q + error / b
+
+        // The correction itself can round to half a step. Compare the
+        // original numerator to the exact midpoint times the full divisor.
+        var gap = Statistics.Expansion()
+        gap.add(a)
+        gap.add(low)
+        gap.addProduct(-rounded, b)
+        gap.addProduct(-rounded, tail)
+        if gap.leading != 0 {
+            let below = gap.leading < 0
+            let neighbor = below ? rounded.nextDown : rounded.nextUp
+            let halfStep = (neighbor - rounded) / 2
+            gap.addProduct(-halfStep, b)
+            gap.addProduct(-halfStep, tail)
+            if gap.leading == 0 ? rounded.bitPattern & 1 == 1 : (gap.leading < 0) == below {
+                rounded = neighbor
+            }
+        }
+        let shift = numerator.high.exponent + numerator.shift - spread.high.exponent - spread.shift
+        let value = Double(sign: numerator.high.sign, exponent: shift, significand: rounded)
         return value.isFinite ? value : nil
     }
 }

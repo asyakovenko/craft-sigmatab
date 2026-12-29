@@ -40,21 +40,39 @@ public enum MinitabWorksheetWriting {
     }
 
     public static func encode(_ sheet: Worksheet, runs: [AnalysisRun] = [], manualFormulas: Bool = false) throws -> Data {
-        try WorkbookReading.withMinitabStack { try archiveContents(sheet, runs: runs, manualFormulas: manualFormulas) }
-    }
-
-    private static func archiveContents(_ sheet: Worksheet, runs: [AnalysisRun], manualFormulas: Bool) throws -> Data {
-        try Workbook.checkDimensions([sheet])
-        let metadata: [String: Any] = ["Version": version, "Worksheet": metadataLink(sheet, uri: sheetID)]
-        let worksheet = try document(sheet, identifier: sheet.minitabIdentity?.id ?? UUID().uuidString.lowercased(),
-                                     runs: runs, columnIDs: sheet.minitabIdentity?.columns ?? [:],
-                                     manualFormulas: manualFormulas)
-        return try archive([("/sheet_metadata_20.json", metadata), (sheetID + ".json", worksheet)])
+        try fileContents(sheet, runs: runs, manualFormulas: manualFormulas).data
     }
 
     package static func fileContents(_ sheet: Worksheet, runs: [AnalysisRun],
                                      manualFormulas: Bool) throws -> (data: Data, compatibilityWarning: String?) {
-        (try encode(sheet, runs: runs, manualFormulas: manualFormulas), emptyTextWarning(for: [sheet]))
+        try WorkbookReading.withMinitabStack { try archiveContents(sheet, runs: runs, manualFormulas: manualFormulas) }
+    }
+
+    private static func archiveContents(_ sheet: Worksheet, runs: [AnalysisRun], manualFormulas: Bool) throws -> (Data, String?) {
+        try Workbook.checkDimensions([sheet])
+        let metadata: [String: Any] = ["Version": version, "Worksheet": metadataLink(sheet, uri: sheetID)]
+        var unsupported = false
+        var written = Set<String>()
+        let worksheet = try document(sheet, identifier: sheet.minitabIdentity?.id ?? UUID().uuidString.lowercased(),
+                                     runs: runs, columnIDs: sheet.minitabIdentity?.columns ?? [:],
+                                     manualFormulas: manualFormulas, onUnsupportedFactorial: { unsupported = true }) { _, record in
+            if let number = record["ResponseVarId"] as? Int { written.insert("C\(number)") }
+        }
+        let missingFit = runs.contains { run in
+            guard run.worksheetID == sheet.id, run.worksheetRevision == sheet.dataRevision,
+                  let response = run.predictionFit?.responseIdentity else { return false }
+            let id = MinitabModelWriting.responseID(response, in: sheet)
+            return id.map { !written.contains($0) } ?? true
+        }
+        let data = try archive([("/sheet_metadata_20.json", metadata), (sheetID + ".json", worksheet)])
+        let warning = unsupported
+            ? "В MWX не войдёт последняя модель факторного плана с весами или оценкой MLE. Данные листа сохранятся. Для прогноза сохраните проект в .sigmatab."
+            : nil
+        let predictionWarning = !unsupported && missingFit
+            ? "В MWX войдут не все модели для прогноза. Данные листа сохранятся. Для повторного прогноза сохраните проект в .sigmatab."
+            : nil
+        let warnings = [warning, predictionWarning, emptyTextWarning(for: [sheet])].compactMap { $0 }
+        return (data, warnings.isEmpty ? nil : warnings.joined(separator: " "))
     }
 
     static func emptyTextWarning(for sheets: [Worksheet]) -> String? {
@@ -109,6 +127,7 @@ public enum MinitabWorksheetWriting {
 
     static func document(_ source: Worksheet, identifier: String = UUID().uuidString.lowercased(),
                          uri: String = sheetID, runs: [AnalysisRun] = [], columnIDs: [String: String] = [:], manualFormulas: Bool = false,
+                         linkedDOEModels: Set<UUID> = [], onUnsupportedFactorial: () -> Void = {},
                          onStoredModel: ((AnalysisRun, [String: Any]) -> Void)? = nil) throws -> [String: Any] {
         var sheet = source
         // Archived formula references point to concrete entries in the worksheet variable list.
@@ -151,7 +170,9 @@ public enum MinitabWorksheetWriting {
             return try variable(column, number: number, type: 4, identifier: sheet.matrixIdentities?[number]?.uuid,
                                 matrixWidth: columns.count)
         }
-        let models = try MinitabModelWriting.graph(runs, sheet: sheet, uri: uri, onStoredModel: onStoredModel)
+        let models = try MinitabModelWriting.graph(runs, sheet: sheet, uri: uri, linkedDOEModels: linkedDOEModels,
+                                                    onStoredModel: onStoredModel)
+        if models.unsupportedFactorial { onUnsupportedFactorial() }
         // Gate the selected model records even when no save panel is used (WSAVE, MCP).
         guard models.regressions.isEmpty else { throw LinearModelExportError() }
         let design = try MinitabFactorialDesignFormat.encode(sheet, screeningResponses: models.screeningResponses)

@@ -281,6 +281,21 @@ final class BlockAndMedianTests: XCTestCase {
         XCTAssertEqual(reassigned.test.statistic, 5.0 / 3.0, accuracy: 1e-12)
     }
 
+    func testMoodAndGraphicalSummaryKeepExactZeroMedianLimit() throws {
+        // At n = 6 the two enclosing coverages are 0.96875 and 0.78125.
+        let x = -5 * (0.96875 - 0.95), y = 0.95 - 0.78125
+        let first = numeric("C1", [x, y, y, y, y, y])
+        let sheet = Worksheet(id: 1, name: "W", rowCount: 6, columns: [first])
+        let summary = try GraphicalSummary.reports(sheet: sheet, responses: [first], groups: [],
+                                                   confidence: 0.95, command: "GSUMMARY C1.", cancellation: {})
+        XCTAssertEqual(summary.first?.medianBounds, [0, y])
+        let response = numeric("C1", [x, y, y, y, y, y, 2, 3, 4, 5, 6, 7])
+        let factor = text("C2", Array(repeating: "A", count: 6) + Array(repeating: "B", count: 6))
+        let result = try MoodMedianTest.fit(response: response, factor: factor)
+        XCTAssertEqual(result.groups.first?.interval.lower, 0)
+        XCTAssertEqual(result.groups.first?.interval.upper, y)
+    }
+
     func testMoodTwoGroupIntervalAndSmallSampleCoverage() throws {
         let y = numeric("Y", [1, 2, 3, 7, 9, 10, 5, 8, 12, 13, 14, 17])
         let labels = text("Group", Array(repeating: "A", count: 6) + Array(repeating: "B", count: 6))

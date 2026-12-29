@@ -40,56 +40,72 @@ enum NormalCapabilityDispersion {
 
     static func estimate(
         _ layout: Layout, transform: (Double) -> Double, method: NormalCapability.Estimator,
-        options: NormalCapability.Options, cancellation: () throws -> Void
+        options: NormalCapability.Options, difference: ((Double, Double) -> Double)? = nil,
+        cancellation: () throws -> Void
     ) throws -> (sigma: Double, df: Double) {
         try cancellation()
         let error = SigmaError.invalid("Проверьте метод оценки σ, подгруппы и соседние наблюдения.")
         if layout.individuals {
-            return try movingEstimate(layout.data.map { $0.map(transform) }, method: method, span: options.span,
-                                      correction: options.withinCorrection, cancellation: cancellation)
+            let readings = difference == nil ? layout.data.map { $0.map(transform) } : layout.data
+            return try movingEstimate(readings, method: method, span: options.span, correction: options.withinCorrection,
+                                      difference: difference ?? (-), cancellation: cancellation)
         }
         guard [.pooled, .ranges, .deviations].contains(method) else { throw error }
         let groups = layout.groups.filter { $0.count >= 2 }
         let df = Double(groups.reduce(0) { $0 + $1.count - 1 })
-        guard df > 0 else { throw error }
+        guard df > 0 else { throw Statistics.subgroupError }
         var combined = 0.0, weights = 0.0, effectiveDF = 0.0
+        // All estimates are nonnegative. Update their weighted mean without
+        // forming weight * estimate, which can overflow even for a finite mean.
+        func include(_ estimate: Double, weight: Double) {
+            weights += weight
+            combined += (estimate - combined) * (weight / weights)
+        }
+        var pooled = Statistics.PooledDeviation()
         for (index, original) in groups.enumerated() {
             if index.isMultiple(of: 1024) { try cancellation() }
-            let data = original.map(transform)
+            // A distant subgroup must not erase the local variation.
+            let data = difference.map { delta in original.map { delta($0, original[0]) } } ?? original.map(transform)
             let n = data.count, groupDF = Double(n - 1)
             if method == .ranges {
                 guard n <= 100, let a = data.min(), let b = data.max() else { throw error }
                 let (d2, d3) = rangeConstants(n)
                 let weight = pow(d2 / d3, 2)
-                combined += weight * ((b - a) / d2)
-                weights += weight
+                include((b - a) / d2, weight: weight)
                 continue
             }
-            let variance = try Statistics.sampleMoments(data).summary.variance
+            let (mean, residual) = try Statistics.sampleCenter(data)
+            let sd = try Statistics.sampleDeviation(data, center: mean, residual: residual)
             if method == .pooled {
-                combined += variance * (groupDF / df)
+                pooled.add(sd, df: groupDF)
             } else {
                 let c4 = Statistics.c4(degreesOfFreedom: groupDF)
                 let weight = options.withinCorrection ? c4 * c4 / (1 - c4 * c4) : 1
-                combined += weight * sqrt(variance) / (options.withinCorrection ? c4 : 1)
-                weights += weight
+                include(options.withinCorrection ? sd / c4 : sd, weight: weight)
                 effectiveDF += groupDF * sbarFactor(n)
             }
         }
         switch method {
         case .pooled:
-            return (sqrt(combined) / (options.withinCorrection ? Statistics.c4(degreesOfFreedom: df) : 1), df)
-        case .ranges: return (combined / weights, 0.9 * df)
-        default: return (combined / weights, effectiveDF)
+            return (pooled.deviation / (options.withinCorrection ? Statistics.c4(degreesOfFreedom: df) : 1), df)
+        case .ranges: return (combined, 0.9 * df)
+        default: return (combined, effectiveDF)
         }
     }
 
+    static func rootMeanSquare(_ values: [Double], around center: Double = 0) -> Double {
+        var sum = Statistics.PooledDeviation()
+        for value in values { sum.add(abs(value - center), df: 1) }
+        return sum.deviation
+    }
+
     static func movingEstimate(_ values: [Double?], method: NormalCapability.Estimator, span requestedSpan: Int,
-                               correction: Bool, cancellation: () throws -> Void) throws -> (sigma: Double, df: Double) {
+                               correction: Bool, difference: (Double, Double) -> Double = (-),
+                               cancellation: () throws -> Void) throws -> (sigma: Double, df: Double) {
         let span = method == .successive ? 2 : requestedSpan
         let error = SigmaError.invalid("Проверьте метод, длину окна и число соседних наблюдений для оценки σ.")
         guard method == .successive || method.usesMovingRange, (2...100).contains(span), values.count >= span else { throw error }
-        let ranges = try movingRanges(values, span: span, cancellation: cancellation).compactMap { $0 }
+        let ranges = try movingRanges(values, span: span, difference: difference, cancellation: cancellation).compactMap { $0 }
         return try movingEstimate(ranges: ranges, method: method, span: span, correction: correction)
     }
 
@@ -98,7 +114,7 @@ enum NormalCapabilityDispersion {
         guard !ranges.isEmpty else { throw SigmaError.invalid("Нет соседних наблюдений для оценки σ.") }
         let df = Double(ranges.count)
         if method == .successive {
-            let rms = sqrt(ranges.reduce(0) { $0 + pow($1 / sqrt(2 * df), 2) })
+            let rms = rootMeanSquare(ranges) / sqrt(2)
             return (correction ? rms / successiveCorrection(ranges.count + 1) : rms, df)
         }
         if method == .medianMovingRange {
@@ -109,46 +125,188 @@ enum NormalCapabilityDispersion {
         return (try Statistics.center(ranges) / rangeConstants(span).0, df)
     }
 
-    static func movingRanges(_ values: [Double?], span: Int, cancellation: () throws -> Void) throws -> [Double?] {
+    static func movingRanges<T>(_ values: [Double?], span: Int, difference: (Double, Double) -> T = (-),
+                                cancellation: () throws -> Void) throws -> [T?] {
         try values.indices.map { end in
             if end.isMultiple(of: 1024) { try cancellation() }
             guard end + 1 >= span else { return nil }
             let window = values[(end + 1 - span)...end].compactMap { $0 }
             guard window.count == span, let low = window.min(), let high = window.max() else { return nil }
-            return high - low
+            return difference(high, low)
         }
+    }
+
+    // For narrow symmetric ranges the leading term of the optimal power
+    // can itself be a rounding boundary. Expand the derivative through z⁴,
+    // where z = (high - low)/(high + low), before deciding which side.
+    private static func symmetricPower(_ x: [Double], low: Double, high: Double) -> Double? {
+        let width = high - low
+        guard width/low < 1e-5 else { return nil }
+        let r = width.significand, n = Double(x.count)
+        var second = Statistics.Expansion(), fourth = 0.0
+        for (a, b) in zip(x, x.reversed()) {
+            guard a - low == high - b else { return nil }
+            let d = abs((a-low) - (high-a))
+            let u = Double(sign: .plus, exponent: -width.exponent, significand: d)
+            second.addProduct(r, r)
+            second.addProduct(-u, u)
+            let t = u/r
+            fourth += (1-t*t)*(1+t*t)
+        }
+        let p = 1.5 * second.parts.reduce(0, +) / (n*r*r)
+        let z = (width/low)/(2 + width/low)
+        let correction = z*z * (p*p*p/15 - 2*p/3 + 0.75*fourth/n)
+        let estimate = p + correction
+        let cut = (4*estimate).rounded()/4
+        guard abs(estimate-cut) <= 8*cut.ulp, (cut*4).truncatingRemainder(dividingBy: 2) == 1 else {
+            return estimate
+        }
+        var residual = Statistics.Expansion()
+        for part in second.parts { residual.addProduct(1.5, part) }
+        residual.addProduct(-cut*n, r*r)
+        residual.addProduct(-cut*n, (-(r*r)).addingProduct(r, r))
+        residual.add(correction*n*r*r)
+        return residual.leading < 0 ? min(estimate, cut.nextDown) : max(estimate, cut)
     }
 
     static func boxCox(_ layout: Layout, method: NormalCapability.Estimator, options: NormalCapability.Options,
                        cancellation: () throws -> Void) throws -> Double {
-        let logCenter = try Statistics.center(layout.data.compactMap { $0.map(log) })
+        let observations = try Statistics.observations(layout.data)
+        guard let origin = observations.first, observations.allSatisfy({ $0 > 0 }) else { throw Statistics.rangeError }
+        func relativeLog(_ x: Double) -> Double {
+            TwoSampleEquivalence.Sample.logRatio(x, origin)
+        }
+        let logs = observations.map(relativeLog)
+        let logCenter = try Statistics.center(logs)
+        let withinOnly = options.scope != .overall && options.betweenWithin == nil
+        var minimum = (logs.min() ?? logCenter) - logCenter
+        var maximum = (logs.max() ?? logCenter) - logCenter
+        if withinOnly {
+            // Constant groups still affect the geometric mean, but must not
+            // set the scale of the nonzero differences being optimized.
+            var low = Double.infinity, high = 0.0
+            var ranges = [(mid: Double, half: Double)]()
+            if layout.individuals {
+                let span = method == .successive ? 2 : options.span
+                guard (2...100).contains(span) else { throw Statistics.rangeError }
+                let pairs = zip(observations, observations.dropFirst())
+                if method == .averageMovingRange, span == 2, layout.data.count == observations.count,
+                   let last = observations.last, origin != last,
+                   pairs.allSatisfy({ origin < last ? $0 <= $1 : $0 >= $1 }) {
+                    // Consecutive monotone ranges telescope. Pair opposite
+                    // observations before taking logs to keep exact symmetries.
+                    low = min(origin, last)
+                    high = max(origin, last)
+                    if let power = symmetricPower(observations, low: low, high: high) { return power }
+                    let offsets = zip(observations, observations.reversed()).map { x, y in
+                        TwoSampleEquivalence.Sample.logRatio(x, low, divisor: high, factor: y)
+                    }
+                    let mid = try -Statistics.center(offsets)/2
+                    ranges.append((mid, TwoSampleEquivalence.Sample.logRatio(high, low)/2))
+                } else {
+                    _ = try movingRanges(layout.data, span: span, difference: { b, a in
+                        if a < b {
+                            low = min(low, a)
+                            high = max(high, b)
+                            if method == .averageMovingRange {
+                                let mid = (relativeLog(a) + relativeLog(b))/2 - logCenter
+                                ranges.append((mid, TwoSampleEquivalence.Sample.logRatio(b, a)/2))
+                            }
+                        }
+                        return 0
+                    }, cancellation: cancellation)
+                }
+            } else {
+                for group in layout.groups {
+                    if let a = group.min(), let b = group.max(), a < b {
+                        low = min(low, a)
+                        high = max(high, b)
+                    }
+                }
+            }
+            if low < high {
+                minimum = relativeLog(low) - logCenter
+                maximum = relativeLog(high) - logCenter
+            }
+            if !ranges.isEmpty {
+                // A moving range is the integral of exp(lambda*t) over its
+                // centered log interval. Its derivative remains informative
+                // when nearby values of the loss round to the same Double.
+                func derivative(_ p: Double) throws -> Double {
+                    try cancellation()
+                    let scale = p * (p > 0 ? maximum : minimum)
+                    let terms = ranges.map { mid, h in
+                        let q = p*h
+                        let slope = abs(q) < 0.001 ? h*q*(1/3.0 - q*q/45) : h/tanh(q) - 1/p
+                        let width = p == 0 ? 2*h : -expm1(-2*abs(q))/abs(p)
+                        return width * exp(p*mid + abs(q) - scale) * (mid + slope)
+                    }
+                    return try Statistics.center(terms)
+                }
+                if try derivative(-5) >= 0 { return -5 }
+                if try derivative(5) <= 0 { return 5 }
+                var a = -5.0, b = 5.0
+                for _ in 0..<60 {
+                    let p = (a+b)/2
+                    if p == a || p == b { break }
+                    let d = try derivative(p)
+                    if d == 0 { return p }
+                    if d < 0 { a = p } else { b = p }
+                }
+                return (a+b)/2
+            }
+        }
         func loss(_ lambda: Double) throws -> Double {
             try cancellation()
+            // Keep every trial finite, including powers that will never be
+            // selected. Scaling the deviations adds a constant to log(sigma).
+            let endpoint = lambda * (lambda > 0 ? maximum : minimum)
+            let shift = endpoint - min(300, max(-300, endpoint))
             func transform(_ x: Double) -> Double {
-                let logRatio = log(x) - logCenter
-                return lambda == 0 ? logRatio : expm1(lambda * logRatio) / lambda
+                let t = relativeLog(x) - logCenter
+                if lambda == 0 { return t }
+                if shift > 0 { return exp(lambda * t - shift) / lambda }
+                return expm1(lambda * t) / lambda
             }
+            func difference(_ x: Double, _ y: Double) -> Double {
+                let d = TwoSampleEquivalence.Sample.logRatio(x, y)
+                if lambda == 0 || d == 0 { return d }
+                let end = lambda > 0 ? max(x, y) : min(x, y)
+                let height = exp(lambda * (relativeLog(end) - logCenter) - shift)
+                let width = height * (-expm1(-abs(lambda*d)) / abs(lambda))
+                return x < y ? -width : width
+            }
+            let sigma: Double
             if options.scope == .overall {
-                let values = try Statistics.observations(layout.data.map { $0.map(transform) })
-                return try Statistics.sampleMoments(values).summary.variance
+                let values = observations.map(transform)
+                let (mean, residual) = try Statistics.sampleCenter(values)
+                sigma = try Statistics.sampleDeviation(values, center: mean, residual: residual)
+            } else if options.betweenWithin != nil {
+                sigma = try BetweenWithinCapability.estimate(layout, transform: transform, withinMethod: method,
+                                                              options: options, difference: difference,
+                                                              cancellation: cancellation).combined
+            } else {
+                sigma = try estimate(layout, transform: transform, method: method, options: options,
+                                     difference: difference, cancellation: cancellation).sigma
             }
-            if options.betweenWithin != nil {
-                return try BetweenWithinCapability.estimate(layout, transform: transform, withinMethod: method,
-                                                            options: options, cancellation: cancellation).combined
-            }
-            return try estimate(layout, transform: transform, method: method, options: options, cancellation: cancellation).sigma
+            return sigma > 0 ? log(sigma) + shift : .infinity
         }
         let grid = (0...40).map { -5 + Double($0) / 4 }
         let scores = try grid.map(loss)
-        guard let best = scores.indices.min(by: { scores[$0] < scores[$1] }), scores[best] > 0,
-              scores[best].isFinite else { throw Statistics.rangeError }
+        guard let best = scores.indices.min(by: { scores[$0] < scores[$1] }), scores[best].isFinite else { throw Statistics.rangeError }
         var lower = grid[max(0, best - 1)], upper = grid[min(grid.count - 1, best + 1)]
         for _ in 0..<36 {
             let a = lower + (upper - lower) / 3, b = upper - (upper - lower) / 3
             if try loss(a) <= loss(b) { upper = b } else { lower = a }
         }
         let result = lower + (upper - lower) / 2
-        return try loss(result) <= scores[best] ? result : grid[best]
+        // A numerically tied minimum must not turn a logarithm into a
+        // near-zero power. Those transformations have different report units.
+        let refined = try loss(result)
+        let minimumScore = min(refined, scores[best])
+        let zero = scores[grid.count / 2]
+        if zero - minimumScore <= 8 * Double.ulpOfOne * max(1, abs(minimumScore)) { return 0 }
+        return refined <= scores[best] ? result : grid[best]
     }
 
     static func rangeConstants(_ n: Int) -> (d2: Double, d3: Double) {

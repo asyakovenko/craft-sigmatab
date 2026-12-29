@@ -2,6 +2,72 @@ import XCTest
 @testable import SigmaCore
 
 final class CapabilitySixpackTests: XCTestCase {
+    func testSixpackSignalsBeforeRoundingToWorksheetUnits() throws {
+        for origin in [0.0, 0x1p53, -0x1p53] {
+            for size in [1, 4] {
+                let means: [Double] = [4, -4, 0, 2, -2, 0, 2, -2, 4, -4, 0, 2, -2, 0, 2, -2]
+                let values = means.flatMap { v -> [Double] in
+                    let x = origin + v
+                    return size == 1 ? [x] : [x-2, x, x, x+2]
+                }
+                let column = Column(id: "C1", name: "Readings", kind: .numeric, values: values.map(Cell.number))
+                let sheet = Worksheet(id: 1, name: "Signals", rowCount: values.count, columns: [column])
+                let output = try SessionCommands.execute("""
+                    SIXPACK C1 \(size);
+                      LSPEC \(origin-12);
+                      USPEC \(origin+12);
+                      MU \(origin);
+                      SIGMA \(size == 1 ? 1 : 2);
+                      TEST 1.
+                    """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+                XCTAssertNil(output.issue)
+                let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+                let restored = try SigmaProject.decode(project.encode())
+                XCTAssertEqual(restored, project)
+                let fit = try XCTUnwrap(restored.runs.first?.normalCapability)
+                let chart = try XCTUnwrap(fit.sixpack?.charts.first)
+                XCTAssertEqual(chart.points.compactMap(\.value), means.map { origin + $0 })
+                XCTAssertEqual(chart.signals.map(\.index), [1, 2, 9, 10])
+                XCTAssertEqual(chart.points.first?.limits?.center, origin)
+            }
+        }
+    }
+
+    func testSixpackSChartKeepsSubgroupDeviationInWorksheetUnits() throws {
+        for scale in [1.0, 0x1p-560, 0x1p510, 0x1p1018] {
+            let columns = (-4...4).map { i in
+                Column(id: "C\(i + 5)", name: "X\(i + 5)", kind: .numeric,
+                       values: Array(repeating: .number(Double(i) * scale), count: 3))
+            }
+            let sheet = Worksheet(id: 1, name: "Rows", rowCount: 3, columns: columns)
+            let output = try SessionCommands.execute("""
+                SIXPACK;
+                  RSUBS C1-C9;
+                  LSPEC \(-6 * scale);
+                  USPEC \(6 * scale);
+                  SBAR;
+                  CCSBAR;
+                  TEST 1.
+                """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue, "Scale \(scale)")
+            guard output.issue == nil else { continue }
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let restored = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(restored, project)
+            let fit = try XCTUnwrap(restored.runs.first?.normalCapability)
+            let s = sqrt(60.0 / 8), c4 = 35 * sqrt(Double.pi) / 64
+            XCTAssertEqual(try XCTUnwrap(fit.within?.sigma) / scale, s / c4, accuracy: 1e-12)
+            let chart = try XCTUnwrap(fit.sixpack?.charts.last)
+            XCTAssertEqual(chart.kind, .standardDeviation)
+            XCTAssertEqual(chart.points.count, 3)
+            XCTAssertTrue(chart.signals.isEmpty)
+            for point in chart.points {
+                XCTAssertEqual(try XCTUnwrap(point.value) / scale, s, accuracy: 1e-12)
+                XCTAssertEqual(try XCTUnwrap(point.limits?.center) / scale, s, accuracy: 1e-12)
+            }
+        }
+    }
+
     func testPublishedNormalPistonRingSixpack() throws {
         let directory = ProcessInfo.processInfo.environment["MINITAB_SIXPACK_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/normal-sixpack"

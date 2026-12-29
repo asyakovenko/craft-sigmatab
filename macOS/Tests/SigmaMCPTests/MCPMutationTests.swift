@@ -468,6 +468,55 @@ final class MCPMutationTests: XCTestCase {
         }
     }
 
+    func testNativeCopiesWarnWhenTheLatestVariabilityFitIsNotANativeModel() async throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let source = URL(fileURLWithPath: root).appendingPathComponent("20261125-analysis-components/green-belt-normality/Portion_M-DoeOriginal.MPX")
+        var project = try WorkbookReading.openProject(source)
+        let sheet = try XCTUnwrap(project.workbook.sheets.first)
+        let fit = try SessionCommands.execute("""
+            VFACTORIAL;
+              RESPONSE C30;
+              COUNT C31;
+              FACTORS C5 C6 C7 C8 C9;
+              TERMS C6 C7 C8 C9 C7*C8;
+              LEVELS "Shallow" "Deep" 0.75 1.25 8 12 15 30 3 4;
+              MLE.
+            """, workbook: project.workbook, sheetID: sheet.id)
+        XCTAssertNil(fit.issue)
+        project.runs += fit.reports
+        let workspace = try demo()
+        workspace.project = project
+        workspace.activeSheetID = sheet.id
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer {
+            workspace.revokeMCPAccess()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try workspace.shareMCPAccess(sheetID: sheet.id, canRun: false, exportDirectory: folder)
+        let client = try XCTUnwrap(workspace.mcpGrant?.server.client)
+        let id = workspace.projectID.uuidString
+        for format in ["mwx", "mpx", "sigmatab"] {
+            let info = try await call(client, "describe_project", ["projectId": id])
+            let result = try await call(client, "export_copy", [
+                "projectId": id, "expectedRevision": try XCTUnwrap(info.body["revision"] as? String),
+                "requestId": "model-" + format, "name": "Copy", "format": format
+            ])
+            XCTAssertFalse(result.wire.isError)
+            let warnings = try XCTUnwrap(result.body["warnings"] as? [String])
+            XCTAssertEqual(warnings.filter { $0.contains("MLE") }.count, format == "sigmatab" ? 0 : 1)
+            XCTAssertFalse(warnings.joined().contains("StdDev"))
+            let saved = try WorkbookReading.openProject(folder.appendingPathComponent("Copy." + format))
+            let models = saved.runs.compactMap(\.factorialPredictionModel)
+            XCTAssertTrue(models.contains { $0.responseColumnID == "C32" })
+            let current = models.last { $0.responseColumnID == "C30" }
+            if format == "mwx" { XCTAssertNil(current) }
+            else { XCTAssertEqual(current?.variabilityUsesMLE, true) }
+        }
+    }
+
     func testDynamicTaguchiExportsWarnOnlyForIncompleteNativeSettings() async throws {
         _ = NSApplication.shared
         guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {

@@ -114,8 +114,9 @@ final class ResultDocumentExportTests: XCTestCase {
     }
 
     func testControlChartsExportImagesAndMatchingPointTablesAfterReopening() throws {
-        let book = try DelimitedWorkbook.read(Data("Count\n2\n4\n8\n6\n10".utf8), name: "Defects")
+        let book = try DelimitedWorkbook.read(Data("Count,Part\n2,A\n4,A\n8,B\n6,B\n10,B".utf8), name: "Defects")
         for command in ["DEFTEST 1 1.\nCCHART C1.", "PCHART C1 20.", "IMRCHART C1.", "XRCHART C1 2.",
+                        "ZMRCHART C1 C2;\nPROP;\nTEST 1:4.", "ZMRC C1 C2;\nPOOLED.",
                         "MACHART C1 1.", "EWMACHART C1 1.", "CUSUM C1 1;\nTARGET 6.",
                         "VMASK C1 1;\nTARGET 6.", "ZONE C1 1."] {
             let result = try SessionCommands.execute(command, workbook: book, sheetID: 0)
@@ -126,6 +127,12 @@ final class ResultDocumentExportTests: XCTestCase {
             let blocks = try ResultDocumentExport.blocks(for: run, source: .changed)
             let images = blocks.compactMap { if case .image(let data) = $0 { return NSImage(data: data) }; return nil }
             XCTAssertEqual(images.count, charts.count, command)
+            if command.hasPrefix("ZMRC") {
+                XCTAssertTrue(ControlChartTables.isShortRun(run.minitabCommandLines ?? []))
+                let z = ControlChartView(series: try XCTUnwrap(charts.first), accent: .blue, standardized: true)
+                XCTAssertEqual(z.borderLabels[0], "Z̄ 0")
+                XCTAssertFalse(ControlChartTables.isShortRun(["ZMRCHARTOTHER C1 C2."]))
+            }
             XCTAssertTrue(blocks.contains { if case .text("Данные изменились после этого расчёта") = $0 { return true }; return false })
             for chart in charts {
                 let expected = ControlChartTables.table(chart)
@@ -456,14 +463,64 @@ final class ResultDocumentExportTests: XCTestCase {
         }
     }
 
+    func testWideCapabilityHistogramShowsBothLimitsAfterReopening() throws {
+        _ = NSApplication.shared
+        let s = 0x1p1020
+        let columns = (1...2).map { i in
+            let unit = Double(i) * s
+            return Column(id: "C\(i)", name: "X\(i)", kind: .numeric, values: [-unit, 0, unit, 0].map(Cell.number))
+        }
+        let sheet = Worksheet(id: 1, name: "Wide", rowCount: 4, columns: columns)
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        for command in ["CAPA C1 2", "MCAPA C1-C2;\nSIZE 2"] {
+            let text = command + ";\nLSPEC \(-9*s);\nUSPEC \(9*s)" + (command.hasPrefix("M") ? ";\nGHISTOGRAM." : ".")
+            let output = try SessionCommands.execute(text, workbook: book, sheetID: 1)
+            XCTAssertNil(output.issue)
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let saved = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(saved, project)
+            let fits = saved.runs.compactMap(\.normalCapability)
+            XCTAssertEqual(fits.count, command.hasPrefix("M") ? 2 : 1)
+            if fits.count == 2 {
+                let shared = try XCTUnwrap(fits.first?.histogramScale)
+                XCTAssertEqual(shared, fits.last?.histogramScale)
+                XCTAssertLessThan(shared.minimum, -9 * s)
+                XCTAssertGreaterThan(shared.maximum, 9 * s)
+            }
+            for fit in fits {
+                let view = CapabilityHistogram(result: fit, accent: .blue).frame(width: 720)
+                    .fixedSize(horizontal: false, vertical: true).background(.white).environment(\.colorScheme, .light)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 1
+                let bitmap = try XCTUnwrap(renderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:)))
+                if let path = ProcessInfo.processInfo.environment["SIGMATAB_CAPA_PLOT_OUTPUT"] {
+                    let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                    try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("CAPA-\(fits.count)-\(fit.inputs[0]).png"))
+                }
+                var left = 0, right = 0
+                var pixel = [Int](repeating: 0, count: 5)
+                for x in 0..<bitmap.pixelsWide where x < 120 || x > 560 {
+                    for y in 40..<240 {
+                        bitmap.getPixel(&pixel, atX: x, y: y)
+                        if pixel[0] > 170 && pixel[1] > 60 && pixel[1] < pixel[0] - 25 && pixel[2] < pixel[1] - 30 {
+                            if x < 120 { left += 1 } else { right += 1 }
+                        }
+                    }
+                }
+                XCTAssertGreaterThan(left, 25, command)
+                XCTAssertGreaterThan(right, 25, command)
+            }
+        }
+    }
+
     func testExtremeECDFCoordinateMappingPreservesRows() throws {
-        let transform = ECDFXAxisTransform(domain: -1.1e308...1.1e308)
+        let transform = ChartXAxisTransform(domain: -1.1e308...1.1e308)
         XCTAssertTrue(transform.isScaled)
         for value in [-1e308, 0, 1e308.nextDown, 1e308] {
             XCTAssertEqual(transform.value(transform.coordinate(value)) / 1e308, value / 1e308, accuracy: 1e-15)
             XCTAssertEqual(transform.value(transform.coordinate(value)), value)
         }
-        let ordinary = ECDFXAxisTransform(domain: -10...10)
+        let ordinary = ChartXAxisTransform(domain: -10...10)
         XCTAssertFalse(ordinary.isScaled)
         XCTAssertEqual(ordinary.value(ordinary.coordinate(3)), 3)
         let values = [Cell.number(-1e308), .number(1e308)]
@@ -4244,6 +4301,92 @@ final class ResultDocumentExportTests: XCTestCase {
         }
     }
 
+    func testNormalityNotesUseSavedObservationsInExport() throws {
+        _ = NSApplication.shared
+        for (command, rows, small, ties) in [
+            ("NORMTEST C1.", [1, 2, 4], true, false),
+            ("NORMTEST C1;\nKSTEST.", [1, 4, 4], true, true),
+            ("NORMTEST C1;\nRJTEST.", [1, 2, 4, 2], false, true),
+            ("NORMTEST C1.", [1, 2, 3, 4], false, false)
+        ] {
+            let csv = "A\n" + rows.map(String.init).joined(separator: "\n")
+            let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "Data")
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: book.sheets[0].id)
+            let saved = try XCTUnwrap(result.reports.first?.minitabTables.flatMap(NormalityTest.read))
+            let note = saved.interpretationNote ?? ""
+            XCTAssertEqual(note.contains("трёх"), small)
+            XCTAssertEqual(note.contains("повторяются"), ties)
+            XCTAssertEqual(note.isEmpty, !small && !ties)
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_NORMTEST_EXPORT_SAMPLE"], small && ties {
+                let png = try ResultGraphExport.normality(saved)
+                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("KS-3.png"), options: .atomic)
+            }
+        }
+    }
+
+    func testNormalityNotesSurvivePlotThinningAndExport() throws {
+        _ = NSApplication.shared
+        var data = (0..<1250).map { Cell.number(Double($0)) }
+        data[1] = data[0] // The second measurement does not appear among the 600 plotted points.
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: data + [.missing])
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: data.count + 1, columns: [column])
+        for method in ["", "RJTEST;\n", "KSTEST;\n"] {
+            let result = try SessionCommands.execute("NORMTEST C1;\n\(method)PTILES 25 75.",
+                workbook: Workbook(name: "Study", sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let run = try XCTUnwrap(SigmaProject.decode(project.encode()).runs.first)
+            let tables = try XCTUnwrap(run.minitabTables)
+            let saved = try XCTUnwrap(NormalityTest.read(tables))
+            XCTAssertEqual(Set(saved.plot.points.map(\.value)).count, 600)
+            XCTAssertEqual(saved.tables, tables)
+            XCTAssertTrue(saved.interpretationNote?.contains("повторяются") == true)
+            XCTAssertEqual(saved.references.count, 2)
+            let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+            let html = try XCTUnwrap(String(data: ResultDocumentFormat.html.encode(blocks), encoding: .utf8))
+            XCTAssertTrue(html.contains("Различных значений"))
+            if saved.method == .ryanJoiner, let folder = ProcessInfo.processInfo.environment["SIGMATAB_NORMTEST_EXPORT_SAMPLE"] {
+                let png = try XCTUnwrap(blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }.first)
+                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("RJ-ties-1250.png"), options: .atomic)
+            }
+            guard tables.count == 4, let summary = tables.last else { return XCTFail("Missing tie information") }
+            XCTAssertEqual(summary.rows, [[.number(1249)]])
+            let old = Array(tables.dropLast())
+            XCTAssertEqual(NormalityTest.read(old)?.tables, old)
+            XCTAssertNil(NormalityTest.read(old)?.interpretationNote)
+            XCTAssertNil(NormalityTest.read(tables + [summary]))
+            for invalid in [599, 1249.5, 1250] {
+                XCTAssertNil(NormalityTest.read(old + [.init(section: summary.section, title: summary.title,
+                    headers: summary.headers, rows: [[.number(invalid)]])]))
+            }
+        }
+    }
+
+    func testLargeRyanJoinerKeepsCraftLabelInMPXAndHTML() throws {
+        _ = NSApplication.shared
+        let n = 1001
+        let values = (1...n).map { Cell.number(Statistics.normalQuantile((Double($0) - 0.375) / (Double(n) + 0.25))) }
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: n, columns: [
+            Column(id: "C1", name: "X", kind: .numeric, values: values)
+        ])
+        let result = try SessionCommands.execute("NORMTEST C1;\nRJTEST.", workbook: Workbook(name: "Study", sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".MPX")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try MinitabProjectWriting.encode(project).write(to: file)
+        let saved = try XCTUnwrap(WorkbookReading.openProject(file).runs.first)
+        let normality = try XCTUnwrap(saved.minitabTables.flatMap(NormalityTest.read))
+        XCTAssertTrue(normality.usesCraftThresholds)
+        let blocks = try ResultDocumentExport.blocks(for: saved, source: .current)
+        let html = try XCTUnwrap(String(data: ResultDocumentFormat.html.encode(blocks), encoding: .utf8))
+        XCTAssertTrue(html.contains("RJ · пороги Craft 1"))
+        let png = try XCTUnwrap(blocks.compactMap { if case .image(let data) = $0 { return data }; return nil }.first)
+        if let folder = ProcessInfo.processInfo.environment["SIGMATAB_NORMTEST_EXPORT_SAMPLE"] {
+            try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("RJ-1001.png"), options: .atomic)
+        }
+    }
+
     func testNormalityExportsGraphAndPercentileTablesInBothFormats() throws {
         _ = NSApplication.shared
         let book = try DelimitedWorkbook.read(Data("A\n1\n2\n3\n4\n6\n7\n9\n".utf8), name: "Data")
@@ -4287,6 +4430,39 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertTrue(restoredHTML.contains("Процентили нормального вероятностного графика"))
         let html = try XCTUnwrap(String(data: ResultDocumentFormat.html.encode(blocks), encoding: .utf8))
         XCTAssertLessThan(try XCTUnwrap(html.range(of: "<img")?.lowerBound), try XCTUnwrap(html.range(of: "Сводка проверки нормальности")?.lowerBound))
+    }
+
+    func testTTestPlotsKeepExtremeReferenceAndDataAfterReopening() throws {
+        _ = NSApplication.shared
+        let u = 0x1p1020
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: [4.0, 4, 4, 12].map { .number($0 * u) })
+        let sheet = Worksheet(id: 1, name: "Wide", rowCount: 4, columns: [column])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        for command in ["ONET C1", "ONEZ C1;\nSIGMA \(4*u)"] {
+            let text = command + ";\nTEST \(-10*u);\nGHISTOGRAM;\nGINDPLOT;\nGBOXPLOT."
+            let result = try SessionCommands.execute(text, workbook: book, sheetID: 1)
+            XCTAssertNil(result.issue)
+            guard result.issue == nil else { continue }
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let saved = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(saved, project)
+            let plots = try XCTUnwrap(saved.runs.first?.tTestPlots)
+            XCTAssertEqual(plots.reference, -10*u)
+            XCTAssertEqual(plots.samples.first?.mean, 6*u)
+            let png = try ResultGraphExport.tTest(plots)
+            if let folder = ProcessInfo.processInfo.environment["SIGMATAB_TTEST_EXPORT_SAMPLE"] {
+                try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent(String(command.prefix(4)) + ".png"))
+            }
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: png))
+            var orange = 0
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 2) {
+                for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
+                    guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                    if c.redComponent > 0.8 && c.greenComponent < 0.8 && c.blueComponent < 0.35 { orange += 1 }
+                }
+            }
+            XCTAssertGreaterThan(orange, 50)
+        }
     }
 
     func testTTestExportsGraphsTablesAndMetricsInOrder() throws {

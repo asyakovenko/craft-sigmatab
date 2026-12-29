@@ -15,6 +15,34 @@ public struct StoredGeneralizedModel: Codable, Equatable, Sendable {
     public let fit: Fit
     public let coefficients: [Coefficient]
 
+    static func forReport(_ run: AnalysisRun) -> Self? {
+        if let stored = run.storedGeneralizedModel { return stored }
+        if let result = run.binaryLogistic {
+            return Self(fit: .binary(result.model), coefficients: result.coefficients.map {
+                Coefficient(term: $0.term, estimate: $0.estimate, standardError: $0.standardError)
+            })
+        }
+        if let result = run.poissonRegression {
+            return Self(fit: .poisson(result.model), coefficients: result.coefficients.map {
+                Coefficient(term: $0.term, estimate: $0.estimate, standardError: $0.standardError)
+            })
+        }
+        return nil
+    }
+
+    func validate() throws {
+        let width: Int
+        switch fit {
+        case .binary(let model): width = model.estimates.count
+        case .poisson(let model): width = model.estimates.count
+        }
+        guard coefficients.count == width, !fit.predictors.isEmpty,
+              Set(fit.predictors.map(\.id)).count == fit.predictors.count,
+              coefficients.allSatisfy({ $0.estimate.isFinite && $0.standardError.isFinite && $0.standardError >= 0 })
+        else { throw WorkbookReading.archiveError }
+        _ = try fit.estimateEvaluator(confidence: nil, interval: fit.intervalKind)
+    }
+
     public func bounds(for coefficient: Coefficient) -> (lower: Double?, upper: Double?) {
         let kind = fit.intervalKind
         let margin = kind.criticalValue(fit.confidence) * coefficient.standardError

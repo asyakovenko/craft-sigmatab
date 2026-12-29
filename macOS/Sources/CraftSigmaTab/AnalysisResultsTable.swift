@@ -1,4 +1,20 @@
+import SigmaCore
 import SwiftUI
+
+// Preserve the side of the 5% boundary when the table rounds a p-value to 0.05.
+func reportedPValue(_ value: Double?, format: (Double?) -> String) -> String {
+    let text = format(value)
+    guard let value, value.isFinite, value != 0.05, text == format(0.05) else { return text }
+    return (value < 0.05 ? "< " : "> ") + text
+}
+
+extension MinitabProjectTable {
+    func probabilityColumn(generalLinear: Bool) -> Int? {
+        if generalLinear { return headers.firstIndex(of: "p") }
+        guard title == "Проверка гипотезы" || title == "Критерии равенства дисперсий" else { return nil }
+        return headers.firstIndex(of: "p-value")
+    }
+}
 
 struct AnalysisResultsTable: View {
     @Environment(\.workspacePrintLayout) private var printLayout

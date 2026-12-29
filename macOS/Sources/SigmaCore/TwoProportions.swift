@@ -42,6 +42,8 @@ public enum TwoProportions {
         public let trials: Int
         public let events: Int
         let event: Cell?
+        var hasSmallCount: Bool { min(events, trials - events) < 5 }
+        static let approximationNote = "Меньше пяти событий или исходов без события. Нормальное приближение может быть неточным."
         var proportion: Double { Double(events) / Double(trials) }
         var variance: Double { proportion * Double(trials - events) / Double(trials) / Double(trials) }
 
@@ -88,8 +90,11 @@ public enum TwoProportions {
 
         func report(sheet: Worksheet, columns: [String], command: [String]) -> AnalysisRun {
             let percent = options.confidence.formatted(.percent)
-            let parameters = ["H₀ p₁ − p₂ = \(options.difference)", "H₁ p₁ − p₂ \(options.alternative.symbol) \(options.difference)",
+            var parameters = ["H₀ p₁ − p₂ = \(options.difference)", "H₁ p₁ − p₂ \(options.alternative.symbol) \(options.difference)",
                               "Доверие \(percent)", options.pooled ? "Общая оценка доли для Z" : "Раздельные оценки долей для Z"]
+            if first.hasSmallCount || second.hasSmallCount {
+                parameters.append(Sample.approximationNote)
+            }
             func number(_ value: Double?) -> Cell { value.map(Cell.number) ?? .missing }
             var tests: [[Cell]] = [[.text("Нормальное приближение"), number(z), number(p)]]
             if let fisherP { tests.append([.text("Точный критерий Фишера"), .missing, .number(fisherP)]) }
@@ -135,20 +140,14 @@ public enum TwoProportions {
         let pooledVariance = rate * (Double(total - events) / Double(total)) * (1 / Double(first.trials) + 1 / Double(second.trials))
         let error = sqrt(options.pooled ? pooledVariance : confidenceVariance)
         let z = error > 0 ? (estimate - options.difference) / error : nil
-        let p = z.map { z in
-            switch options.alternative {
-            case .twoSided: erfc(abs(z) / sqrt(2))
-            case .less: erfc(-z / sqrt(2)) / 2
-            case .greater: erfc(z / sqrt(2)) / 2
-            }
-        }
+        let p = z.map { Statistics.normalTestProbability($0, alternative: options.alternative) }
         let tails = options.alternative == .twoSided ? 2.0 : 1.0
         let margin = -Statistics.normalQuantile((1 - options.confidence) / tails) * sqrt(confidenceVariance)
         let fisher = options.difference == 0 ? try fisherP(first: first, second: second, alternative: options.alternative,
                                                            cancellation: cancellation) : nil
         return Result(first: first, second: second, estimate: estimate,
-                      lower: options.alternative == .less ? nil : estimate - margin,
-                      upper: options.alternative == .greater ? nil : estimate + margin,
+                      lower: options.alternative == .less ? nil : min(1, max(-1, estimate - margin)),
+                      upper: options.alternative == .greater ? nil : max(-1, min(1, estimate + margin)),
                       z: z, p: p, fisherP: fisher, options: options)
     }
 
@@ -201,6 +200,44 @@ public enum TwoProportions {
         let mode = min(upper, max(lower, (n + 1) * (events + 1) / (n + m + 2)))
         if alternative == .twoSided && observed == mode { return 1 }
 
+        func included(_ x: Int, smaller: Bool) -> Bool {
+            switch alternative {
+            case .less: x <= observed
+            case .greater: x >= observed
+            case .twoSided:
+                // Minitab includes the observed tail and uses strictly smaller masses in the opposite tail.
+                (observed < mode ? x <= observed : x >= observed) || smaller
+            }
+        }
+
+        // Keep small integer masses exact through the final division, including p == alpha.
+        // Transposing the table can keep the denominator small for unequal samples.
+        func choose(_ size: Int, _ count: Int) -> Int? {
+            var value = 1
+            for i in 0..<min(count, size - count) {
+                let (product, overflow) = value.multipliedReportingOverflow(by: size - i)
+                guard !overflow else { return nil }
+                value = product / (i + 1)
+                guard value <= 1 << 53 else { return nil }
+            }
+            return value
+        }
+        let size = n + m
+        let (row, draws) = min(n, m) < min(events, size - events) ? (events, n) : (n, events)
+        if let denominator = choose(size, draws) {
+            func mass(_ x: Int) -> Int? {
+                guard let a = choose(row, x), let b = choose(size - row, draws - x) else { return nil }
+                return a * b
+            }
+            guard let cutoff = mass(observed) else { throw Statistics.rangeError }
+            var sum = 0
+            for x in lower...upper {
+                guard let value = mass(x) else { throw Statistics.rangeError }
+                if included(x, smaller: value < cutoff) { sum += value }
+            }
+            return Double(sum) / Double(denominator)
+        }
+
         // Relative hypergeometric masses centered at the mode avoid subtracting large log-factorials.
         func step(from x: Int, to next: Int) -> Double {
             let left = min(x, next)
@@ -218,17 +255,8 @@ public enum TwoProportions {
                 if observedWeight < -746 { return 0 }
             }
         }
-        func included(_ x: Int, weight: Double) -> Bool {
-            switch alternative {
-            case .less: x <= observed
-            case .greater: x >= observed
-            case .twoSided:
-                // Minitab includes the observed tail and uses strictly smaller masses in the opposite tail.
-                (observed < mode ? x <= observed : x >= observed) || weight < observedWeight - 1e-12
-            }
-        }
         var total = 1.0
-        var selected = included(mode, weight: 0) ? 1.0 : 0.0
+        var selected = included(mode, smaller: false) ? 1.0 : 0.0
         for (end, direction) in [(lower, -1), (upper, 1)] {
             var weight = 0.0
             for x in stride(from: mode, to: end, by: direction) {
@@ -238,7 +266,7 @@ public enum TwoProportions {
                 let mass = exp(weight)
                 if mass == 0 { break }
                 total += mass
-                if included(next, weight: weight) { selected += mass }
+                if included(next, smaller: weight < observedWeight - 1e-12) { selected += mass }
             }
         }
         return min(1, selected / total)

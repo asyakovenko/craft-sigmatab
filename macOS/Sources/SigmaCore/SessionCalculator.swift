@@ -336,10 +336,8 @@ enum SessionCalculator {
             guard let low = present.min(), let high = present.max() else { return nil }
             return Value.finite(high - low)
         case "SSQ": return Value.finite(present.reduce(0) { $0 + $1 * $1 })
-        case "STDEV", "VARIANCE":
-            guard let (center, residual) = try? Statistics.sampleCenter(present),
-                  let variance = try? Statistics.sampleVariance(present, center: center, residual: residual) else { return nil }
-            return name == "STDEV" ? sqrt(variance) : variance
+        case "STDEV": return try? Statistics.meanAndDeviation(present).deviation
+        case "VARIANCE": return try? Statistics.reportedVariance(present)
         default: throw SigmaError.invalid("Функция \(name) пока недоступна в калькуляторе.")
         }
     }

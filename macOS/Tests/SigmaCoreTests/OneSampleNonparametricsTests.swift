@@ -42,6 +42,64 @@ final class OneSampleNonparametricsTests: XCTestCase {
         XCTAssertThrowsError(try ResultOutputExport.plainText(run))
     }
 
+    func testMeanAndSumRecoverAfterIntermediateOverflow() throws {
+        let m = Double.greatestFiniteMagnitude
+        let tiny = Double.leastNonzeroMagnitude
+        for tail in [tiny, -tiny, 1, -1, m, -m] {
+            let data = [m, m, -m, -m, tail]
+            XCTAssertEqual(Statistics.compensatedSum(data), tail)
+            XCTAssertEqual(try Statistics.center(data), tail / 5)
+        }
+        XCTAssertFalse(Statistics.compensatedSum([m, m]).isFinite)
+        XCTAssertFalse(Statistics.compensatedSum([m, .infinity, -m]).isFinite)
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: [m, m, -m, -m, 1].map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "W", rowCount: 5, columns: [column])
+        let report = try SessionCommands.execute("LET K1=SUM(C1)\nSTATS C1;\nMEAN C2;\nSUMS C3.",
+                                                 workbook: Workbook(name: "W", sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(report.issue)
+        XCTAssertEqual(report.worksheet.constants?[1]?.value, 1)
+        XCTAssertEqual(report.worksheet.columns.first { $0.id == "C2" }?.values.first, .number(0.2))
+        XCTAssertEqual(report.worksheet.columns.first { $0.id == "C3" }?.values.first, .number(1))
+    }
+
+    func testRunsKeepTiesAtTheMeanAfterCancellation() throws {
+        let h = 0x1p55
+        let first = [-2, 3, -2, 2, 1, 2, -3, -3, -0.25, -3, -h, -1,
+                     -3, -3.5, -2, -2, 2, h, 1, 1, 2, 2, 3]
+        let result = try OneSampleNonparametrics.runs(first)
+        XCTAssertEqual(result.cutoff, -0.25)
+        XCTAssertEqual(result.above, 11)
+        XCTAssertEqual(result.observed, 6)
+        XCTAssertEqual(try XCTUnwrap(result.p), 0.0055938545431831795, accuracy: 1e-14)
+        let second = try OneSampleNonparametrics.runs([3, h, 0.5, -h, -1])
+        XCTAssertEqual(second.cutoff, 0.5)
+        XCTAssertEqual(second.above, 2)
+        let m = Double.greatestFiniteMagnitude, x = 0x1.ffffffffffffcp-1022
+        let tiny = try OneSampleNonparametrics.runs([m, m, -m, -m, x, 6 * x, 0])
+        XCTAssertEqual(tiny.cutoff, x)
+        XCTAssertEqual(tiny.above, 3)
+    }
+
+    func testRunsKeepDecisionsWhenDifferentScalesCancel() throws {
+        // The exact mean is negative, so zero starts its own run.
+        let tail: [Double] = [1, 1, 1, -1, -1, 1, 1, 1, 1, 1, 1, 1, -1, -1, -1, -1, 1, -1, -1, -1, -1, 0, -1]
+        for (high, low) in [(0x1p55, 0x1p-55), (1.0, Double.leastNonzeroMagnitude)] {
+            let data = [high, 1, -low, -1, -high] + tail
+            for sample in [data, Array(data.reversed())] {
+                let runs = try OneSampleNonparametrics.runs(sample)
+                XCTAssertEqual(runs.cutoff, -low / 28)
+                XCTAssertEqual(runs.above, 14)
+                XCTAssertEqual(runs.observed, 10)
+                XCTAssertEqual(try XCTUnwrap(runs.p), 0.054126576447470466, accuracy: 1e-14)
+                XCTAssertEqual(try OneSampleNonparametrics.runs(sample, cutoff: 0).observed, 8)
+            }
+        }
+        let max = Double.greatestFiniteMagnitude, u = Double.leastNonzeroMagnitude
+        let tiny = [max, max, -max, -max] + Array(repeating: -u, count: 10) + [0]
+        XCTAssertEqual(try Statistics.center(tiny), -u)
+        XCTAssertEqual(try OneSampleNonparametrics.runs(tiny).above, 3)
+    }
+
     func testRunsCompareWithUnroundedMeanAndExportSmallSampleCaution() throws {
         let shift = 1e16
         let data = [0.0, 2, 2, 2].map { $0 + shift }
@@ -94,6 +152,46 @@ final class OneSampleNonparametricsTests: XCTestCase {
         XCTAssertEqual(try SigmaProject.decode(project.encode()).runs.compactMap(\.oneSampleNonparametric), reports)
     }
 
+    func testSignIntervalsUseExactBinomialRanksAndPreserveZeroCrossings() throws {
+        let start = -1.125
+        for x in [start.nextDown, start, start.nextUp] {
+            let values = [x, 0.125, 0.125, 0.125]
+            let result = try MedianInterval.signIntervals(values, confidence: 0.5)
+            XCTAssertEqual(result.narrower?.confidence, 0.375)
+            XCTAssertEqual(result.wider?.confidence, 0.875)
+            XCTAssertEqual(result.interpolated.lower, (x - start) / 10)
+            XCTAssertEqual(result.interpolated.upper, 0.125)
+        }
+        let sorted = [0.0, 1, 2, 3]
+        XCTAssertEqual(try MedianInterval.signIntervals(sorted, confidence: 0.375).outerRank, 2)
+        XCTAssertEqual(try MedianInterval.signIntervals(sorted, confidence: 0.375.nextUp).outerRank, 1)
+        let long = (0..<51).map { Double($0) }
+        XCTAssertEqual(try MedianInterval.signIntervals(long, confidence: 0.4245969770872465.nextUp).outerRank, 23)
+        XCTAssertEqual(try MedianInterval.signIntervals(long, confidence: 0.4245969770872464).outerRank, 24)
+        let high = Double.greatestFiniteMagnitude
+        let interval = try MedianInterval.interpolated([high, high, high, high], confidence: 0.8)
+        XCTAssertEqual(interval.lower, high)
+        XCTAssertEqual(interval.upper, high)
+    }
+
+    func testMedianIntervalPreservesOppositeSignsInTheNormalApproximation() throws {
+        // Independent normal integrals at z = 15/√52 and 13/√52.
+        let values = Array(repeating: -3420245609288080.0, count: 19)
+            + Array(repeating: 3378805929606699.0, count: 33)
+        let scaled = values.map { $0 * 0x1p60 }
+        let lower = try MedianInterval.interpolated(scaled, confidence: 0.95)
+        let upper = try MedianInterval.interpolated(scaled.reversed().map { -$0 }, confidence: 0.95)
+        XCTAssertEqual(lower.lower, -21.9275787709634, accuracy: 1e-12)
+        XCTAssertEqual(upper.upper, -lower.lower)
+        let tiny = try MedianInterval.interpolated([-1e250, 0, 1], confidence: .leastNonzeroMagnitude)
+        XCTAssertEqual(tiny.lower, -3.2937709722749766e-74, accuracy: 1e-87)
+        let u = Double.leastNonzeroMagnitude
+        let half = try MedianInterval.interpolated([-5 * u, 2 * u, 2 * u], confidence: 15.0 / 38)
+        XCTAssertEqual(half.lower, -u)
+        let mirrored = try MedianInterval.interpolated([-2 * u, -2 * u, 5 * u], confidence: 15.0 / 38)
+        XCTAssertEqual(mirrored.upper, u)
+    }
+
     func testSignIntervalAndDistributionThresholdUseTotalSampleSize() throws {
         let steel = try workbook("StainlessSteelComposition").sheets[0].columns[0].numbers
         let ci = try OneSampleNonparametrics.median(steel, method: .sign, mode: .confidence(0.95))
@@ -118,6 +216,60 @@ final class OneSampleNonparametricsTests: XCTestCase {
         XCTAssertEqual([a.equal, b.equal, exact.missing], [1, 2, 1])
         XCTAssertEqual(a.p, 0.08543313315739454, accuracy: 1e-12)
         XCTAssertEqual(b.p, 0.0864762654936656, accuracy: 1e-12)
+    }
+
+    func testSignedRanksCompareUnroundedDistancesFromNull() throws {
+        for (center, step) in [(0.0, 2.0), (1e16, 2.0), (0.0, Double.leastNonzeroMagnitude), (1.0, Double.ulpOfOne)] {
+            let data = Array(repeating: center - step, count: 3) + Array(repeating: center + 2 * step, count: 7)
+            let result = try OneSampleNonparametrics.median(data + [nil, center], method: .wilcoxon,
+                                                             mode: .hypothesis(null: center, alternative: .twoSided))
+            guard case .signedRanks(let test) = result.outcome else { return XCTFail("Missing signed ranks") }
+            XCTAssertEqual(test.count, 10)
+            XCTAssertEqual(test.statistic, 49) // Positive ranks 4...10.
+            XCTAssertEqual(try XCTUnwrap(test.p), 0.032312911243244126, accuracy: 1e-14)
+        }
+        // Both absolute differences round to 1, but the positive one is smaller.
+        let result = try OneSampleNonparametrics.median([-1, 1], method: .wilcoxon,
+                                                         mode: .hypothesis(null: .leastNonzeroMagnitude, alternative: .less))
+        guard case .signedRanks(let test) = result.outcome else { return XCTFail("Missing signed ranks") }
+        XCTAssertEqual(test.statistic, 1)
+    }
+
+    func testWalshEstimateAndBoundsRoundOnlyAfterSelection() throws {
+        let t = Double.leastNonzeroMagnitude
+        for sign in [1.0, -1.0] {
+            let neighbor = sign * 1.0.nextUp
+            let estimate = try OneSampleNonparametrics.median([sign, neighbor, neighbor], method: .wilcoxon,
+                                                              mode: .confidence(0.95))
+            XCTAssertEqual(estimate.estimate, neighbor)
+            let data = Array(repeating: sign * t, count: 2) + Array(repeating: sign * 2 * t, count: 8)
+            let result = try OneSampleNonparametrics.median(data, method: .wilcoxon, mode: .confidence(0.95))
+            guard case .intervals(let rows) = result.outcome else { return XCTFail("Missing interval") }
+            XCTAssertEqual(rows[0].bounds.lower, sign * 2 * t)
+            XCTAssertEqual(rows[0].bounds.upper, sign * 2 * t)
+        }
+        let mixed = try OneSampleNonparametrics.median([-1, -1, t, Double.ulpOfOne / 2], method: .wilcoxon,
+                                                       mode: .confidence(0.95))
+        XCTAssertEqual(mixed.estimate, (-0.5).nextUp)
+        let max = Double.greatestFiniteMagnitude
+        let high = max.nextDown
+        let extreme = try OneSampleNonparametrics.median([high, high, t], method: .wilcoxon,
+                                                         mode: .confidence(0.95))
+        XCTAssertEqual(extreme.estimate, (0.75 * high).nextUp)
+        XCTAssertEqual(RankTests.midpoint(max, max), max)
+        XCTAssertEqual(RankTests.midpoint(-max, max), 0)
+    }
+
+    func testSignedRankIntervalResolvesCutoffOnBothSidesOfInteger() throws {
+        for (level, lo, hi) in [(0.7149505925973874, 0.0, 40.0),
+                                (0.7149505925973872, 9.5, 29.5),
+                                (0.40701990198257326, 19.0, 20.0),
+                                (0.4070199019825734, 9.5, 29.5)] {
+            let ci = try OneSampleNonparametrics.median([0, 19, 40], method: .wilcoxon, mode: .confidence(level))
+            guard case .intervals(let rows) = ci.outcome else { return XCTFail("Missing signed-rank interval") }
+            XCTAssertEqual(rows[0].bounds.lower, lo)
+            XCTAssertEqual(rows[0].bounds.upper, hi)
+        }
     }
 
     func testSignedRankPublishedIntervalAndCoincidentPairs() throws {

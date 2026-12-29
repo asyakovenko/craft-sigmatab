@@ -10,7 +10,7 @@ extension ControlCharts {
     static func subgroupReport(_ method: MeasurementMethod, dispersion: Dispersion, columns: [Column],
                                layout: SubgroupLayout, in sheet: Worksheet, settings: MeasurementSettings,
                                pooled: Bool, command: [String], title: String?,
-                               cancellation: () throws -> Void) throws -> AnalysisRun {
+                               monitoring: AssistantMonitoringCharts.Settings? = nil, cancellation: () throws -> Void) throws -> AnalysisRun {
         guard !columns.isEmpty, columns.allSatisfy({ $0.kind == .numeric }) else {
             throw SigmaError.invalid("Выберите числовые столбцы измерений.")
         }
@@ -59,6 +59,9 @@ extension ControlCharts {
         var options = ControlChartOptions(orderedTests: settings.tests, limitWidth: settings.width,
                                           historicalMean: settings.means.first ?? nil, historicalSigma: settings.sigmas.first ?? nil)
         options.testLengths = settings.testLengths
+        if monitoring != nil && options.tests.contains(7) {
+            options.testLengths[7] = min(15, max(12, Int((Double(subgroups.count) * 0.33).rounded())))
+        }
         let singletons: Bool
         switch layout {
         case .size(let size): singletons = size == 1
@@ -74,7 +77,7 @@ extension ControlCharts {
             let baseline = settings.estimation.map { selection in
                 data.enumerated().map { selection.uses($0.offset + 1) ? $0.element : nil }
             } ?? data
-            let (origin, center) = try location(observed, baseline: Statistics.observations(baseline),
+            let (origin, center, residual) = try location(observed, baseline: Statistics.observations(baseline),
                                                 historicalMean: options.historicalMean)
             let sigma = try options.historicalSigma ?? NormalCapabilityDispersion.movingEstimate(baseline,
                 method: settings.singletonEstimate, span: settings.span, correction: settings.unbiasSigma, cancellation: cancellation).sigma
@@ -84,11 +87,13 @@ extension ControlCharts {
                        limits: group.values.isEmpty ? nil : bounds, sd: sigma)
             }
             result = ControlChartResult(series: [series(.mean, samples, tests: settings.tests,
-                                                       testLengths: settings.testLengths, origin: origin)],
+                                                       testLengths: settings.testLengths, origin: origin,
+                                                       locationWidth: settings.width, centerResidual: residual)],
                                         observations: observed.count, missing: count - observed.count, sigma: sigma)
         } else {
             result = try self.subgroups(subgroups, cells: count * columns.count, dispersion: dispersion,
-                                       options: options, pooled: pooled, unbiasSigma: settings.unbiasSigma, estimation: settings.estimation)
+                                       options: options, pooled: pooled, unbiasSigma: settings.unbiasSigma, estimation: settings.estimation,
+                                        fixedMeanLimits: monitoring?.limits.first)
         }
         try cancellation()
         let charts = result.series.filter { method.kinds.contains($0.kind) }.map { series in

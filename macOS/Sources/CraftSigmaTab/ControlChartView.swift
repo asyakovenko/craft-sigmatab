@@ -41,7 +41,7 @@ struct ControlChartView: View {
         if stacked { centerLabel = "CL" }
         else {
             switch series.kind {
-            case .individuals: centerLabel = "X̄"
+            case .individuals: centerLabel = standardized ? "Z̄" : "X̄"
             case .movingRange: centerLabel = "MR̅"
             case .mean: centerLabel = "X̿"
             case .range: centerLabel = "R̅"
@@ -262,8 +262,9 @@ struct ControlChartView: View {
                 AxisMarks(values: .automatic(minimumStride: 1, desiredCount: 8)) { value in
                     AxisGridLine()
                     AxisTick()
-                    AxisValueLabel {
-                        if let index = value.as(Int.self) {
+                    if let index = value.as(Int.self) {
+                        let anchor: UnitPoint = index == start + 1 ? .topLeading : index == end ? .topTrailing : .top
+                        AxisValueLabel(anchor: anchor, collisionResolution: .greedy) {
                             let label = !hasSubgroups && series.points.indices.contains(index - 1) ? series.points[index - 1].label : nil
                             Text(label ?? index.formatted(.number.grouping(.never))).lineLimit(1)
                         }

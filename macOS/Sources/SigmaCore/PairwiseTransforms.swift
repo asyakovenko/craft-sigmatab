@@ -55,10 +55,7 @@ public enum PairwiseTransforms {
         case .averages:
             for j in left.indices {
                 for i in 0...j {
-                    let average = combine(left[i], left[j]) { a, b in
-                        let sum = a + b
-                        return sum.isFinite ? sum / 2 : RankTests.midpoint(a, b)
-                    }
+                    let average = combine(left[i], left[j], RankTests.midpoint)
                     try append(i, j, average)
                 }
             }

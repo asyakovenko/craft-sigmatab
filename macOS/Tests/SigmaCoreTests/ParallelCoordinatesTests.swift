@@ -83,6 +83,51 @@ final class ParallelCoordinatesTests: XCTestCase {
         }
     }
 
+    func testStandardizedAxesAndAreaRetainOrderAtLargeOffsets() throws {
+        let offsets: [[Double]] = [
+            [-4, 4, -10, -12, -2, -14, -14, -2, -12, -10, 4, -4, 0],
+            [16, -16, 6, 6, -16, 16, -12, 14, 18, 0, -2, 12, 4],
+            [-6, -2, -20, -18, 4, 4, -18, -20, -2, -6, 10, 4, 18]
+        ]
+        for shift in [1e16, -1e16] {
+            let columns = offsets.enumerated().map { index, values in
+                Column(id: "C\(index + 1)", name: "X\(index + 1)", kind: .numeric,
+                       values: values.map { .number(shift + $0) })
+            }
+            let sheet = Worksheet(id: 0, name: "Study", rowCount: offsets[0].count, columns: columns)
+            let output = try SessionCommands.execute("""
+                PARPLOT C1-C3;
+                  SCALE 2;
+                  STANDARD;
+                  SORT.
+                PARPLOT C1-C3;
+                  SCALE 2;
+                  SHARED;
+                  SORT.
+                ARGRAPH C1-C3;
+                  ORDER.
+                """, workbook: Workbook(name: "Study", sheets: [sheet]), sheetID: 0)
+            XCTAssertNil(output.issue)
+            XCTAssertEqual(output.reports.count, 3)
+            let expected = ["X3", "X2", "X1"]
+            for report in output.reports.prefix(2) {
+                let table = try XCTUnwrap(report.minitabTables?.first)
+                XCTAssertEqual(Array(table.headers.suffix(3)), expected)
+            }
+            let table = try XCTUnwrap(output.reports.first?.minitabTables?.first)
+            XCTAssertEqual(table.rows[0].suffix(3).compactMap(\.number), [shift - 24, shift - 16, shift - 16])
+            XCTAssertEqual(table.rows[1].suffix(3).compactMap(\.number), [shift + 18, shift + 26, shift + 6])
+            XCTAssertEqual(output.reports.last?.timeSeriesPlot?.series.map(\.name), expected)
+        }
+    }
+
+    func testIdenticalDistributionsKeepColumnOrderWhenRowsDiffer() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,Z\n-16,6,2\n12,-2,-2\n-16,2,6\n2,-16,-16\n-2,12,12\n6,-16,-16".utf8), name: "Study")
+        let output = try SessionCommands.execute("PARPLOT C1-C3;\nSCALE 2;\nSHARED;\nSORT.", workbook: book, sheetID: 0)
+        let table = try XCTUnwrap(output.reports.first?.minitabTables?.first)
+        XCTAssertEqual(Array(table.headers.suffix(3)), ["X", "Y", "Z"])
+    }
+
     func testStandardUnitsUseCommonZRangeAndSortByDeviation() throws {
         let book = try DelimitedWorkbook.read(Data("X,Y\n0,10\n1,10\n2,10\n3,50".utf8), name: "Profiles")
         let output = try SessionCommands.execute("PARP C1 C2;\nSCALE 2;\nSTANDARD;\nSORT.",

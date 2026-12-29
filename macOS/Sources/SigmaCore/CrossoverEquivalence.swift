@@ -32,8 +32,12 @@ public enum CrossoverEquivalence {
             (first: try TwoSampleEquivalence.Sample(label: sequence.label, observations: sequence.rows.map(\.first)),
              second: try TwoSampleEquivalence.Sample(label: sequence.label, observations: sequence.rows.map(\.second)))
         }
-        let used = try raw.map { pair in
-            logScale ? (first: try pair.first.logSample(), second: try pair.second.logSample()) : pair
+        let byTreatment = zip(raw, treatmentOrder).map { $0.1 ? ($0.0.first, $0.0.second) : ($0.0.second, $0.0.first) }
+        if logScale {
+            for pair in raw {
+                try pair.first.validateLogValues()
+                try pair.second.validateLogValues()
+            }
         }
         let refMean = zip(raw, treatmentOrder).reduce(0.0) { $0 + ($1.1 ? $1.0.second.mean : $1.0.first.mean) / 2 }
         guard !options.relative || refMean > 0 else {
@@ -55,11 +59,16 @@ public enum CrossoverEquivalence {
         func pooled(_ a: Double, _ b: Double) -> Double {
             hypot(a * sqrt((n1 - 1) / df), b * sqrt((n2 - 1) / df))
         }
-        let contrasts = try zip(used, treatmentOrder).map { pair, testFirst in
-            let values = zip(pair.first.values, pair.second.values).map { testFirst ? $0.0 - $0.1 : $0.1 - $0.0 }
-            return try TwoSampleEquivalence.Sample(label: pair.first.label, observations: values)
+        let origins = byTreatment.map { test, reference in logScale ? test.ratioOrigin(reference) : 1 }
+        let contrasts = try byTreatment.indices.map { index in
+            let (test, reference) = byTreatment[index]
+            return try test.pairedDifference(from: reference, label: test.label, logarithmic: logScale, origin: origins[index])
         }
-        let difference = contrasts[0].mean / 2 + contrasts[1].mean / 2
+        let offset = contrasts[0].mean / 2 + contrasts[1].mean / 2
+        func logContrast(at limit: Double) -> Double {
+            offset + TwoSampleEquivalence.Sample.logRatio(origins[0], limit, divisor: limit, factor: origins[1]) / 2
+        }
+        let difference = logScale ? logContrast(at: 1) : offset
         let pooledDifferences = pooled(contrasts[0].deviation, contrasts[1].deviation)
         let standardError = pooledDifferences * rootWeight
         guard standardError.isFinite, standardError > 0 || scale == .ratio else {
@@ -68,37 +77,23 @@ public enum CrossoverEquivalence {
         let critical = try StudentT.inverseSurvival(options.alpha, df: df)
         let estimate: Double
         let endpoints: (Double, Double)?
-        var ratioSE: (test: Double, reference: Double, correlation: Double)?
         let testMean = zip(raw, treatmentOrder).reduce(0.0) { $0 + ($1.1 ? $1.0.first.mean : $1.0.second.mean) / 2 }
         if scale == .ratio {
             guard refMean != 0 else { throw SigmaError.invalid("Для отношения среднее эталона должно отличаться от нуля.") }
             estimate = testMean / refMean
-            let byTreatment = zip(raw, treatmentOrder).map { $0.1 ? ($0.0.first, $0.0.second) : ($0.0.second, $0.0.first) }
             let testSD = pooled(byTreatment[0].0.deviation, byTreatment[1].0.deviation)
             let refSD = pooled(byTreatment[0].1.deviation, byTreatment[1].1.deviation)
             let testSE = testSD * rootWeight, referenceSE = refSD * rootWeight
-            var correlation = 0.0
-            if testSD > 0, refSD > 0 {
-                let divisor = sqrt(df)
-                for (test, reference) in byTreatment {
-                    for (a, b) in zip(test.values, reference.values) {
-                        correlation += ((a - test.mean) / divisor / testSD) * ((b - reference.mean) / divisor / refSD)
-                    }
-                }
-                correlation = min(1, max(-1, correlation))
-            }
-            ratioSE = (testSE, referenceSE, correlation)
-            // Express the Fieller quadratic on the scale of the reference mean.
-            let u = testSE / abs(refMean), v = referenceSE / abs(refMean)
-            let quadratic = 1 - pow(critical * v, 2)
-            let center = estimate - (critical * u) * (critical * v) * correlation
-            let radius = critical * hypot(u * sqrt(max(0, quadratic) * (1 - correlation * correlation)), estimate * v - u * correlation)
-            endpoints = refMean > critical * referenceSE && testMean > critical * testSE && quadratic > 0 && radius.isFinite
-                ? ((center - radius) / quadratic, (center + radius) / quadratic) : nil
+            endpoints = testMean > critical * testSE
+                ? try TwoSampleEquivalence.pairedInterval(byTreatment, estimate: estimate, referenceMean: refMean,
+                    referenceSE: referenceSE, rootWeight: rootWeight, df: df, critical: critical) : nil
         } else {
             let margin = critical * standardError
-            estimate = logScale ? exp(difference) : difference
-            endpoints = logScale ? (exp(difference - margin), exp(difference + margin)) : (difference - margin, difference + margin)
+            estimate = logScale ? TwoSampleEquivalence.Sample.ratioEstimate(difference, contrast: logContrast) : difference
+            endpoints = logScale
+                ? (TwoSampleEquivalence.Sample.ratioEstimate(difference, margin: -margin, contrast: logContrast),
+                   TwoSampleEquivalence.Sample.ratioEstimate(difference, margin: margin, contrast: logContrast))
+                : (difference - margin, difference + margin)
         }
         guard estimate.isFinite else { throw Statistics.rangeError }
         var ciLow = lower.flatMap { _ in endpoints?.0 }.flatMap { $0.isFinite ? $0 : nil }
@@ -114,12 +109,13 @@ public enum CrossoverEquivalence {
         for (isLower, limit) in [(true, lower), (false, upper)] {
             guard let limit else { continue }
             let t: Double
-            if let se = ratioSE {
-                let contrastSE = hypot(limit * se.reference - se.test * se.correlation,
-                                       se.test * sqrt(1 - se.correlation * se.correlation))
-                t = (refMean > 0 ? 1 : -1) * (testMean - limit * refMean) / contrastSE
+            if scale == .ratio {
+                let (contrast, deltas) = try TwoSampleEquivalence.ratioContrasts(byTreatment, at: limit)
+                let contrastSE = pooled(deltas[0].deviation, deltas[1].deviation) * rootWeight
+                t = (refMean > 0 ? 1 : -1) * contrast / contrastSE
             } else {
-                t = (difference - (logScale ? log(limit) : limit)) / standardError
+                let distance = logScale ? logContrast(at: limit) : difference - limit
+                t = distance / standardError
             }
             guard t.isFinite else { throw Statistics.rangeError }
             let p = try StudentT.survival(isLower ? t : -t, df: df)
@@ -156,12 +152,21 @@ public enum CrossoverEquivalence {
                                 rows: [[.number(pooledDifferences / (2 * sqrt(2)))]]))
         }
         if effects || defaults {
-            let totals = try used.map { pair in
-                try TwoSampleEquivalence.Sample(label: pair.first.label, observations: zip(pair.first.values, pair.second.values).map { $0.0 + $0.1 })
+            // Center log products within each sequence before pooling their spread.
+            let origin = raw[0].first.mean
+            let totals = try raw.map { pair in
+                let sums = zip(pair.first.values, pair.second.values).map { x, y in
+                    logScale ? TwoSampleEquivalence.Sample.logRatio(x, pair.first.values[0],
+                        divisor: pair.second.values[0], factor: y) : (x - origin) + (y - origin)
+                }
+                return try TwoSampleEquivalence.Sample(label: pair.first.label, observations: sums)
             }
             let direction = order == 2 ? 1.0 : -1.0
-            let carryover = direction * (totals[0].mean - totals[1].mean)
-            let period = direction * (contrasts[1].mean - contrasts[0].mean) / 2
+            let totalShift = logScale ? TwoSampleEquivalence.Sample.logRatio(raw[0].first.values[0],
+                raw[1].first.values[0], divisor: raw[1].second.values[0], factor: raw[0].second.values[0]) : 0
+            let carryover = direction * (totals[0].contrast(with: totals[1]) + totalShift)
+            let periodShift = logScale ? TwoSampleEquivalence.Sample.logRatio(origins[1], origins[0]) : 0
+            let period = direction * (contrasts[1].contrast(with: contrasts[0]) + periodShift) / 2
             // Estimates for the effects table use a two-sided interval.
             let effectCritical = try StudentT.inverseSurvival(options.alpha / 2, df: df)
             let rows = try [("Перенос", carryover, pooled(totals[0].deviation, totals[1].deviation) * rootWeight * 2),

@@ -139,6 +139,60 @@ final class RankTestsTests: XCTestCase {
         XCTAssertThrowsError(try RankTests.kruskalWallis(column("Y", Array(repeating: 2, count: 10)), factor: groups))
     }
 
+    func testMannWhitneyRetainsLowPartsOfCentralDifferences() throws {
+        for power in [0x1p53, 0x1p60, 0x1p500] {
+            let a = column("A", [-power, power])
+            let b = column("B", [1, 2])
+            // The central differences are -power-1 and power-2.
+            XCTAssertEqual(try RankTests.mannWhitney(a, b).shift?.estimate, -1.5)
+            XCTAssertEqual(try RankTests.mannWhitney(b, a).shift?.estimate, 1.5)
+        }
+        let tiny = Double.leastNonzeroMagnitude
+        let wide = column("A", [-0x1p1023, 0x1p1023])
+        XCTAssertEqual(try RankTests.mannWhitney(wide, column("B", [tiny, 2 * tiny])).shift?.estimate, -2 * tiny)
+    }
+
+    func testMannWhitneyUsesSmallTailForTwoSidedInterval() throws {
+        let a = column("A", (0..<64).map { Double($0) })
+        let b = column("B", (0..<64).map { Double($0) / 2 + 0.25 })
+        let level = Double(1).nextDown
+        let result = try RankTests.mannWhitney(a, b, confidence: level)
+        XCTAssertEqual(result.shift?.lower, -14.75)
+        XCTAssertEqual(result.shift?.upper, 45.75)
+    }
+
+    func testMannWhitneyOnlyRequiresReportedDifferencesToFit() throws {
+        let tail = (1...11).map { Double($0) }
+        let a = column("A", ([-0x1p1023] + tail).map(Optional.some))
+        let b = column("B", ([0x1p1023] + tail).map(Optional.some))
+        let shift = try XCTUnwrap(RankTests.mannWhitney(a, b).shift)
+        XCTAssertEqual(shift.estimate, -1)
+        XCTAssertEqual(shift.lower, -6)
+        XCTAssertEqual(shift.upper, 2)
+        let x = column("A", [-0x1p1023, 0]), y = column("B", [0, 0x1p1023])
+        XCTAssertThrowsError(try RankTests.mannWhitney(x, y))
+        let oneSided = try XCTUnwrap(RankTests.mannWhitney(x, y, alternative: .less).shift)
+        XCTAssertNil(oneSided.lower)
+        XCTAssertEqual(oneSided.upper, 0)
+        XCTAssertEqual(oneSided.estimate, -0x1p1023)
+    }
+
+    func testMannWhitneySelectsTheCoveredRankWhenCutoffRoundsUp() throws {
+        let a = column("A", [1.5, 4]), b = column("B", [1, 2])
+        let level = 0.6507323208483307
+        XCTAssertEqual(try RankTests.mannWhitney(a, b, confidence: level, alternative: .greater).shift?.lower, -0.5)
+        XCTAssertEqual(try RankTests.mannWhitney(a, b, confidence: level.nextDown, alternative: .greater).shift?.lower, 0.5)
+        let x = column("X", [2.5, 10]), y = column("Y", [0, 1, 2, 3])
+        XCTAssertEqual(try RankTests.mannWhitney(x, y, confidence: 0.7528400267880929).shift?.lower, -0.5)
+
+        // At rank 65,503,353 the actual coverage is 0.949999999999999544...
+        let wide = column("X", (0..<2483).map { Double($0 * 65536) })
+        let narrow = column("Y", (0..<54016).map { Double($0) })
+        let shift = try XCTUnwrap(RankTests.mannWhitney(wide, narrow).shift)
+        XCTAssertEqual(shift.lower, 79411576)
+        XCTAssertEqual(shift.upper, 83194761)
+    }
+
     func testPairDifferenceSelectionKeepsFloatingPointEndpoints() throws {
         let a = [-2.0, Double.leastNonzeroMagnitude, 4, 1e150]
         let b = [-2.0, 1.0, 12, 1e149]
@@ -147,6 +201,33 @@ final class RankTestsTests: XCTestCase {
         XCTAssertEqual(result.shift?.estimate, (differences[7] + differences[8]) / 2)
         XCTAssertEqual(result.shift?.lower, differences[1])
         XCTAssertEqual(result.shift?.upper, differences[14])
+    }
+
+    func testGammaAtLargeShapeAndAtSmallDecisionMargins() throws {
+        // Direct integration of the standardized gamma density on each side.
+        for (shape, x, lower, reference) in [
+            (10_000.0, 10_000.0, false, 0.4986701916600448),
+            (1_999_999.0, 1_999_999.0, false, 0.49990596837897283),
+            (1e8, 99920000.0, true, 6.115699832192785e-16),
+            (1e12, 1000036000000.0, false, 4.248178780784348e-284),
+            (1e15, 999999841886117.0, true, 2.866511961616134e-7),
+            (1e15, 1000000094868329.8, false, 0.0013498984130716964)
+        ] {
+            let pair = try ChiSquare.gammaTails(x, shape: shape)
+            XCTAssertEqual((lower ? pair.lower : pair.upper) / reference, 1, accuracy: 1e-11)
+            XCTAssertEqual(pair.lower + pair.upper, 1, accuracy: 1e-15)
+        }
+        XCTAssertEqual(try ChiSquare.gammaTails(6629, shape: 10000).lower, Double.leastNonzeroMagnitude)
+        XCTAssertEqual(try ChiSquare.gammaTails(14355, shape: 10000).upper, Double.leastNonzeroMagnitude)
+        // The unrounded upper tail is 0.05000000000000000887293217642.
+        let boundary = try ChiSquare.gammaTails(13099.078856442198, shape: 12911.608571824543)
+        XCTAssertGreaterThanOrEqual(boundary.upper, 0.05)
+        let twoSided = try ChiSquare.gammaTails(15255.103323979281, shape: 15014)
+        XCTAssertLessThan(2 * twoSided.upper, 0.05)
+        // Positive gamma series with 73-digit decimal arithmetic.
+        XCTAssertGreaterThan(try ChiSquare.survival(233.99426889232492, df: 200), 0.05)
+        XCTAssertLessThan(try ChiSquare.survival(2105.1542361646412, df: 2000), 0.05)
+        XCTAssertGreaterThan(try ChiSquare.survival(20328.087374787908, df: 19998), 0.05)
     }
 
     func testChiSquareAcrossDegreesAndTails() throws {

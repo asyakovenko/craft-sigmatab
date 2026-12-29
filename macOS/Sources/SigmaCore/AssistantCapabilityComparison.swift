@@ -43,9 +43,7 @@ public enum AssistantCapabilityComparison {
         let layouts = try inputs.map { try NormalCapabilityDispersion.layout($0.columns, grouping: $0.grouping) }
         let data = layouts.map(\.data)
         let raw = data.map { $0.compactMap { $0 } }
-        let sigma = try zip(raw, [first, second]).map { values, fit in
-            sqrt(try Statistics.sampleVariance(values, center: fit.sampleMean))
-        }
+        let sigma = try raw.map { try Statistics.meanAndDeviation($0).deviation }
         let expected = [first, second].map { $0.overall?.expected.total }
         let ppm = expected.map { $0.map { $0 * 1_000_000 } }
         let rows = [
@@ -60,17 +58,8 @@ public enum AssistantCapabilityComparison {
             row("λ Бокса — Кокса", first.lambda, second.lambda)
         ]
         let mean = try? Statistics.twoSample(data[0], data[1])
-        var varianceOptions = TwoVariances.Options()
-        varianceOptions.standardDeviation = true
-        varianceOptions.hypothesis = .init(value: 1, usesStandardDeviation: true)
-        varianceOptions.alternative = .greater
-        varianceOptions.tables = [.test]
-        let samples = zip(stages, zip(raw, sigma)).map { stage, sample in
-            OneVariance.Sample(label: stage, count: sample.0.count, variance: sample.1 * sample.1, observations: sample.0)
-        }
-        let bonett = try? TwoVariances.report(samples[0], samples[1], options: varianceOptions, sheet: sheet,
-                                              columns: [], valueAxis: "Измерение", command: [])
-            .minitabTables?.first?.rows.first { $0.first == .text("Бонетт") }?.last?.number
+        let bonett = try TwoVariances.bonettProbability(raw[0], raw[1], deviations: (sigma[0], sigma[1]),
+                                                       alternative: .greater)
         var metrics: [AnalysisMetric] = []
         if let first = ppm[0], let second = ppm[1] { metrics = reduction("Снижение PPM, %", first, second) }
         let charts = try zip(zip([first, second], layouts), raw).map { stage, data in

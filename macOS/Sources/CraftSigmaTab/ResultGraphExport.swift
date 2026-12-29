@@ -440,6 +440,7 @@ enum ResultGraphExport {
 
     static func controlChart(_ series: ControlChartSeries, lines: [String]) throws -> Data {
         try render(ControlChartView(series: series, accent: .accentColor, interactive: false,
+                                    standardized: ControlChartTables.isShortRun(lines),
                                     lineStyles: ControlLineStyles(lines: lines)))
     }
 
