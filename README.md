@@ -29,6 +29,12 @@ Craft SigmaTab помогает исследовать данные, сравн�
 
 ![Линейная регрессия длительности цикла и пробега](docs/screenshots/regression.webp)
 
+### Практические примеры
+
+- [Гистограмма распределения](https://zerotoone.ru/kak-chitat-gistogrammu/#praktika-rejsy) — как найти длинные рейсы и какие записи проверить.
+- [Диаграмма размаха](https://zerotoone.ru/diagramma-razmaha-samosvalov/#praktika-rejsy) — как сравнить длительность рейсов в сопоставимых группах.
+- [Регрессионный анализ](https://zerotoone.ru/regressionnyj-analiz-rejsov/#praktika-rejsy) — как связать расстояние с длительностью и разобрать рейсы, которые отличаются от расчёта.
+
 ## Скачать и установить
 
 Предварительный выпуск рассчитан на **macOS 14 или новее и Mac с Apple Silicon**. Скачайте образ `.dmg` со [страницы релизов](https://gitverse.ru/ayakovenko/craft-sigmatab/releases), откройте его и перетащите Craft SigmaTab в «Программы».
