@@ -78,9 +78,17 @@ public enum AssistantHypothesis {
                 throw SigmaError.invalid("Укажите разные столбцы и числовые наблюдения.")
             }
             let samples: [NamedSample]
-            if let factor {
+            if let factor, kind == .twoT || kind == .twoSD {
+                let groups = try columns[0].testSamples(groupedBy: factor, cancellation: cancellation)
+                samples = groups.map { (factor.displayText(for: $0.level), $0.values) }
+            } else if let factor {
                 let samplesAndMissing = try OneWayANOVA.factorSamples(columns[0], factor: factor)
                 samples = samplesAndMissing.0.map { (factor.displayText(for: $0.level), $0.values.map(Optional.some)) }
+            } else if kind == .pairedT, columns.count == 2 {
+                let (first, second) = columns[0].pairedSampleNumbers(with: columns[1])
+                samples = [(columns[0].name, first), (columns[1].name, second)]
+            } else if kind == .oneT || kind == .twoT || kind == .oneSD || kind == .twoSD {
+                samples = columns.map { ($0.name, $0.sampleNumbers) }
             } else {
                 samples = columns.map { ($0.name, $0.numbers) }
             }
@@ -272,8 +280,11 @@ public enum AssistantHypothesis {
         try cancellation()
         run.title = kind.reportTitle
         run.minitabCommandLines = lines
-        let conclusion = p.map { $0 <= options.alpha ? "Нулевая гипотеза отклонена" : "Недостаточно данных для отклонения нулевой гипотезы" }
-            ?? "p-value недоступно для этих данных"
+        let tTest = kind == .oneT || kind == .pairedT || kind == .twoT
+        let conclusion = p.map { probability in
+            let reject = tTest ? probability < options.alpha : probability <= options.alpha
+            return reject ? "Нулевая гипотеза отклонена" : "Недостаточно данных для отклонения нулевой гипотезы"
+        } ?? "p-value недоступно для этих данных"
         var tables = [MinitabProjectTable(section: nil, title: "Итог проверки", headers: ["α", "p-value", "Вывод"],
                                            rows: [[.number(options.alpha), cell(p), .text(conclusion)]])]
         tables += run.minitabTables ?? []

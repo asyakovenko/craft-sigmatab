@@ -114,6 +114,7 @@ extension LinearRegression {
     static func select(_ options: Selection, design: RegressionDesign, columns: [[Double]], rhs: [Double],
                        total: Double, weights: [Double]?, roots: [Double], validation: ValidationPartition?, responseScale: Double,
                        refinedFit: ([Int], [Int]?, QRFactor) throws -> Double?,
+                       refinedErrors: ([Int], [Int]?, QRFactor, [Int]) throws -> [Double]?,
                        refinedSSE: ([Int], [Int]?, [[Double]], [Double], Double) throws -> Double,
                        boundary: ([Int], [Int], [Int]?) throws -> Double?,
                        details: ([Int], [Int]?, Double, Int, Double) throws -> [SelectionReport.Coefficient],
@@ -249,7 +250,8 @@ extension LinearRegression {
             func testError(_ fit: Fit, _ rows: [Int]) throws -> ValidationError {
                 let selected = fit.indices.map { x[$0] }
                 let factor = try qrFactor(selected, rhs: y, cancellation: cancellation)
-                var beta = Array(repeating: 0.0, count: selected.count)
+                let adjusted = try refinedErrors(fit.indices, training, factor, rows)
+                var beta = Array(repeating: 0.0, count: adjusted == nil ? selected.count : 0)
                 for i in beta.indices.reversed() {
                     let contribution = ((i + 1)..<beta.count).reduce(0.0) { $0 + factor.columns[$1][i] * beta[$1] }
                     beta[i] = (factor.rhs[i] - contribution) / factor.columns[i][i]
@@ -257,8 +259,9 @@ extension LinearRegression {
                 var sse = 0.0, mad = 0.0
                 for (index, row) in rows.enumerated() {
                     if index.isMultiple(of: 256) { try cancellation() }
-                    let prediction = zip(fit.indices, beta).reduce(0.0) { $0 + columns[$1.0][row] * $1.1 }
-                    let error = rhs[row] - prediction
+                    let error = adjusted?[index] ?? (rhs[row] - zip(fit.indices, beta).reduce(0.0) {
+                        $0 + columns[$1.0][row] * $1.1
+                    })
                     sse += error * error
                     mad += (abs(error) / validationMass) * (roots[row] / weightScale) / weightScale
                 }

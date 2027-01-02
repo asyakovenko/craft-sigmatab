@@ -44,6 +44,38 @@ final class AssistantMonitoringChartsTests: XCTestCase {
         }
     }
 
+    func testMonitoringRetainsAttributeSignalsAndCountsOnReopen() throws {
+        func check(_ command: String, counts: [Double], sizes: [Double],
+                   first: [Int], second: [Int]) throws {
+            let columns = [counts, sizes].enumerated().map { index, values in
+                Column(id: "C\(index + 1)", name: "Data \(index + 1)", kind: .numeric, values: values.map(Cell.number))
+            }
+            let sheet = Worksheet(id: 1, name: "Events", rowCount: counts.count, columns: columns)
+            let book = Workbook(name: sheet.name, sheets: [sheet])
+            let result = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+            XCTAssertNil(result.issue)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let restored = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(project, restored)
+            let report = try XCTUnwrap(restored.runs.first)
+            let chart = try XCTUnwrap(report.controlCharts?.first)
+            XCTAssertEqual(chart.points.filter { $0.tests.contains(1) }.map(\.index), first, command)
+            XCTAssertEqual(chart.points.filter { $0.tests.contains(2) }.map(\.index), second, command)
+            XCTAssertEqual(report.minitabTables?.first?.rows.first?[1].number, Double(Set(first + second).count))
+        }
+        let x = (0..<30).map { Double(100_000_000 + $0) }
+        let n = x.map { 3 * $0 + 1 }
+        let run = Array(9...15) + Array(24...30)
+        for verb in ["XPCHART", "XUCHART"] {
+            try check("\(verb) C1 C2.", counts: x, sizes: n, first: [], second: run)
+            try check("\(verb) C1 C2;\nLANEY.", counts: x, sizes: n,
+                      first: Array(1...12) + Array(19...30), second: run)
+            // The nearest binary64 to 1/3 is just below the exact ratio.
+            try check("\(verb) C1 C2;\nFCLIMITS 0 0.125 0.3333333333333333.",
+                      counts: [1, 2, 1], sizes: [3, 6, 4], first: [1, 2], second: [])
+        }
+    }
+
     func testKnownLimitsOmitLaneyAndBoxCoxThroughSession() throws {
         let measurements = [10.0, 11, 12, 30, 11, 12, 10, 12, 11, 13, 11, 12]
         let counts = [10.0, 1, 2, 4, 2, 3, 1, 4, 2, 3, 1, 2]

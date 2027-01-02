@@ -2,6 +2,148 @@ import XCTest
 @testable import SigmaCore
 
 final class CapabilitySixpackTests: XCTestCase {
+    func testSixpackBoxCoxKeepsCloseReadingsForSignalsAndSpread() throws {
+        for (x, power) in [(1e-12, 0.0), (1.0, 0.5), (10.0, 0.0), (1e12, 0.0), (1e12, 0.5), (1e12, 1.0)] {
+            for size in [1, 3] {
+                let offsets = size == 1 ? [-1, 0, 1, 0, -1, 0, 1, 0, -1, 0, 1, 8] : [-1, 0, 1, -1, 0, 1, -1, 0, 1, 5, 6, 7]
+                let values = offsets.map { x + Double($0) * x.ulp }
+                let column = Column(id: "C1", name: "Readings", kind: .numeric, values: values.map(Cell.number))
+                let sheet = Worksheet(id: 1, name: "BoxCox", rowCount: values.count, columns: [column])
+                let output = try SessionCommands.execute("""
+                    SIXPACK C1 \(size);
+                      LSPEC \(x - 20 * x.ulp);
+                      USPEC \(x + 20 * x.ulp);
+                      BOXCOX \(power);
+                      \(size == 1 ? "AMR;\n  CCAMR" : "POOLED;\n  CCSPOOLED");
+                      TEST 1.
+                    """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+                let detail = "x=\(x), λ=\(power), size=\(size)"
+                XCTAssertNil(output.issue, detail)
+                let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+                let restored = try SigmaProject.decode(project.encode())
+                XCTAssertEqual(restored, project)
+                let fit = try XCTUnwrap(restored.runs.first?.normalCapability)
+                let diagnostics = try XCTUnwrap(fit.sixpack)
+                let location = try XCTUnwrap(diagnostics.charts.first)
+                let spread = try XCTUnwrap(diagnostics.charts.last)
+                XCTAssertEqual(location.signals.map(\.index), size == 1 ? [12] : [4], detail)
+                XCTAssertEqual(spread.signals.map(\.index), size == 1 ? [12] : [], detail)
+                // Across a few ULPs the derivative predicts the range to better than 1e-12.
+                let step = x.ulp * (power == 0 ? 1 / x : power * pow(x, power - 1))
+                let first = try XCTUnwrap(spread.points.first { $0.value != nil })
+                XCTAssertEqual(try XCTUnwrap(first.value) / step, size == 1 ? 1 : 2, accuracy: 1e-12, detail)
+                let sigma = try XCTUnwrap(fit.within?.sigma)
+                XCTAssertEqual(try XCTUnwrap(first.limits?.center) / sigma,
+                               size == 1 ? 1.128 : 1.693, accuracy: 1e-12, detail)
+                // Anderson–Darling on the unrounded offsets, using the sample standard deviation.
+                XCTAssertEqual(diagnostics.probability.test.statistic,
+                               size == 1 ? 1.892780684036147 : 1.1073320296387834, accuracy: 1e-12, detail)
+                let center = TimeSeriesBoxCox.transforms(x, lambda: power)
+                XCTAssertEqual(diagnostics.probability.mean, center, accuracy: 2 * step + center.ulp, detail)
+                XCTAssertEqual(try XCTUnwrap(location.points.first?.value), center, accuracy: 2 * step + center.ulp, detail)
+                XCTAssertEqual(diagnostics.recent?.last?.values,
+                               values.suffix(size).map { TimeSeriesBoxCox.transforms($0, lambda: power) }, detail)
+            }
+        }
+    }
+
+    func testBetweenWithinSixpackPreservesLogDifferencesWhenDisplayValuesCoincide() throws {
+        let x = 1e-12
+        let offsets = [-1, 0, 1, -1, 0, 1, -1, 0, 1, 5, 6, 7]
+        let column = Column(id: "C1", name: "Readings", kind: .numeric,
+                            values: offsets.map { .number(x + Double($0) * x.ulp) })
+        let sheet = Worksheet(id: 1, name: "BetweenWithin", rowCount: offsets.count, columns: [column])
+        let output = try SessionCommands.execute("""
+            BWSIXPAC C1 3;
+              LSPEC \(0.75 * x);
+              USPEC \(1.25 * x);
+              BOXCOX 0;
+              POOLED;
+              CCSPOOLED;
+              TEST 1.
+            """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(output.issue)
+        let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+        let saved = try SigmaProject.decode(project.encode())
+        let plot = try XCTUnwrap(saved.runs.first?.normalCapability?.sixpack)
+        XCTAssertEqual(plot.charts.map(\.kind), [.individuals, .movingRange, .range])
+        let step = x.ulp / x
+        XCTAssertEqual(try XCTUnwrap(plot.charts[0].points.first?.value), log(x), accuracy: log(x).ulp)
+        XCTAssertEqual(try XCTUnwrap(plot.charts[1].points.last?.value) / step, 6, accuracy: 1e-12)
+        XCTAssertEqual(try XCTUnwrap(plot.charts[2].points.first?.value) / step, 2, accuracy: 1e-12)
+        XCTAssertEqual(plot.probability.test.statistic, 1.1073320296387834, accuracy: 1e-12)
+    }
+
+    func testSixpackMeasuresSpreadLocallyInSeparatedClusters() throws {
+        for (x, power) in [(1e12, 0.0), (1.0, 0.5), (10.0, -1.0), (10.0, 2.0)] {
+            let origins = [x, 2 * x, x, 2 * x]
+            let data = origins.flatMap { [$0 - $0.ulp, $0, $0 + $0.ulp] }
+            let column = Column(id: "C1", name: "Readings", kind: .numeric, values: data.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "Clusters", rowCount: data.count, columns: [column])
+            let workbook = Workbook(name: sheet.name, sheets: [sheet])
+            let steps = origins.map { a in
+                a.ulp * (power == 0 ? 1 / a : abs(power) * pow(a, power - 1))
+            }
+            // The pooled sample SD of four triplets is the RMS of their steps.
+            let sigma = hypot(steps[0], steps[1]) / sqrt(2) / (35 * sqrt(Double.pi) / 64)
+            for size in [1, 3] {
+                let output = try SessionCommands.execute("""
+                    SIXPACK C1 \(size);
+                      LSPEC \(0.75 * x);
+                      USPEC \(2.25 * x);
+                      BOXCOX \(power);
+                      \(size == 1 ? "MMR;\n  CCMMR" : "POOLED;\n  CCSPOOLED");
+                      TEST 1.
+                    """, workbook: workbook, sheetID: 1)
+                let detail = "x=\(x), λ=\(power), size=\(size)"
+                XCTAssertNil(output.issue, detail)
+                guard output.issue == nil else { continue }
+                let fit = try XCTUnwrap(output.reports.first?.normalCapability)
+                let spread = try XCTUnwrap(fit.sixpack?.charts.last)
+                if size == 1 {
+                    XCTAssertEqual(spread.signals.map(\.index), [4, 7, 10], detail)
+                    for i in steps.indices {
+                        XCTAssertEqual(try XCTUnwrap(spread.points[3 * i + 1].value) / steps[i], 1, accuracy: 1e-12, detail)
+                    }
+                } else {
+                    XCTAssertEqual(try XCTUnwrap(fit.within?.sigma) / sigma, 1, accuracy: 1e-12, detail)
+                    XCTAssertEqual(try XCTUnwrap(spread.points.first?.limits?.center) / sigma, 1.693, accuracy: 1e-12, detail)
+                    for i in steps.indices {
+                        XCTAssertEqual(try XCTUnwrap(spread.points[i].value) / steps[i], 2, accuracy: 1e-12, detail)
+                    }
+                }
+            }
+        }
+    }
+
+    func testMovingRangesUseOneReadingPerLabelAndKeepEmptyGroups() throws {
+        let v = Column(id: "C1", name: "Value", kind: .numeric,
+                       values: [.number(2), .number(4), .missing, .number(16), .number(32), .missing, .number(64), .number(128)])
+        let ids = Column(id: "C2", name: "Lot", kind: .numeric, values: [1, 2, 2, 3, 4, 5, 6, 7].map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "Lot", rowCount: 8, columns: [v, ids])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        // The extra missing cell in lot 2 does not split a moving range. Empty lot 5 does.
+        for logScale in [false, true] {
+            let settings = " C1 C2;\nLSPEC 1;\nUSPEC 256;\nAMR" + (logScale ? ";\nBOXCOX 0." : ".")
+            let expected = logScale ? [1.0, 2, 1, 1].map { $0 * log(2.0) } : [2, 12, 16, 64]
+            let sigma = expected.reduce(0, +) / 4 / 1.128
+            let result = try SessionCommands.execute("CAPA" + settings, workbook: workbook, sheetID: 1)
+            let fit = try XCTUnwrap(result.reports.first?.normalCapability)
+            XCTAssertEqual(fit.missing, 2)
+            let actual = try XCTUnwrap(fit.within?.sigma)
+            XCTAssertEqual(actual, sigma, accuracy: 1e-12)
+            let charts = try SessionCommands.execute("SIXPACK" + settings, workbook: workbook, sheetID: 1)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: charts.workbook, runs: charts.reports).encode())
+            let mr = try XCTUnwrap(saved.runs.first?.normalCapability?.sixpack?.charts.last)
+            XCTAssertEqual(mr.points.count, 7)
+            let observed = mr.points.filter { $0.value != nil }
+            XCTAssertEqual(observed.map(\.index), [2, 3, 4, 7])
+            for (point, range) in zip(observed, expected) {
+                XCTAssertEqual(try XCTUnwrap(point.value), range, accuracy: 1e-12)
+            }
+        }
+    }
+
     func testSixpackSignalsBeforeRoundingToWorksheetUnits() throws {
         for origin in [0.0, 0x1p53, -0x1p53] {
             for size in [1, 4] {

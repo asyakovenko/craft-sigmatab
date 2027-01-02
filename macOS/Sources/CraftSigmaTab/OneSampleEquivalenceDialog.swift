@@ -352,7 +352,9 @@ struct EquivalenceIntervalView: View {
                 ForEach(Array([plot.lowerLimit, plot.upperLimit].compactMap { $0 }.enumerated()), id: \.offset) { _, limit in
                     RuleMark(x: .value("Граница эквивалентности", limit))
                         .lineStyle(.init(lineWidth: 1.5, dash: [4, 4])).foregroundStyle(Color.orange)
-                        .annotation(position: .top) { Text(format(limit)).font(.caption2).foregroundStyle(.secondary) }
+                        .annotation(position: .top, alignment: limit == plot.lowerLimit ? .leading : .trailing) {
+                            Text(format(limit)).font(.caption2).foregroundStyle(.secondary)
+                        }
                 }
                 RuleMark(xStart: .value("Нижняя граница", plot.lower ?? range.lowerBound),
                          xEnd: .value("Верхняя граница", plot.upper ?? range.upperBound), y: .value("Интервал", 0.5))
@@ -365,9 +367,13 @@ struct EquivalenceIntervalView: View {
             .frame(height: 140).padding(.top, 12)
             .accessibilityLabel("\(plot.isRatio ? "Отношение" : "Разность") \(format(plot.difference)); интервал \(level) \(bound)")
             Text("\(level) ДИ  \(bound) · \(plot.decision)").font(.callout).textSelection(.enabled)
+            if (plot.lower != nil && plot.lower == plot.lowerLimit) || (plot.upper != nil && plot.upper == plot.upperLimit) {
+                Text("При отображаемой точности граница ДИ совпадает с пределом. Решение принято по p до округления.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         .frame(maxWidth: 570, alignment: .leading)
     }
 
-    private func format(_ value: Double) -> String { value.formatted(.number.precision(.significantDigits(1...7))) }
+    private func format(_ value: Double) -> String { AnalysisMetric.reportText(value, precise: true) }
 }

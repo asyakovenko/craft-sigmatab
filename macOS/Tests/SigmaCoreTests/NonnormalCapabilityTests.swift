@@ -2,6 +2,221 @@ import XCTest
 @testable import SigmaCore
 
 final class NonnormalCapabilityTests: XCTestCase {
+    func testSixpackMeanSignalsUseUnroundedGrandMean() throws {
+        let x = 1e12
+        let offsets = [3, -1, 3, -2, -2, -2, 0, 3, -1, -3, 1, -2, 5, 2, 5]
+        let column = Column(id: "C1", name: "X", kind: .numeric,
+                            values: offsets.map { .number(x + Double($0) * x.ulp) })
+        let sheet = Worksheet(id: 1, name: "Groups", rowCount: offsets.count, columns: [column])
+        // In ulps the grand mean is 9/15. R-bar puts the UCL below 4,
+        // whereas S-bar puts the LCL below -2. Neither limit is an integer.
+        for chart in ["CCRBAR", "CCSSBAR"] {
+            let output = try SessionCommands.execute("NNSIXPACK C1 3;\nLNORMAL;\nLSPEC \(x);\nBIASED;\n\(chart).",
+                                                     workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: output.workbook, runs: output.reports).encode())
+            let points = try XCTUnwrap(saved.runs.first?.nonnormalCapability?.sixpack?.charts.first?.points)
+            XCTAssertEqual(points[1].tests, [], chart)
+            XCTAssertEqual(points[4].tests, [1], chart)
+        }
+    }
+
+    func testSixpackIndividualsUseBothUnroundedTails() throws {
+        let x = 1e12
+        for offset in [-7, -6, 6, 7] {
+            let offsets = [-1, 0, 1, -1, 0, 1, -1, 0, 1, -1, 1, offset]
+            let column = Column(id: "C1", name: "X", kind: .numeric,
+                                values: offsets.map { .number(x + Double($0) * x.ulp) })
+            let sheet = Worksheet(id: 1, name: "Readings", rowCount: offsets.count, columns: [column])
+            let output = try SessionCommands.execute("NNSIXPACK C1 1;\nLNORMAL;\nLSPEC \(x).",
+                                                     workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: output.workbook, runs: output.reports).encode())
+            let last = try XCTUnwrap(saved.runs.first?.nonnormalCapability?.sixpack?.charts.first?.points.last)
+            // At ±7 ulps the reading is outside by 0.116865 ulp; ±6 are inside.
+            XCTAssertEqual(last.tests, abs(offset) == 7 ? [1] : [], "\(offset)")
+        }
+    }
+
+    func testNarrowLocationFamiliesKeepTailsAndCapabilityAfterReopening() throws {
+        // MLE in centered units. Both the Z and percentile indices are below
+        // one even when the displayed model percentile equals the limit.
+        let cases: [(String, Int, Double, Double, Double)] = [
+            ("LOGISTIC", -9, 0.00139487233296082, 0.996667754466264, 0.995032242328583),
+            ("LLOGISTIC", -9, 0.00139487233296082, 0.996667754466264, 0.995032242328583),
+            ("LEXTREMEVALUE", 12, 0.00143800762913979, 0.993562708817478, 0.989860872008505),
+            ("SEXTREMEVALUE", -9, 0.0181026019714935, 0.698205100279387, 0.582652708426379)
+        ]
+        for x in [1.0, 1e15] {
+            let offsets = [-1, 0, 1, -1, 0, 1, -1, 0, 1, 5, 6, 7]
+            let column = Column(id: "C1", name: "X", kind: .numeric,
+                                values: offsets.map { .number(x + Double($0) * x.ulp) })
+            let sheet = Worksheet(id: 1, name: "Process", rowCount: offsets.count, columns: [column])
+            let book = Workbook(name: sheet.name, sheets: [sheet])
+            for (name, distance, tail, z, iso) in cases {
+                let limit = x + Double(distance) * x.ulp
+                let side = distance < 0 ? "LSPEC" : "USPEC"
+                for method in ["MTBINDEX", "ISOINDEX"] {
+                    let script = "NNCAPA C1;\n\(name);\n\(method);\n\(side) \(limit);\nPPK C2."
+                    let result = try SessionCommands.execute(script, workbook: book, sheetID: 1)
+                    XCTAssertNil(result.issue, name)
+                    let saved = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+                    let fit = try XCTUnwrap(saved.runs.first?.nonnormalCapability, name)
+                    let prob = try fit.distribution.tails(limit)
+                    XCTAssertEqual(distance < 0 ? prob.lower : prob.upper, tail, accuracy: 1e-12, name)
+                    let ppk = try XCTUnwrap(fit.ppk)
+                    XCTAssertEqual(ppk, method == "MTBINDEX" ? z : iso, accuracy: 1e-10, name)
+                    XCTAssertLessThan(ppk, 1, name)
+                    XCTAssertEqual(saved.workbook.sheets[0].columns.last?.values.first?.number, ppk)
+                }
+            }
+        }
+    }
+
+    func testLocationResidualValidatesFamilyAndMagnitude() throws {
+        typealias Fit = CapabilityDistribution.Fit
+        let tiny = 1.0.ulp / 2
+        XCTAssertTrue(Fit(.logistic, [1, 1], locationResidual: tiny).valid)
+        XCTAssertFalse(Fit(.lognormal, [1, 1], locationResidual: tiny).valid)
+        XCTAssertFalse(Fit(.smallestExtreme, [1, 1], locationResidual: .nan).valid)
+        XCTAssertFalse(Fit(.largestExtreme, [1, 1], locationResidual: 1).valid)
+        let legacy = #"{"distribution":"LOGISTIC","parameters":[1,1]}"#
+        let model = try JSONDecoder().decode(Fit.self, from: Data(legacy.utf8))
+        XCTAssertTrue(model.valid)
+        XCTAssertEqual(try model.tails(1).lower, 0.5)
+    }
+
+    func testCapabilityIndicesSurviveUnderflowingTails() throws {
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: [0.5, 1, 2, 4].map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "Extreme tails", rowCount: 4, columns: [column])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        // Invert the log probability, not the rounded zero in the PPM table.
+        let cases: [(String, String, Double, Double)] = [
+            ("LEXTREMEVALUE", "LSPEC -7", 46.730490381281, 46.730490381281),
+            ("SEXTREMEVALUE", "USPEC 7", 46.730490381281, 46.730490381281),
+            ("LNORMAL", "LSPEC \(exp(-40.0))", 40, 40),
+            ("LOGISTIC", "LSPEC -800;\nUSPEC 800", 39.88469483825668, 39.867323187926644)
+        ]
+        for (name, spec, z, bench) in cases {
+            let cmd = "NNCAPA C1;\n\(name);\nHPARAMETERS 0 1;\n\(spec);\n"
+            let result = try SessionCommands.execute(cmd + "PPK C2.\n" + cmd + "ZBENCH;\nPP C3.",
+                                                     workbook: book, sheetID: 1)
+            XCTAssertNil(result.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+            let fit = try XCTUnwrap(saved.runs.first?.nonnormalCapability)
+            XCTAssertEqual(fit.expected.total, 0)
+            XCTAssertEqual(try XCTUnwrap(fit.ppk), z / 3, accuracy: 1e-10)
+            XCTAssertEqual(try XCTUnwrap(fit.zBench), bench, accuracy: 1e-10)
+            let columns = saved.workbook.sheets[0].columns
+            XCTAssertEqual(columns[1].values[0].number, fit.ppk)
+            XCTAssertEqual(columns[2].values[0].number, fit.zBench)
+        }
+    }
+
+    func testLognormalKeepsNarrowTailAndIndexOnReopening() throws {
+        let x = 10.0, limit = x - 7 * x.ulp
+        let offsets = [-1, 0, 1, -1, 0, 1, -1, 0, 1, 5, 6, 7]
+        let column = Column(id: "C1", name: "X", kind: .numeric,
+                            values: offsets.map { .number(x + Double($0) * x.ulp) })
+        let sheet = Worksheet(id: 1, name: "Process", rowCount: offsets.count, columns: [column])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        // MLE uses n, the distribution-identification route uses n-1.
+        for command in ["NNCAPA C1", "NNSIXPACK C1 3", "ATCAPA C1 3"] {
+            let store = command.hasPrefix("NNSIXPACK") ? "" : ";\nPPK C2"
+            let output = try SessionCommands.execute("\(command);\nLNORMAL;\nLSPEC \(limit)\(store).",
+                                                     workbook: workbook, sheetID: 1)
+            XCTAssertNil(output.issue)
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let saved = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(saved, project)
+            let report = try XCTUnwrap(saved.runs.first)
+            let fit: NonnormalCapability.Result
+            if case .nonnormal(let selected) = report.automatedCapability?.analysis { fit = selected }
+            else { fit = try XCTUnwrap(report.nonnormalCapability) }
+            let adjusted = command.hasPrefix("ATCAPA")
+            let expected = adjusted ? 0.9960909865234252 : 1.0403831043155787
+            let tail = adjusted ? 0.001402794314963563 : 0.0009007333426381904
+            XCTAssertEqual(try XCTUnwrap(fit.ppk), expected, accuracy: 1e-12, command)
+            XCTAssertEqual(try fit.distribution.tails(limit).lower, tail, accuracy: 1e-14, command)
+            XCTAssertEqual(try XCTUnwrap(fit.expected.lower), tail, accuracy: 1e-14, command)
+            if !store.isEmpty {
+                XCTAssertEqual(try XCTUnwrap(saved.workbook.sheets[0].columns[1].values[0].number),
+                               expected, accuracy: 1e-12, command)
+            }
+        }
+    }
+
+    func testLognormalISOIndicesUseUnroundedPercentileDistances() throws {
+        let step = Double.ulpOfOne
+        let offsets = [-1, 0, 1, -1, 0, 1, -1, 0, 1, 5, 6, 7]
+        let column = Column(id: "C1", name: "X", kind: .numeric,
+                            values: offsets.map { .number(1 + Double($0) * step) })
+        let sheet = Worksheet(id: 1, name: "ISO", rowCount: offsets.count, columns: [column])
+        let workbook = Workbook(name: sheet.name, sheets: [sheet])
+        for command in ["NNCAPA C1", "ATCAPA C1 3"] {
+            let output = try SessionCommands.execute("""
+                \(command);
+                  LNORMAL;
+                  ISOINDEX;
+                  LSPEC \(1 - 7 * step);
+                  USPEC \(1 + 9 * step).
+                """, workbook: workbook, sheetID: 1)
+            XCTAssertNil(output.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: output.workbook, runs: output.reports).encode())
+            let report = try XCTUnwrap(saved.runs.first)
+            let fit: NonnormalCapability.Result
+            if case .nonnormal(let selected) = report.automatedCapability?.analysis { fit = selected }
+            else { fit = try XCTUnwrap(report.nonnormalCapability) }
+            let adjusted = command.hasPrefix("ATCAPA")
+            // Ratios formed with exp(μ ± 3σ) before rounding the percentiles.
+            XCTAssertEqual(try XCTUnwrap(fit.ppl), adjusted ? 0.9960909865234253 : 1.040383104315579, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(fit.ppu), adjusted ? 0.878903811638315 : 0.9179850920431564, accuracy: 1e-12)
+            XCTAssertEqual(try XCTUnwrap(fit.pp), adjusted ? 0.9374973990808702 : 0.9791840981793676, accuracy: 1e-12)
+        }
+    }
+
+    func testLognormalKeepsLegacyLocationsAndRejectsInvalidOffsets() throws {
+        let legacy = #"{"distribution":"LNORMAL","parameters":[0,1]}"#
+        let model = try JSONDecoder().decode(CapabilityDistribution.Fit.self, from: Data(legacy.utf8))
+        XCTAssertTrue(model.valid)
+        XCTAssertEqual(try model.tails(1).lower, 0.5)
+        typealias Fit = CapabilityDistribution.Fit
+        for bad in [Fit.LogCenter(origin: 0, offset: 0), .init(origin: 2, offset: 0),
+                    .init(origin: 1, offset: -1), .init(origin: 1, offset: .infinity)] {
+            XCTAssertFalse(Fit(.lognormal, [0, 1], logCenter: bad).valid)
+        }
+        XCTAssertFalse(Fit(.gamma, [1, 1], logCenter: .init(origin: 1, offset: 0)).valid)
+    }
+
+    func testWeibullTailAndDensitySurviveRoundingAndReopening() throws {
+        for u in [0x1p-510, 1.0, 0x1p510] {
+            let x = [u, u.nextUp, u.nextUp, u, u.nextUp, u, u.nextUp, u.nextUp]
+            let input = Column(id: "C1", name: "Time", kind: .numeric, values: x.map(Cell.number))
+            let result = try NonnormalCapability.fit([input], options: .init(lower: u))
+            let restored = try JSONDecoder().decode(NonnormalCapability.Result.self, from: JSONEncoder().encode(result))
+            let model = restored.distribution
+            XCTAssertEqual(restored, result)
+            XCTAssertEqual(try XCTUnwrap(restored.expected.lower), 0.0807904645752365, accuracy: 5e-13)
+            XCTAssertEqual(try model.tails(u).upper, 0.9192095354247635, accuracy: 5e-13)
+            XCTAssertEqual(model.density(u) * u / 1.0155150235693561e15, 1, accuracy: 5e-12)
+            XCTAssertEqual(try model.quantile(0.25), u)
+            XCTAssertEqual(try model.quantile(0.5), u.nextUp)
+            let historical = CapabilityDistribution.Fit(.weibull, [0x1p52, u])
+            XCTAssertEqual(try historical.tails(u - u.ulp).lower, 0.3077993724446536, accuracy: 5e-13)
+        }
+    }
+
+    func testWeibullScaleCorrectionAcceptsLegacyModelsAndRejectsBadMetadata() throws {
+        let json = #"{"distribution":"WEIBULL","parameters":[2,1]}"#
+        let legacy = try JSONDecoder().decode(CapabilityDistribution.Fit.self, from: Data(json.utf8))
+        XCTAssertEqual(legacy, CapabilityDistribution.Fit(.weibull, [2, 1]))
+        XCTAssertThrowsError(try legacy.tails(.nan))
+        XCTAssertEqual(try legacy.tails(.infinity).lower, 1)
+        XCTAssertEqual(try legacy.tails(1).lower, -expm1(-1.0), accuracy: 1e-14)
+        XCTAssertFalse(CapabilityDistribution.Fit(.weibull, [2, 1], weibullScaleResidual: 1).valid)
+        XCTAssertFalse(CapabilityDistribution.Fit(.gamma, [2, 1], weibullScaleResidual: 1e-17).valid)
+    }
+
     func testMPXRetainsCapabilityLimitsIntervalsAndSixpack() throws {
         let values = [1.0, 3, 5, 2, 6, 8, 1, 3, 4, 9, 3, 10].map(Cell.number)
         let sheet = Worksheet(id: 1, name: "Lots", rowCount: values.count,

@@ -6,6 +6,12 @@ enum NormalCapabilityDispersion {
         let groups: [[Double]]
         let individuals: Bool
         let labels: [String?]
+
+        // One slot per subgroup for I–MR. A missing cell in an otherwise
+        // populated lot is not a gap, but an empty lot interrupts the series.
+        var individualReadings: [Double?] {
+            groups.count == data.count ? data : groups.map(\.first)
+        }
     }
 
     static func layout(_ columns: [Column], grouping: NormalCapability.Grouping) throws -> Layout {
@@ -38,6 +44,22 @@ enum NormalCapabilityDispersion {
         }
     }
 
+    // RBAR and SBAR must not depend on the order of the subgroups.
+    // Preserve both sums and divide once, even when the numerator overflows Double.
+    struct WeightedSpread {
+        private var numerator = Statistics.MeanResidual()
+        private var weights = Statistics.MeanResidual()
+
+        mutating func add(_ estimate: Double, weight: Double) {
+            numerator.add(estimate, times: weight)
+            weights.add(weight)
+        }
+
+        func value() throws -> Double {
+            try NormalCapability.index(numerator.distance, sigma: weights.total, divisor: 1)
+        }
+    }
+
     static func estimate(
         _ layout: Layout, transform: (Double) -> Double, method: NormalCapability.Estimator,
         options: NormalCapability.Options, difference: ((Double, Double) -> Double)? = nil,
@@ -46,7 +68,8 @@ enum NormalCapabilityDispersion {
         try cancellation()
         let error = SigmaError.invalid("Проверьте метод оценки σ, подгруппы и соседние наблюдения.")
         if layout.individuals {
-            let readings = difference == nil ? layout.data.map { $0.map(transform) } : layout.data
+            let series = layout.individualReadings
+            let readings = difference == nil ? series.map { $0.map(transform) } : series
             return try movingEstimate(readings, method: method, span: options.span, correction: options.withinCorrection,
                                       difference: difference ?? (-), cancellation: cancellation)
         }
@@ -54,13 +77,8 @@ enum NormalCapabilityDispersion {
         let groups = layout.groups.filter { $0.count >= 2 }
         let df = Double(groups.reduce(0) { $0 + $1.count - 1 })
         guard df > 0 else { throw Statistics.subgroupError }
-        var combined = 0.0, weights = 0.0, effectiveDF = 0.0
-        // All estimates are nonnegative. Update their weighted mean without
-        // forming weight * estimate, which can overflow even for a finite mean.
-        func include(_ estimate: Double, weight: Double) {
-            weights += weight
-            combined += (estimate - combined) * (weight / weights)
-        }
+        var average = WeightedSpread()
+        var effectiveDF = 0.0
         var pooled = Statistics.PooledDeviation()
         for (index, original) in groups.enumerated() {
             if index.isMultiple(of: 1024) { try cancellation() }
@@ -71,7 +89,7 @@ enum NormalCapabilityDispersion {
                 guard n <= 100, let a = data.min(), let b = data.max() else { throw error }
                 let (d2, d3) = rangeConstants(n)
                 let weight = pow(d2 / d3, 2)
-                include((b - a) / d2, weight: weight)
+                average.add((b - a) / d2, weight: weight)
                 continue
             }
             let (mean, residual) = try Statistics.sampleCenter(data)
@@ -80,17 +98,50 @@ enum NormalCapabilityDispersion {
                 pooled.add(sd, df: groupDF)
             } else {
                 let c4 = Statistics.c4(degreesOfFreedom: groupDF)
-                let weight = options.withinCorrection ? c4 * c4 / (1 - c4 * c4) : 1
-                include(options.withinCorrection ? sd / c4 : sd, weight: weight)
+                let weight = options.withinCorrection ? pow(c4 / Statistics.sDeviationFactor(n - 1), 2) : 1
+                average.add(options.withinCorrection ? sd / c4 : sd, weight: weight)
                 effectiveDF += groupDF * sbarFactor(n)
             }
         }
         switch method {
         case .pooled:
             return (pooled.deviation / (options.withinCorrection ? Statistics.c4(degreesOfFreedom: df) : 1), df)
-        case .ranges: return (combined, 0.9 * df)
-        default: return (combined, effectiveDF)
+        case .ranges: return (try average.value(), 0.9 * df)
+        default: return (try average.value(), effectiveDF)
         }
+    }
+
+    // Reconstruct the unrounded RBAR or SBAR estimate in units of sigma.binade
+    // only when the rounded estimate could change a capability decision.
+    static func refinedSpread(_ groups: some Sequence<[Double]>, scale: Double, method: NormalCapability.Estimator,
+                              corrected: Bool, cancellation: () throws -> Void) throws -> Decimal {
+        var numerator = Decimal(0), denominator = Decimal(0)
+        for group in groups where group.count > 1 {
+            try cancellation()
+            let n = group.count
+            let estimate: Decimal, weight: Decimal
+            if method == .ranges {
+                guard n <= 100, let low = group.min(), let high = group.max() else { throw Statistics.subgroupError }
+                let span = NormalCapability.distance(high, low)
+                let width = EqualVariances.decimal(span.high / scale) + EqualVariances.decimal(span.low / scale)
+                // The table and polynomial coefficients have at most eight
+                // decimal places and the argument is an integer from 2 to 100.
+                let constants = rangeConstants(n)
+                let d2 = Decimal(Int((constants.d2 * 1e8).rounded())) / 100000000
+                let d3 = Decimal(Int((constants.d3 * 1e8).rounded())) / 100000000
+                weight = d2 * d2 / (d3 * d3)
+                estimate = EqualVariances.scaled(width, by: abs(span.shift)) / d2
+            } else {
+                let ss = try EqualVariances.sumOfSquares(group, scale: scale, cancellation: cancellation)
+                let c2 = corrected ? Statistics.c4Squared(n - 1) : 1
+                weight = corrected ? c2 / (1 - c2) : 1
+                estimate = Statistics.decimalRoot(ss / Decimal(n - 1) / c2)
+            }
+            numerator += weight * estimate
+            denominator += weight
+        }
+        guard denominator > 0 else { throw Statistics.subgroupError }
+        return numerator / denominator
     }
 
     static func rootMeanSquare(_ values: [Double], around center: Double = 0) -> Double {
@@ -190,7 +241,8 @@ enum NormalCapabilityDispersion {
                 let span = method == .successive ? 2 : options.span
                 guard (2...100).contains(span) else { throw Statistics.rangeError }
                 let pairs = zip(observations, observations.dropFirst())
-                if method == .averageMovingRange, span == 2, layout.data.count == observations.count,
+                let series = layout.individualReadings
+                if method == .averageMovingRange, span == 2, series.count == observations.count,
                    let last = observations.last, origin != last,
                    pairs.allSatisfy({ origin < last ? $0 <= $1 : $0 >= $1 }) {
                     // Consecutive monotone ranges telescope. Pair opposite
@@ -204,7 +256,7 @@ enum NormalCapabilityDispersion {
                     let mid = try -Statistics.center(offsets)/2
                     ranges.append((mid, TwoSampleEquivalence.Sample.logRatio(high, low)/2))
                 } else {
-                    _ = try movingRanges(layout.data, span: span, difference: { b, a in
+                    _ = try movingRanges(series, span: span, difference: { b, a in
                         if a < b {
                             low = min(low, a)
                             high = max(high, b)

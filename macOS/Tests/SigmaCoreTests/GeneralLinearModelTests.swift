@@ -58,6 +58,78 @@ final class GeneralLinearModelTests: XCTestCase {
         }
     }
 
+    func testCoefficientUncertaintyUsesTheWorksheetOriginAfterReopening() throws {
+        // With two x values per level the fitted lines are fixed by the cell means.
+        // Moving the origins together changes B. Moving them apart changes the intercept.
+        let small = 0.38822255259889715, large = 2.388222552598897
+        let y = [small, -large, large, -small, -large, small, -small, large]
+        let levels: [Cell] = y.indices.map { .text($0 < 4 ? "A" : "B") }
+        for (a, b, coding, index, error, upper) in [
+            (-4096.0, 4096.0, "BINARY", 2, 4096.000122070311, 11372.319489811682),
+            (-0x1p40, 0x1p40, "EFFECT", 0, 0x1p39, 2.8896500819969676e-5),
+            (0x1p40, 0x1p40, "BINARY", 2, 0x1p40, 5.779300163993935e-5)
+        ] {
+            let x: [Cell] = y.indices.map { .number(($0 < 4 ? a : b) + ($0 % 2 == 0 ? -1 : 1)) }
+            let columns = [Column(id: "C1", name: "Y", kind: .numeric, values: y.map(Cell.number)),
+                           Column(id: "C2", name: "X", kind: .numeric, values: x),
+                           Column(id: "C3", name: "Group", kind: .text, values: levels)]
+            let book = Workbook(name: "Levels", sheets: [Worksheet(id: 1, name: "W", rowCount: y.count, columns: columns)])
+            for mode in ["REGRESS", "GLM"] {
+                let cmd = "\(mode);\nRESPONSE C1;\nCONTINUOUS C2;\nCATEGORICAL C3;\n\(coding);\nTERMS C2 C3 C2*C3."
+                let output = try SessionCommands.execute(cmd, workbook: book, sheetID: 1)
+                XCTAssertNil(output.issue)
+                let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+                let fit = try XCTUnwrap(SigmaProject.decode(project.encode()).runs.first?.regression)
+                let row = fit.coefficients[index]
+                XCTAssertEqual(row.standardError, error, accuracy: 2 * error.ulp)
+                XCTAssertLessThan(row.lower, 0)
+                XCTAssertEqual(row.upper, upper, accuracy: 1e-8)
+                XCTAssertGreaterThan(try XCTUnwrap(row.p), 0.05)
+            }
+        }
+    }
+
+    func testInteractionWithDifferentCovariateOriginsByLevel() throws {
+        // Each cell has two observations with opposite unit errors.
+        // Moving the origin within a level cannot change that level's slope.
+        for (k, slope, p, se) in [(2, 1.3882211643763445, 0.05000014204770669, 1.0),
+                                  (3, 1.7975032172128096, 0.05.nextDown, 1.5275252316519465)] {
+            var y = [Cell](), x = [Cell](), group = [Cell](), weights = [Cell]()
+            for i in 0..<(k*4) {
+                let j = i/4, code = Double(2*j+1-k)
+                let offset = i % 2 == 0 ? -1.0 : 1.0
+                let mean = code / Double(k-1) * offset * slope
+                y.append(.number(mean + Double((i/2)%2)*2 - 1))
+                x.append(.number(code * 0x1p40 + offset))
+                group.append(.text(["A", "B", "C"][j]))
+                weights.append(.number(k == 2 ? 1 : Double(1 << j)))
+            }
+            let columns = [y, x, group, weights].enumerated().map { i, values in
+                Column(id: "C\(i+1)", name: "C\(i+1)", kind: i == 2 ? .text : .numeric, values: values)
+            }
+            let book = Workbook(name: "Levels", sheets: [Worksheet(id: 1, name: "W", rowCount: y.count, columns: columns)])
+            for mode in ["REGRESS", "GLM"] {
+                for coding in ["BINARY", "EFFECT"] {
+                    let command = "\(mode);\nRESPONSE C1;\nCONTINUOUS C2;\nCATEGORICAL C3;\n\(coding);\nWEIGHT C4;\nTERMS C2 C3 C2*C3"
+                    let full = try SessionCommands.execute(command + ".", workbook: book, sheetID: 1)
+                    XCTAssertNil(full.issue)
+                    let saved = SigmaProject(workbook: full.workbook, runs: full.reports)
+                    let fit = try XCTUnwrap(SigmaProject.decode(saved.encode()).runs.first?.regression)
+                    let area = try XCTUnwrap(fit.anova[3].p)
+                    XCTAssertEqual(area, p, accuracy: 1e-12)
+                    XCTAssertEqual(area < 0.05, p < 0.05)
+                    let pred = try fit.model.predict([x[0], group[0]])
+                    XCTAssertEqual(pred.value, slope, accuracy: 1e-12)
+                    XCTAssertEqual(pred.standardError, se, accuracy: 1e-12)
+                    let selected = try SessionCommands.execute(command + ";\nFORWARD;\nAENTER 0.05;\nFORCE C2 C3.",
+                                                               workbook: book, sheetID: 1)
+                    XCTAssertNil(selected.issue)
+                    XCTAssertEqual(selected.reports.first?.regression?.coefficients.count, p < 0.05 ? 2*k : k+1)
+                }
+            }
+        }
+    }
+
     func testDominantSlopePreservesFittedCellMeans() throws {
         for main in [12288.0, 196608.0] {
             let x = [-1.0, 1, -1, 1, -1, 1, -1, 1]

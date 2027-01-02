@@ -225,9 +225,21 @@ public struct NormalityTest: Equatable, Sendable {
         return (levels[last], nil)
     }
 
+    public static func probabilityLabel(_ value: Double?, bound: NonnormalProbabilityPlot.Bound? = nil) -> String {
+        guard let value else { return "—" }
+        if let bound {
+            return bound.rawValue + " " + value.formatted(.number.precision(.fractionLength(3...4)))
+        }
+        if value == 0 { return "< " + 0.001.formatted() }
+        if value < 0.001 {
+            return value.formatted(.number.notation(.scientific).precision(.significantDigits(1...4)))
+        }
+        return reportedPValue(value) { $0?.formatted(.number.precision(.fractionLength(3))) ?? "—" }
+    }
+
     public var displayPValue: String {
         let value = pBound == .upper && method == .andersonDarling ? 0.005 : plot.test.pValue
-        return (pBound?.rawValue ?? "") + value.formatted(.number.precision(.fractionLength(3)))
+        return Self.probabilityLabel(value, bound: pBound)
     }
 
     var tables: [MinitabProjectTable] {

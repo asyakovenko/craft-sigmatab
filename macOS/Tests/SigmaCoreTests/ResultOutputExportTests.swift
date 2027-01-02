@@ -879,6 +879,54 @@ final class ResultOutputExportTests: XCTestCase {
         XCTAssertTrue(try ResultOutputExport.prepare(run, source: .current).contains(.normalityPlot(normality)))
     }
 
+    func testNativeTTestTablesAndChartsExportWithoutInventingACommand() throws {
+        let book = try DelimitedWorkbook.read(Data("X,Y,G\n8,1,1\n12,4,1\n13,3,2\n9,5,2\n".utf8), name: "Study")
+        for verb in ["PAIR C1 C2", "TWOSAMPLE C1 C2", "TWOT C1 C3"] {
+            let result = try SessionCommands.execute(verb + ";\nTEST 0;\nGINDPLOT.", workbook: book, sheetID: book.sheets[0].id)
+            let command = try XCTUnwrap(result.reports.first)
+            // AnalysisInspector builds native runs without a command or imported column references.
+            var form = AnalysisRun(title: command.title, worksheet: command.worksheet, worksheetID: command.worksheetID,
+                                   worksheetRevision: command.worksheetRevision, inputs: command.inputs,
+                                   parameters: command.parameters, metrics: command.metrics)
+            form.minitabTables = command.minitabTables
+            form.tTestPlots = command.tTestPlots
+            let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: [form]).encode())
+            var run = try XCTUnwrap(saved.runs.first)
+            XCTAssertNil(run.minitabCommandLines)
+            XCTAssertEqual(try ResultOutputExport.prepare(run, source: .current),
+                           try ResultOutputExport.prepare(command, source: .current), verb)
+            run.tTestPlots = nil
+            XCTAssertTrue(try ResultOutputExport.plainText(run).contains("p-value"), verb)
+            run.minitabCommandLines = ["OTHER."]
+            XCTAssertThrowsError(try ResultOutputExport.prepare(run, source: .current))
+            run.minitabCommandLines = nil
+            run.minitabTables?.append(MinitabProjectTable(section: nil, title: "Описательная статистика",
+                                                         headers: ["Неизвестно"], rows: [[.number(123)]]))
+            XCTAssertThrowsError(try ResultOutputExport.prepare(run, source: .current))
+        }
+    }
+
+    func testShiftedTTestTablePreservesMeanAndLimitsInCopiedText() throws {
+        let c = 0x1p50
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: [0.0, 1, 2, 3].map { .number(c + $0) })
+        let book = Workbook(name: "Study", sheets: [Worksheet(id: 1, name: "X", rowCount: 4, columns: [column])])
+        for alt in [-1, 0, 1] {
+            let command = "ONET C1;\nTEST \(c);\nALTERNATIVE \(alt)."
+            let output = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+            let run = try XCTUnwrap(output.reports.first)
+            let text = try ResultOutputExport.plainText(run)
+            let row = try XCTUnwrap(text.components(separatedBy: "\n").first { $0.hasPrefix("4\t") })
+            let fields = row.components(separatedBy: "\t")
+            XCTAssertEqual(fields.count, 5)
+            let mean = try XCTUnwrap(run.metrics.first { $0.name == "Оценка" })
+            XCTAssertEqual(mean.value, c + 1.5)
+            XCTAssertEqual(fields.dropFirst().first, mean.reportText)
+            for limit in run.metrics.filter({ $0.name.hasSuffix("граница ДИ") }) {
+                XCTAssertTrue(fields.last?.contains(limit.reportText) == true, row)
+            }
+        }
+    }
+
     func testTTestsPrepareAllTablesMetricsAndPlots() throws {
         let book = try DelimitedWorkbook.read(Data("A,B,Group\n10,3,1\n12,7,1\n13,8,1\n15,8,2\n18,10,2\n20,14,2\n".utf8), name: "Data")
         for command in ["ONET C1;\nTEST 10.", "ONET C1;\nGHISTOGRAM;\nGINDPLOT;\nGBOXPLOT.", "PAIR C1 C2;\nTEST 0;\nGBOXPLOT.", "TWOT C1 C3;\nGINDPLOT.", "TWOSAMPLE C1 C2;\nGBOXPLOT.", "ONET 25 330.56 154.2."] {

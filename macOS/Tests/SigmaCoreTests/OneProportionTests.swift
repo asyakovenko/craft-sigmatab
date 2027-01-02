@@ -3,6 +3,70 @@ import XCTest
 @testable import SigmaCore
 
 final class OneProportionTests: XCTestCase {
+    func testAgrestiCoullDecisionsBeforeRoundingInvertedInterval() throws {
+        for (n,x,h,side,reject) in [
+            (10,2,0.46726320221214374,Alternative.less,true),
+            (10,2,0.06050197983790055,.greater,true),
+            (10,2,0.045887270483884156,.twoSided,true),
+            (91,17,0.11907187586991418,.twoSided,false),
+            (301,104,0.39181640023032427,.less,false)
+        ] {
+            let sample = TwoProportions.Sample(label: "A", trials: n, events: x)
+            let options = OneProportion.Options(method: .agrestiCoull, hypothesis: h, alternative: side)
+            let fit = try OneProportion.estimate(sample, options: options, cancellation: {})
+            XCTAssertEqual(try XCTUnwrap(fit.p) < 0.05, reject)
+            XCTAssertNil(fit.z)
+        }
+    }
+
+    func testBlakerSelectsOppositeTailBeforeRoundingSymmetricWeights() throws {
+        let half = 0.5
+        for (n,x,h,p) in [
+            (34,23,half.nextDown,0.04095959151163695),
+            (34,23,half,0.05761267291381955),
+            (34,11,half.nextUp,0.04095959151163693),
+            (3,2,half.nextDown,0.625),
+            (3,2,half,1.0),
+            (9,4,half.nextUp,0.75390625)
+        ] {
+            let sample = TwoProportions.Sample(label: "A", trials: n, events: x)
+            let options = OneProportion.Options(method: .blaker, hypothesis: h)
+            let fit = try OneProportion.estimate(sample, options: options, cancellation: {})
+            let actual = try XCTUnwrap(fit.p)
+            XCTAssertEqual(actual, p, accuracy: 1e-10)
+            XCTAssertEqual(actual < 0.05, p < 0.05)
+        }
+    }
+
+    func testScoreDecisionsAtRepresentableNullProportions() throws {
+        let sample = TwoProportions.Sample(label: "A", trials: 10, events: 2)
+        for (rate, side, corrected, reject) in [
+            (0.45920719431251217, Alternative.less, false, false),
+            (0.06855798773753208, .greater, false, false),
+            (0.043685071674659064, .greater, true, false),
+            (0.03542694374736631, .twoSided, true, true)
+        ] {
+            for method in corrected ? [.wilson] : [OneProportion.Method.wilson, .wald] {
+                let options = OneProportion.Options(method: method, hypothesis: rate, alternative: side,
+                                                     continuityCorrection: corrected)
+                let result = try OneProportion.estimate(sample, options: options, cancellation: {})
+                let p = try XCTUnwrap(result.p)
+                XCTAssertEqual(p < 0.05, reject)
+                XCTAssertEqual(p, 0.05, accuracy: 3e-17)
+                XCTAssertEqual(result.z == nil, corrected)
+            }
+        }
+    }
+
+    func testOneFailureAtMaximumTrialCountRetainsSmallTail() throws {
+        let n = Int(Int32.max)
+        let sample = TwoProportions.Sample(label: "A", trials: n, events: n-1)
+        let options = OneProportion.Options(method: .wilson, hypothesis: 0.9999999998961141, alternative: .less)
+        let result = try OneProportion.estimate(sample, options: options, cancellation: {})
+        XCTAssertEqual(result.z, -1.6448475308045643)
+        XCTAssertEqual(result.p, 0.05000062873316746)
+    }
+
     func testPublishedExampleAndProjectRoundTrip() throws {
         let sheet = Worksheet(id: 1, name: "Mail response", rowCount: 0, columns: [])
         let result = try SessionCommands.execute("PONE 1000 87;\nTEST 0.065;\nSPVALUE C1;\nSCONF C2 C3.",

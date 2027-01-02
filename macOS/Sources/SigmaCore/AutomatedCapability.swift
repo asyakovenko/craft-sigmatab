@@ -264,8 +264,8 @@ public enum AutomatedCapability {
                     row.location = report.mean
                     row.scale = report.overall?.sigma
                     if method == .parametric(.johnson), let parameters = options.johnson {
-                        let transformed = try Statistics.observations(data.map { parameters.transformed($0) }).sorted()
-                        let test = try NormalProbabilityPlot.evaluate(sorted: transformed, cancellation: cancellation)
+                        let transformed = try NormalCapability.probabilitySample(data.sorted(), johnson: parameters)
+                        let test = try NormalProbabilityPlot.evaluate(sorted: transformed.values, cancellation: cancellation)
                         row.statistic = test.statistic
                         row.pValue = test.pValue
                         row.pBound = nil
@@ -321,7 +321,7 @@ public enum AutomatedCapability {
             settings.percent = options.percent
             settings.showGraph = options.showGraph
             settings.graphTitle = options.graphTitle
-            return try .nonnormal(NonnormalCapability.fit(columns, options: settings, cancellation: cancellation))
+            return try .nonnormal(NonnormalCapability.fit(columns, options: settings, fitted: fitted, cancellation: cancellation))
         }
         var settings = NormalCapability.Options(lower: options.lower, upper: options.upper, target: options.target)
         settings.tolerance = options.tolerance

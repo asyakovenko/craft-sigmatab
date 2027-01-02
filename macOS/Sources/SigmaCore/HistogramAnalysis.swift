@@ -65,10 +65,13 @@ public enum HistogramAnalysis {
                 throw SigmaError.invalid("Для гистограммы нет числовых наблюдений.")
             }
             // With SEPARATE every graph uses the same cutpoints for its response column.
-            var edges = cutpoints
-            if edges == nil, !groups.isEmpty {
-                let bins = try automaticHistogram(observations.values.flatMap { $0 })
-                edges = [bins[0].lower] + bins.map(\.upper)
+            let frequencies: ([Double?]) throws -> [HistogramBin]
+            if let cutpoints {
+                frequencies = { try Statistics.histogram($0, cutpoints: cutpoints, matchingBoundary: Statistics.matchesCutpoint) }
+            } else if groups.isEmpty {
+                frequencies = automaticHistogram
+            } else {
+                frequencies = try sharedFrequencies(observations.values.flatMap { $0.compactMap { $0 } })
             }
             let order = observations.keys.sorted { first, second in
                 guard let differing = first.indices.first(where: { first[$0] != second[$0] }) else { return false }
@@ -102,7 +105,7 @@ public enum HistogramAnalysis {
                     try cancellation()
                     let values = observations[key]!
                     let statistics = try Statistics.describe(values)
-                    let bins = try edges.map { try Statistics.histogram(values, cutpoints: $0) } ?? automaticHistogram(values)
+                    let bins = try frequencies(values)
                     guard bins.count + rows.count <= WorkbookReading.maxCells / 8 else { throw Statistics.rangeError }
                     let label = key.isEmpty ? source.name : zip(groups, key).map { $0.displayText(for: $1) }.joined(separator: " / ")
                     let mean = normalFit.mean ?? statistics.mean
@@ -128,7 +131,7 @@ public enum HistogramAnalysis {
             for key in order {
                 try cancellation()
                 guard let sample = observations[key] else { continue }
-                let bins = try edges.map { try Statistics.histogram(sample, cutpoints: $0) } ?? automaticHistogram(sample)
+                let bins = try frequencies(sample)
                 let labels = zip(groups, key).map { "\($0.name) = \($1.text)" }
                 let title = (["Гистограмма", source.name] + labels).joined(separator: " · ")
                 var report = AnalysisRun(title: title, worksheet: sheet.name, worksheetID: sheet.id,
@@ -141,6 +144,17 @@ public enum HistogramAnalysis {
             }
         }
         return reports
+    }
+
+    // Shared panels must count on the same grid as the unsplit sample.
+    // Only decimal ticks can stand for a neighbouring binary64 value.
+    static func sharedFrequencies(_ values: [Double]) throws -> ([Double?]) throws -> [HistogramBin] {
+        if let edges = HistogramAutomaticIntervals.cutpoints(for: values) {
+            return { try Statistics.histogram($0, cutpoints: edges) }
+        }
+        let bins = try Statistics.histogram(values.map(Optional.some))
+        let edges = [bins[0].lower] + bins.map(\.upper)
+        return { try Statistics.histogram($0, cutpoints: edges, matchingBoundary: (==)) }
     }
 
     static func automaticHistogram(_ data: [Double?]) throws -> [HistogramBin] {

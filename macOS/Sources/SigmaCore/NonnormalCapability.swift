@@ -102,9 +102,34 @@ public enum NonnormalCapability {
         public let ppl: Double?
         public let ppu: Double?
         public var ppk: Double? { [ppl, ppu].compactMap { $0 }.min() }
-        public var zLower: Double? { expected.lower.flatMap(NonnormalCapability.z) }
-        public var zUpper: Double? { expected.upper.flatMap(NonnormalCapability.z) }
-        public var zBench: Double? { expected.total.flatMap(NonnormalCapability.z) }
+        public var zLower: Double? {
+            NonnormalCapability.z(expected.lower, limit: options.lower, lower: true, model: distribution)
+        }
+        public var zUpper: Double? {
+            NonnormalCapability.z(expected.upper, limit: options.upper, lower: false, model: distribution)
+        }
+        public var zBench: Double? {
+            guard let total = expected.total else { return nil }
+            guard let left = expected.lower, let lower = options.lower else { return zUpper }
+            guard let right = expected.upper, let upper = options.upper else { return zLower }
+            if total < Double.leastNormalMagnitude,
+               let a = distribution.logTail(lower, lower: true), let b = distribution.logTail(upper, lower: false) {
+                let peak = max(a, b)
+                guard peak.isFinite else { return nil }
+                return Statistics.normalTailDistance(logArea: peak + log1p(exp(min(a, b) - peak)))
+            }
+            if total > 0.99 {
+                // Both limits can lie on the same side of the fitted distribution.
+                // Compute the in-spec area from the smaller complementary tails.
+                let useCDF = right > left
+                if let a = distribution.logTail(useCDF ? upper : lower, lower: useCDF),
+                   let b = distribution.logTail(useCDF ? lower : upper, lower: useCDF), a > b {
+                    let area = a + log(-expm1(b - a))
+                    if area.isFinite { return -Statistics.normalTailDistance(logArea: area) }
+                }
+            }
+            return total > 0 && total < 1 ? -Statistics.normalQuantile(total) : nil
+        }
         public let bins: [HistogramBin]
         public let sixpack: Sixpack?
         public var probability: NonnormalProbabilityPlot?
@@ -145,6 +170,13 @@ public enum NonnormalCapability {
     public static func fit(_ columns: [Column], grouping: NormalCapability.Grouping? = nil,
                            options: Options, probabilityPlot: Bool = false,
                            cancellation: () throws -> Void = {}) throws -> Result {
+        try fit(columns, grouping: grouping, options: options, probabilityPlot: probabilityPlot, fitted: nil,
+                cancellation: cancellation)
+    }
+
+    static func fit(_ columns: [Column], grouping: NormalCapability.Grouping? = nil,
+                    options: Options, probabilityPlot: Bool = false, fitted: CapabilityDistribution.Fit?,
+                    cancellation: () throws -> Void) throws -> Result {
         guard options.valid else { throw SigmaError.invalid("Проверьте границы спецификации, допуск и параметры.") }
         guard !columns.isEmpty, columns.allSatisfy({ $0.kind == .numeric }) else {
             throw SigmaError.invalid("Выберите числовые столбцы измерений.")
@@ -168,8 +200,15 @@ public enum NonnormalCapability {
         }
         let values = try Statistics.observations(data)
         let mean = try Statistics.center(values)
-        let model = try options.distribution.fit(values, fixed: options.fixed, threshold: options.threshold,
-                                                 historical: options.historical, cancellation: cancellation)
+        let checked = try options.distribution.fit(values, fixed: options.fixed, threshold: options.threshold,
+                                                   historical: options.historical, cancellation: cancellation)
+        // ATCAPA supplies an already fitted model. The printed historical
+        // parameters alone cannot reconstruct a narrow distribution.
+        if let fitted {
+            guard fitted.valid, fitted.distribution == checked.distribution,
+                  options.distribution.parameters.allSatisfy({ fitted[$0] == checked[$0] }) else { throw Statistics.rangeError }
+        }
+        let model = fitted ?? checked
         let divisor = Double(values.count)
         let observed = Performance(lower: options.lower.map { x in Double(values.count(where: { $0 < x })) / divisor },
                                    upper: options.upper.map { x in Double(values.count(where: { $0 > x })) / divisor })
@@ -178,14 +217,43 @@ public enum NonnormalCapability {
         let expected = try Performance(lower: lower.map { try model.tails($0).lower },
                                        upper: upper.map { try model.tails($0).upper })
         let pp: Double?, ppl: Double?, ppu: Double?
-        if options.method == .iso {
+        if options.method == .iso, let center = model.logCenter, let scale = model[.scale],
+           scale * options.tolerance < 1 {
+            // Keep the median and both percentile distances relative to the
+            // same origin. On a tight scale the displayed endpoints may coincide.
+            let shift = model.distribution.base == .lognormal ? scale * (options.tolerance / 2)
+                : -scale * model.locationScore(erfc(options.tolerance / (2 * sqrt(2))) / 2)
+            let x = center.origin
+            let median = x.addingProduct(x, expm1(center.offset))
+            let left = -median * expm1(-shift), right = median * expm1(shift)
+            func fromMedian(_ value: Double) -> Double {
+                let relative = (value - (model[.threshold] ?? 0)) - x
+                return relative.addingProduct(-x, expm1(center.offset))
+            }
+            ppl = lower.flatMap { index(-fromMedian($0), left) }
+            ppu = upper.flatMap { index(fromMedian($0), right) }
+            pp = lower.flatMap { low in upper.flatMap { index($0 - low, left + right) } }
+        } else if options.method == .iso, [.logistic, .smallestExtreme, .largestExtreme].contains(model.distribution),
+                  let location = model[.location], let scale = model[.scale] {
+            let tail = erfc(options.tolerance / (2 * sqrt(2))) / 2
+            let mid = model.locationScore(0.5)
+            let left = scale * (mid - model.locationScore(tail))
+            let right = scale * (model.locationScore(1 - tail) - mid)
+            func fromMedian(_ value: Double) -> Double {
+                ((value - location) - (model.locationResidual ?? 0)).addingProduct(-scale, mid)
+            }
+            ppl = lower.flatMap { index(-fromMedian($0), left) }
+            ppu = upper.flatMap { index(fromMedian($0), right) }
+            pp = lower.flatMap { low in upper.flatMap { index($0 - low, left + right) } }
+        } else if options.method == .iso {
             let tail = erfc(options.tolerance / (2 * sqrt(2))) / 2
             let lo = try model.quantile(tail), mid = try model.quantile(0.5), hi = try model.quantile(1 - tail)
             ppl = lower.flatMap { index(mid - $0, mid - lo) }
             ppu = upper.flatMap { index($0 - mid, hi - mid) }
             pp = lower.flatMap { low in upper.flatMap { index($0 - low, hi - lo) } }
         } else {
-            let zl = expected.lower.flatMap(z), zu = expected.upper.flatMap(z)
+            let zl = z(expected.lower, limit: lower, lower: true, model: model)
+            let zu = z(expected.upper, limit: upper, lower: false, model: model)
             ppl = zl.flatMap { index($0, options.tolerance / 2) }
             ppu = zu.flatMap { index($0, options.tolerance / 2) }
             pp = zl.flatMap { left in zu.flatMap { index(left + $0, options.tolerance) } }
@@ -195,18 +263,15 @@ public enum NonnormalCapability {
             var control = NormalCapability.Options()
             control.span = settings.span
             control.withinCorrection = settings.withinCorrection
-            let limits: ControlLimits?
-            if layout.individuals {
-                let lower = try model.quantile(0.0013498980316300946)
-                let upper = try model.quantile(0.9986501019683699)
-                guard lower.isFinite, upper.isFinite, lower <= upper else { throw Statistics.rangeError }
-                limits = ControlLimits(lower: lower, center: mean, upper: upper)
-            } else {
-                limits = nil
-            }
-            let charts = try CapabilitySixpack.controlCharts(layout: layout, groups: layout.groups, center: mean,
+            // Model quantiles are in worksheet units. Subgroup means need
+            // the same local origin and residual as an ordinary X-bar chart.
+            let (origin, center, residual) = layout.individuals
+                ? (0.0, mean, ControlCharts.MeanResidual())
+                : try ControlCharts.location(values, baseline: nil, historicalMean: nil)
+            let charts = try CapabilitySixpack.controlCharts(layout: layout, groups: layout.groups, center: center,
+                                                             origin: origin, centerResidual: residual,
                                                              transform: { $0 }, capability: control, options: settings.charts,
-                                                             individualsLimits: limits, cancellation: cancellation)
+                                                             individualsModel: model, cancellation: cancellation)
             let recent = CapabilitySixpack.recentGroups(layout.groups, layout: layout, options: settings.charts)
             let probability = try NonnormalProbabilityPlot.fit(values, model: model, options: options, cancellation: cancellation)
             sixpack = Sixpack(charts: charts, recent: recent, probability: probability)
@@ -221,9 +286,14 @@ public enum NonnormalCapability {
                       bins: try Statistics.histogram(data), sixpack: sixpack, probability: probability)
     }
 
-    private static func z(_ p: Double) -> Double? {
-        guard p > 0, p < 1 else { return nil }
-        return -Statistics.normalQuantile(p)
+    private static func z(_ p: Double?, limit: Double?, lower: Bool, model: CapabilityDistribution.Fit) -> Double? {
+        guard let p, let limit else { return nil }
+        if p < Double.leastNormalMagnitude || p > 0.99,
+           let area = model.logTail(limit, lower: p > 0.99 ? !lower : lower), area.isFinite {
+            let distance = Statistics.normalTailDistance(logArea: area)
+            return p > 0.99 ? -distance : distance
+        }
+        return p > 0 && p < 1 ? -Statistics.normalQuantile(p) : nil
     }
 
     private static func index(_ numerator: Double, _ denominator: Double) -> Double? {

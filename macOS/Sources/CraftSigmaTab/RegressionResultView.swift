@@ -199,6 +199,18 @@ struct RegressionResultView: View {
               })
     }
 
+    var residualHistogram: some View {
+        chartCard("Гистограмма остатков") {
+            Chart(result.residualHistogram) { bin in
+                RectangleMark(xStart: .value("Начало", bin.lower), xEnd: .value("Конец", bin.upper),
+                              yStart: .value("Начало частоты", 0), yEnd: .value("Частота", bin.count))
+                    .foregroundStyle(tint)
+            }
+            .chartXAxisLabel("Остаток")
+            .chartYAxisLabel("Частота")
+        }
+    }
+
     private var residualPlots: some View {
         let flags = result.observations.filter {
             abs($0.standardizedResidual ?? 0) > 2 || $0.leverage > result.leverageThreshold
@@ -212,14 +224,7 @@ struct RegressionResultView: View {
                                               title: "Нормальный вероятностный график", accent: tint,
                                               confidence: nil, variableLabel: "Остаток", minimumHeight: 150)
                 }
-                chartCard("Гистограмма остатков") {
-                    Chart(result.residualHistogram) { bin in
-                        RectangleMark(xStart: .value("Начало", bin.lower), xEnd: .value("Конец", bin.upper),
-                                      yStart: .value("Начало частоты", 0), yEnd: .value("Частота", bin.count))
-                            .foregroundStyle(tint)
-                    }
-                    .chartXAxisLabel("Остаток")
-                }
+                residualHistogram
             }
             if !flags.isEmpty {
                 Text("Необычные наблюдения").font(.headline)

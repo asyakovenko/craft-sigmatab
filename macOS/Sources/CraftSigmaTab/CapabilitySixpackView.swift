@@ -68,6 +68,9 @@ struct CapabilitySixpackView: View {
                 }
             }
             .chartXScale(domain: .automatic(includesZero: false))
+            .chartXAxis {
+                CapabilityHistogram.labels(intervals.first?.lower ?? result.mean, intervals.first?.upper ?? result.mean)
+            }
             .chartYScale(domain: Array(intervals.map(\.name).reversed()))
             .chartYAxis { AxisMarks(position: .leading) }
             .chartXAxisLabel(result.lambda == nil ? "Измерение" : "После Бокса — Кокса")
@@ -80,7 +83,7 @@ struct CapabilitySixpackView: View {
 
     private var summary: some View {
         var process = [["Наблюдения", result.count.formatted()], ["Подгруппы", result.subgroups.formatted()],
-                       ["Среднее", format(result.mean)], ["Общее σ", format(result.overall?.sigma)]]
+                       ["Среднее", AnalysisMetric.reportText(result.mean, precise: true)], ["Общее σ", format(result.overall?.sigma)]]
         if let components = result.components {
             process += [["σ между подгруппами", format(components.between)], ["σ внутри подгрупп", format(components.within)],
                         ["Суммарное σ", format(components.combined)]]
@@ -98,7 +101,7 @@ struct CapabilitySixpackView: View {
         }
         if !options.benchmark, let cpm = result.cpm { indexRows.append(["Cpm", format(cpm.estimate)]) }
         outside.append(["Наблюдаемые", format(result.observed.total.map { $0 * options.multiplier })])
-        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 12, alignment: .topLeading)], spacing: 12) {
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: forExport ? 320 : 230), spacing: 12, alignment: .topLeading)], spacing: 12) {
             AnalysisResultsTable(header: ["Данные процесса", "Значение"], rows: process, scrolls: !forExport)
             AnalysisResultsTable(header: ["Индекс", "Оценка"], rows: indexRows, scrolls: !forExport)
             AnalysisResultsTable(header: ["Вне допуска", options.units], rows: outside, scrolls: !forExport)
@@ -135,6 +138,12 @@ struct RecentCapabilityPlot: View {
             }
             .chartXScale(domain: (first - 0.5)...(last + 0.5))
             .chartYScale(domain: .automatic(includesZero: false))
+            .chartYAxis {
+                let narrow = groups.allSatisfy { group in
+                    group.values.allSatisfy { abs($0 - mean) < abs(mean) * 1e-7 }
+                }
+                ControlChartView.measurementAxis(.trailing, center: mean, narrow: narrow)
+            }
             .chartXAxis { AxisMarks(values: .automatic(minimumStride: 1, desiredCount: 6), content: controlChartIndexMarks) }
             .chartXAxisLabel(individuals ? "Строка" : "Подгруппа")
             .chartYAxisLabel("Измерение")

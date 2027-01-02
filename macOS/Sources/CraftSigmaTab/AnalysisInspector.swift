@@ -1584,8 +1584,7 @@ struct AnalysisInspector: View {
 
     private var groupValues: [Cell] {
         guard let label = labels.first(where: { $0.id == labelID }) else { return [] }
-        var seen = Set<Cell>()
-        return label.values.filter { $0 != .missing && seen.insert($0).inserted }
+        return label.testGroupLevels
     }
 
     private var methodPicker: some View {
@@ -4363,11 +4362,7 @@ struct AnalysisInspector: View {
     }
 
     private func field(_ title: String, text: Binding<String>, hint: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.callout)
-            AnalysisTextField(title: title, hint: hint, text: text)
-                .frame(height: 24)
-        }
+        AnalysisTextField.labeled(title, text: text, hint: hint)
     }
 
     static func ecdfAdditionalAnnotations(second: Binding<String?>, remaining: Binding<[String]?>) -> Binding<[String]> {
@@ -8452,14 +8447,15 @@ struct AnalysisInspector: View {
                 }
                 inputs = ["\(first.name) − \(second.name)"]
                 if method == .paired {
-                    let analysis = try Statistics.pairedAnalysis(first.numbers, second.numbers, null: target,
+                    let (a, b) = first.pairedSampleNumbers(with: second)
+                    let analysis = try Statistics.pairedAnalysis(a, b, null: target,
                                                                  confidence: level / 100, alternative: alternative)
                     result = analysis.result
                     samples = [(inputs[0], analysis.differences)]
                     sampleLabels = [first.name, second.name]
                 } else {
                     parameters.append(equalVariance ? "Равные дисперсии" : "Метод Уэлча")
-                    let a = first.numbers, b = second.numbers
+                    let a = first.sampleNumbers, b = second.sampleNumbers
                     result = try Statistics.twoSample(a, b, null: target,
                                                       equalVariance: equalVariance, confidence: level / 100, alternative: alternative)
                     samples = [(first.name, a), (second.name, b)]
@@ -8519,7 +8515,15 @@ struct AnalysisInspector: View {
     }
 }
 
-private struct AnalysisTextField: NSViewRepresentable {
+struct AnalysisTextField: NSViewRepresentable {
+    static func labeled(_ title: String, text: Binding<String>, hint: String = "") -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).font(.callout)
+            AnalysisTextField(title: title, hint: hint, text: text)
+                .frame(height: 24)
+        }
+    }
+
     let title: String
     let hint: String
     @Binding var text: String

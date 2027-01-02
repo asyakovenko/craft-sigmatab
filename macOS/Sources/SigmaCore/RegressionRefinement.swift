@@ -48,6 +48,8 @@ struct RegressionRefinement {
     let correction: RegressionCorrection
     let sse: Double
     let projected: [Double]
+    let projectionSS: [Decimal]
+    let errorSS: Decimal
     let residuals: [Double]
     let leverage: [Double]
     let estimates: [Decimal]
@@ -84,6 +86,17 @@ struct RegressionRefinement {
         let scale = Decimal(sign: .plus, exponent: 40, significand: 1)
         let inverse = Decimal(sign: .plus, exponent: -40, significand: 1)
         return (a * scale / b) * inverse
+    }
+
+    // Foundation can wrap or trap when the raw exponent sum is below
+    // -128, even if the product fits. Round in units of 10^-128 first.
+    private static func product(_ a: Decimal, _ b: Decimal) -> Decimal {
+        guard a.exponent + b.exponent < -128 else { return a * b }
+        let scale = Decimal(sign: .plus, exponent: 64, significand: 1)
+        var units = (a * scale) * (b * scale)
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &units, 0, .bankers)
+        return rounded * Decimal(sign: .plus, exponent: -128, significand: 1)
     }
 
     private static func root(_ x: Decimal) throws -> Decimal {
@@ -203,7 +216,7 @@ struct RegressionRefinement {
             var sum = Decimal(0)
             for i in 0..<n {
                 if i.isMultiple(of: 256) { try cancellation() }
-                sum += w[i] * a[i] * b[i]
+                sum += product(product(w[i], a[i]), b[i])
             }
             return sum
         }
@@ -244,9 +257,9 @@ struct RegressionRefinement {
                     if projection == 0 { continue }
                     for i in r.indices {
                         if i.isMultiple(of: 256) { try cancellation() }
-                        r[i] -= projection * basis[h][i]
+                        r[i] -= product(projection, basis[h][i])
                     }
-                    for i in 0..<k { direction[i] -= projection * coordinates[h][i] }
+                    for i in 0..<k { direction[i] -= product(projection, coordinates[h][i]) }
                 }
             }
             let rr = try dot(r,r)
@@ -259,10 +272,10 @@ struct RegressionRefinement {
             for _ in 0..<2 {
                 let b = try ratio(dot(r,residual), rr)
                 projected[k] += b * length
-                for i in 0...k { estimates[i] += direction[i] * b }
+                for i in 0...k { estimates[i] += product(direction[i], b) }
                 for i in 0..<n {
                     if i.isMultiple(of: 256) { try cancellation() }
-                    residual[i] -= b * r[i]
+                    residual[i] -= product(b, r[i])
                 }
             }
             // Decimal division may round each quotient at a different scale.
@@ -271,7 +284,7 @@ struct RegressionRefinement {
             for i in 0...k { upper[i][k] = direction[i] * reciprocal }
             for i in 0..<n {
                 if i.isMultiple(of: 256) { try cancellation() }
-                diagonal[i] += r[i] * r[i] / rr
+                diagonal[i] += product(r[i], r[i]) / rr
             }
             basis.append(r)
             coordinates.append(direction)
@@ -288,9 +301,15 @@ struct RegressionRefinement {
                 for j in i..<p { originalUpper[0][j] -= shift * upper[i][j] }
             }
         }
-        let errors = try originalUpper.map { row in try root(row.reduce(Decimal(0)) { $0 + $1*$1 }) * s }
+        let errors = try originalUpper.map { row in try root(row.reduce(Decimal(0)) { $0 + product($1, $1) }) * s }
         let vifs = try upper.indices.map { i in
-            try number(spreads[i] * upper[i].reduce(Decimal(0)) { $0 + $1*$1 })
+            // VIF only needs the length. Squaring a tiny component in
+            // Decimal can underflow even if the whole row has unit scale.
+            let length = try upper[i].reduce(0.0) { try hypot($0, number($1)) }
+            let factor = try sqrt(number(spreads[i])) * length
+            let vif = factor * factor
+            guard vif.isFinite else { throw unreliable }
+            return vif
         }
         let unit = units[count], weightRoot = sqrt(weightUnit)
         let yScale = unit * responseScale
@@ -312,6 +331,7 @@ struct RegressionRefinement {
         let scales = (includeConstant ? [1.0] : []) + units.dropLast()
         return try Self(centers: centers, scales: Array(scales), coefficients: coefficients, inverse: inverse,
                         correction: correction, sse: sse, projected: scores,
+                        projectionSS: projected.map { $0 * $0 }, errorSS: error,
                         residuals: residual.map { try number($0)*unit }, leverage: leverage,
                         estimates: original, errors: errors, vifs: vifs, unit: unit)
     }

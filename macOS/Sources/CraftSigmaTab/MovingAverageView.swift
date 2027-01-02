@@ -209,7 +209,9 @@ struct SeriesResidualPlots: View {
     private let columns = [GridItem(.adaptive(minimum: 245), spacing: 12)]
 
     var body: some View {
-        if fourPack {
+        if !residuals.contains(where: { $0 != nil }) {
+            Text("Нет доступных остатков для построения графиков.").foregroundStyle(.secondary)
+        } else if fourPack {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Графики остатков · Четыре в одном").font(.headline)
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading), count: 2), spacing: 12) {
@@ -238,6 +240,7 @@ struct SeriesResidualPlots: View {
                                   yStart: .value("Ноль", 0), yEnd: .value("Частота", bin.count)).foregroundStyle(.purple)
                 }
                 .chartXAxisLabel("Остаток")
+                .chartYAxisLabel("Частота")
             }
         }
         if let normal = diagnostics.normal {

@@ -2,6 +2,30 @@ import XCTest
 @testable import SigmaCore
 
 final class ToleranceIntervalsTests: XCTestCase {
+    func testWeibullFactorsStayInvariantUnderChangesOfUnits() throws {
+        for u in [0x1p-510, 1.0, 0x1p510] {
+            let v = u + 128 * u.ulp
+            let x = [u, v, v, u, v, u, v, v]
+            let input = Column(id: "C1", name: "Time", kind: .numeric, values: x.map(Cell.number))
+            var settings = ToleranceIntervals.Options()
+            settings.distribution = .weibull
+            settings.plot = false
+            let result = try ToleranceIntervals.fit(input, options: settings)
+            // Independent conditional integral in verify.py, three low and five high readings.
+            XCTAssertEqual(try XCTUnwrap(result.lowerFactor), 9.2059511513163, accuracy: 5e-12)
+            XCTAssertEqual(try XCTUnwrap(result.upperFactor), 3.4628633330437313, accuracy: 5e-12)
+            XCTAssertEqual(try XCTUnwrap(result.parametric?.lower) / u, 0.9999999999999343, accuracy: 0x1p-53)
+            XCTAssertEqual(try XCTUnwrap(result.parametric?.upper) / u, 1.000000000000058, accuracy: 0x1p-52)
+        }
+        let sample = Column(id: "C1", name: "Time", kind: .numeric, values: [.number(1), .number(2)])
+        var pair = ToleranceIntervals.Options()
+        pair.distribution = .weibull
+        pair.plot = false
+        let tiny = try ToleranceIntervals.fit(sample, options: pair)
+        XCTAssertEqual(try XCTUnwrap(tiny.lowerFactor), 164.00697211904404, accuracy: 5e-10)
+        XCTAssertEqual(try XCTUnwrap(tiny.upperFactor), 75.0420893831233, accuracy: 5e-10)
+    }
+
     func testToleranceLimitsAndStoredColumnsSurviveChangesOfUnits() throws {
         for scale in [1.0, 0x1p-537, 0x1p-560, 0x1p515] {
             let column = Column(id: "C1", name: "Readings", kind: .numeric,

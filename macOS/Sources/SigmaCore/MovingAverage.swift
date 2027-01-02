@@ -234,36 +234,42 @@ public enum MovingAverage {
         let observed = actual.compactMap { $0 }
         guard !observed.isEmpty else { throw SigmaError.invalid("В ряду нет наблюдений.") }
         guard observed.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
-        let scale = observed.lazy.map(abs).max() ?? 0
+        if width == 1 {
+            try cancellation()
+            return (actual, actual)
+        }
         var trailing = [Double?](repeating: nil, count: n)
-        var window = Sum(), missing = 0
+        var smoothed = centered ? trailing : []
+        // A later observation must not change the scale of a completed window.
+        var window = Statistics.MeanResidual(), missing = 0
         for row in actual.indices {
             if row.isMultiple(of: 1024) { try cancellation() }
             if row >= width {
-                if let leaving = actual[row - width] { window.add(scale == 0 ? 0 : -leaving / scale) }
+                if let leaving = actual[row - width] { window.add(-leaving) }
                 else { missing -= 1 }
             }
-            if let current = actual[row] { window.add(scale == 0 ? 0 : current / scale) }
-            else { missing += 1 }
-            if row >= width - 1, missing == 0 {
-                trailing[row] = max(-1, min(1, window.value / Double(width))) * scale
+            guard let current = actual[row] else {
+                missing += 1
+                continue
+            }
+            window.add(current)
+            guard row >= width - 1, missing == 0 else { continue }
+            trailing[row] = window.roundedAverage(count: width)
+            guard centered else { continue }
+            let middle = row - width / 2
+            if width.isMultiple(of: 2) {
+                guard row >= width, let previous = actual[row - width] else { continue }
+                // Add the preceding window without rounding either average first.
+                var both = window
+                both.add(window, times: 1)
+                both.add(previous)
+                both.add(-current)
+                smoothed[middle] = both.roundedAverage(count: 2 * width)
+            } else {
+                smoothed[middle] = trailing[row]
             }
         }
-
-        var smoothed = trailing
-        if centered {
-            smoothed = Array(repeating: nil, count: n)
-            for end in (width - 1)..<n {
-                guard let average = trailing[end] else { continue }
-                if width.isMultiple(of: 2) {
-                    guard end + 1 < n, let next = trailing[end + 1] else { continue }
-                    smoothed[end - (width - 1) / 2] = average / 2 + next / 2
-                } else {
-                    smoothed[end - width / 2] = average
-                }
-            }
-        }
-        return (trailing, smoothed)
+        return (trailing, centered ? smoothed : trailing)
     }
 
     static func accuracy(actual: [Double?], fits: [Double?], cancellation: () throws -> Void)

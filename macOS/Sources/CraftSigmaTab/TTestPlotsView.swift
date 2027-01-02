@@ -61,7 +61,10 @@ struct TTestPlotsView: View {
             }
         }
         .chartXScale(domain: axis.coordinate(axis.domain.lowerBound)...axis.coordinate(axis.domain.upperBound))
-        .chartXAxis { labels(axis, horizontal: true) }
+        .chartXAxis {
+            if axis.isScaled { labels(axis, horizontal: true) }
+            else { HistogramPlotView.labels(for: bins, domain: axis.domain) }
+        }
         .chartYScale(domain: 0...(frequency * 1.21))
         .chartXAxisLabel(sample.label)
         .chartYAxisLabel("Частота")
@@ -155,10 +158,7 @@ struct TTestPlotsView: View {
     }
 
     private func format(_ value: Double) -> String {
-        if abs(value) >= 1e12 || (value != 0 && abs(value) < 1e-6) {
-            return value.formatted(.number.notation(.scientific).precision(.significantDigits(1...5)))
-        }
-        return value.formatted(.number.precision(.significantDigits(1...8)))
+        AnalysisMetric.reportText(value, precise: true)
     }
 }
 

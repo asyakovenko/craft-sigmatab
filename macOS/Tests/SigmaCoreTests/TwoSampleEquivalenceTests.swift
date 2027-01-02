@@ -3,6 +3,138 @@ import XCTest
 @testable import SigmaCore
 
 final class TwoSampleEquivalenceTests: XCTestCase {
+    func testShiftedPairedAndCrossoverTOSTUseOriginalRows() throws {
+        for origin in [0.0, -0x1p24, 0x1p49, -0x1p51, 0x1p52] {
+            for paired in [true,false] {
+                let args = paired ? "C1 C2;\nPAIRED;" : "C1 C2 C3 C4 2;"
+                let boundary = paired ? 1.6858544608470492 : 0.8703228060487352
+                for step in [-1,0,1,2] {
+                    let x = step == 2 ? Array(repeating: origin, count: 3) : [origin-1, origin, origin+1]
+                    let magnitude = step < 0 ? boundary.nextDown : step == 0 ? boundary : boundary.nextUp
+                    let y = step == 2 ? [-0.125,-0.25,-0.375] : Array(repeating: -magnitude, count: 3)
+                    let cols = [x,y,y,x].enumerated().map { i,r in
+                        Column(id: "C\(i+1)", name: "X\(i+1)", kind: .numeric, values: r.map(Cell.number))
+                    }
+                    let book = Workbook(name: "TOST", sheets: [Worksheet(id: 1, name: "Data", rowCount: 3, columns: cols)])
+                    let cmd = "TOST \(args)\nLLIMIT \(origin);\nTTEST;\nGINTERVAL."
+                    let out = try SessionCommands.execute(cmd, workbook: book, sheetID: 1)
+                    XCTAssertNil(out.issue, cmd)
+                    let saved = try SigmaProject.decode(SigmaProject(workbook: out.workbook, runs: out.reports).encode())
+                    let tables = try XCTUnwrap(saved.runs.first?.minitabTables)
+                    let decision = try XCTUnwrap(tables.first { $0.title == "Решение" }?.rows.first)
+                    let p = try XCTUnwrap(decision[2].number)
+                    XCTAssertEqual(p <= 0.05, paired ? step >= 0 : step > 0, "\(args) \(origin) \(step)")
+                    if step == 2 {
+                        XCTAssertEqual(p, paired ? 0.03708995011372427 : 0.00402494655041886, accuracy: 1e-14)
+                    }
+                }
+            }
+        }
+    }
+
+    func testWelchDegreesAtAndImmediatelyBelowIntegerMaximum() throws {
+        for high in [3.0, 3.0.nextUp] {
+            let columns = [[-5.0,-3,-1,1], [high,1,-1,-3]].enumerated().map { i, values in
+                Column(id: "C\(i+1)", name: "X\(i+1)", kind: .numeric, values: values.map(Cell.number))
+            }
+            let book = Workbook(name: "TOST", sheets: [Worksheet(id: 1, name: "Data", rowCount: 4, columns: columns)])
+            let run = try SessionCommands.execute("TOST C1 C2;\nUEVARIANCE;\nLLIMIT -5.55;\nULIMIT 5.55;\nTTEST;\nGINTERVAL.",
+                                                  workbook: book, sheetID: 1)
+            XCTAssertNil(run.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: run.workbook, runs: run.reports).encode())
+            let tables = try XCTUnwrap(saved.runs.first?.minitabTables)
+            let rows = try XCTUnwrap(tables.first { $0.title == "Проверка гипотез" }?.rows)
+            XCTAssertEqual(rows.compactMap { $0[1].number }, high == 3 ? [6,6] : [5,5])
+            let decision = try XCTUnwrap(tables.first { $0.title == "Решение" }?.rows.first)
+            XCTAssertEqual(try XCTUnwrap(decision[2].number), high == 3 ? 0.04991447525623927 : 0.05472506994442532,
+                           accuracy: 1e-14)
+            XCTAssertEqual(decision[3].text, high == 3 ? "Эквивалентность подтверждена" : "Эквивалентность не подтверждена")
+        }
+    }
+
+    func testEquivalenceReportsKeepAdjacentLimitsAndPValuesAfterReopening() throws {
+        let columns = [[-1.0, 1], [1.0, -1], [1.0, -1], [-1.0, 1]].enumerated().map { i, values in
+            Column(id: "C\(i+1)", name: "X\(i+1)", kind: .numeric, values: values.map(Cell.number))
+        }
+        let book = Workbook(name: "TOST", sheets: [Worksheet(id: 1, name: "Data", rowCount: 2, columns: columns)])
+        let first = 6.313751514675043.nextUp, second = 4.129483209670112
+        // Rounded endpoints and first accepted limits need not be the same Double.
+        // For df=1 use cot(pi/20). For df=2 the critical value is sqrt(162/19).
+        for (args, cutoff, endpoint) in [
+            ("C1 0;", first, first.nextDown), ("C1 C2;\nPAIRED;", 2 * first, 2 * first.nextDown),
+            ("C1 C2;", second, second), ("C1 C2;\nUEVARIANCE;", second, second),
+            ("C1 C2 C3 C4 2;", second, second),
+            // Rounded summary s exceeds sqrt(2), moving the df=2 crossing by one ulp.
+            ("2 0 1.4142135623730951 0;", first, first),
+            ("2 0 1.4142135623730951 2 0 1.4142135623730951;", second.nextUp, second),
+            ("2 0 1.4142135623730951 2 0 1.4142135623730951;\nUEVARIANCE;", second.nextUp, second)
+        ] {
+            for method in ["", "TMETHOD;\n"] {
+                for limit in [cutoff.nextDown, cutoff] {
+                    let command = "TOST \(args)\nLLIMIT -\(limit);\nULIMIT \(limit);\nCIALT;\n\(method)TDMEAN;\nTTEST;\nGINTERVAL."
+                    let result = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+                    XCTAssertNil(result.issue, command)
+                    let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: result.reports).encode())
+                    let run = try XCTUnwrap(saved.runs.first)
+                    let tables = try XCTUnwrap(run.minitabTables)
+                    let graph = try XCTUnwrap(tables.compactMap(OneSampleEquivalence.Plot.init(table:)).first)
+                    XCTAssertEqual(graph.lower, -endpoint, command)
+                    XCTAssertEqual(graph.upper, endpoint, command)
+                    let interval = try XCTUnwrap(tables.first { $0.title?.hasPrefix("Разность") == true })
+                    let displayed = run.inferenceDisplayTable(interval)
+                    for (name, value) in [("Нижняя граница ДИ", -endpoint), ("Верхняя граница ДИ", endpoint)] {
+                        let j = try XCTUnwrap(interval.headers.firstIndex { $0.hasPrefix(name) })
+                        XCTAssertEqual(interval.rows[0][j].number, value, command)
+                        XCTAssertEqual(displayed.rows[0][j].text, AnalysisMetric.reportText(value, precise: true), command)
+                    }
+                    if args == "C1 0;", !method.isEmpty {
+                        let settings = try XCTUnwrap(tables.first { $0.title == "Метод" })
+                        let row = try XCTUnwrap(run.inferenceDisplayTable(settings).rows.first { $0[0].text == "Верхняя граница" })
+                        XCTAssertEqual(row[1].text, AnalysisMetric.reportText(limit, precise: true))
+                    }
+                    for title in ["Решение", "Проверка гипотез"] {
+                        let table = try XCTUnwrap(run.minitabTables?.first { $0.title == title })
+                        let display = run.inferenceDisplayTable(table)
+                        let index = try XCTUnwrap(table.headers.firstIndex(of: "p"))
+                        for (row, shown) in zip(table.rows, display.rows) {
+                            let p = try XCTUnwrap(row[index].number)
+                            let expected = method.isEmpty ? AnalysisMetric.reportText(p, precise: true)
+                                : reportedPValue(p, alpha: 0.05)
+                            XCTAssertEqual(shown[index].text, expected, command)
+                            XCTAssertTrue(shown[0].text.contains(AnalysisMetric.reportText(limit, precise: true)), command)
+                            XCTAssertEqual(p <= 0.05, limit == cutoff, command)
+                        }
+                    }
+                    XCTAssertEqual(saved.runs, result.reports)
+                }
+            }
+        }
+    }
+
+    func testEquivalenceUsesInclusiveTailBeforeRounding() throws {
+        let columns = [[-1.0,1], [1.0,-1], [1.0,-1], [-1.0,1]].enumerated().map { i, values in
+            Column(id: "C\(i+1)", name: "X\(i+1)", kind: .numeric, values: values.map(Cell.number))
+        }
+        let book = Workbook(name: "TOST", sheets: [Worksheet(id: 1, name: "Data", rowCount: 2, columns: columns)])
+        // df=1: the nearest Double to cot(pi/20) is just below the true cutoff.
+        // df=2, SE=sqrt(2): pass iff 19 * bound² >= 324.
+        let first = 6.313751514675043.nextUp, second = 4.129483209670112
+        for (args, cutoff) in [("C1 0;",first), ("C1 C2;\nPAIRED;",2*first), ("C1 C2;",second),
+                               ("C1 C2;\nUEVARIANCE;",second), ("C1 C2 C3 C4 2;",second)] {
+            for limit in [cutoff.nextDown,cutoff,cutoff.nextUp] {
+                let cmd = "TOST \(args)\nLLIMIT -\(limit);\nULIMIT \(limit);\nCIALT;\nTTEST;\nGINTERVAL."
+                let run = try SessionCommands.execute(cmd, workbook: book, sheetID: 1)
+                XCTAssertNil(run.issue, cmd)
+                let tables = try XCTUnwrap(run.reports.first?.minitabTables, cmd)
+                let row = try XCTUnwrap(tables.first { $0.title == "Решение" }?.rows.first, cmd)
+                let plot = try XCTUnwrap(tables.first { $0.section == OneSampleEquivalence.plotSection }?.rows.first, cmd)
+                XCTAssertEqual(row[3], plot[6])
+                XCTAssertEqual(try XCTUnwrap(row[2].number) <= 0.05, limit >= cutoff, "\(args) \(limit)")
+                XCTAssertEqual(row[3].text, limit >= cutoff ? "Эквивалентность подтверждена" : "Эквивалентность не подтверждена", args)
+            }
+        }
+    }
+
     func testLogIntervalKeepsSmallMarginBelowQuarter() throws {
         let base = 0x1p52
         let a = [5.0, 20, -9, 5, 15, 13, 0].map { (base + $0) / 4 }

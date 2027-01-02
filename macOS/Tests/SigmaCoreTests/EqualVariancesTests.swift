@@ -3,6 +3,24 @@ import XCTest
 @testable import SigmaCore
 
 final class EqualVariancesTests: XCTestCase {
+    func testFBoundaryStoresRequestedLevelDecisionInWorksheetAndProject() throws {
+        for r in [(3.0).nextDown, 3.0, (3.0).nextUp] {
+            let columns = zip(["C1", "C2"], [r, 1]).map { id, x in
+                Column(id: id, name: id, kind: .numeric, values: [.number(-x), .number(0), .number(x)])
+            }
+            let sheet = Worksheet(id: 1, name: "Study", rowCount: 3, columns: columns)
+            let command = "VARTEST C1-C2;\nUNSTACKED;\nCONF 80;\nUSEBARTLETT;\nSFPVALUE C3."
+            let result = try SessionCommands.execute(command, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+            let table = try XCTUnwrap(saved.runs.first?.minitabTables?.first { $0.title == "Критерии равенства дисперсий" })
+            let p = try XCTUnwrap(table.rows.first?.last?.number)
+            XCTAssertEqual(saved.workbook.sheets.first?.columns.last?.values.first?.number, p)
+            XCTAssertEqual(p < 0.2, r > 3)
+            if r == 3 { XCTAssertEqual(p, 0.2) }
+        }
+    }
+
     func testLeveneCentersGroupMeansBeforeComputingBetweenGroupVariation() throws {
         for (offsets, expected) in [([-1, 1, 2], 0.25957293190510367), ([-1, 5, 9], 0.04010364575159721)] {
             let x = offsets.flatMap { i -> [Double] in
@@ -114,6 +132,27 @@ final class EqualVariancesTests: XCTestCase {
             let expected = x == 1 ? 0 : 3.018600402631422e-31
             XCTAssertEqual(statistic, expected, accuracy: expected * 1e-10)
             XCTAssertEqual(table.rows.first?.last?.number, 1)
+        }
+    }
+
+    func testFBoundaryBartlettUsesSavedAlphaOrPreciseProbabilityWhenHidden() throws {
+        let columns = [1.0, 1.0, 3.072052554937579].enumerated().map { i, t in
+            Column(id: "C\(i + 1)", name: "Group \(i + 1)", kind: .numeric, values: [-t, t, -t, t].map(Cell.number))
+        }
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: 4, columns: columns)
+        for hidden in [false, true] {
+            let onlyTest = hidden ? "NODEFAULT;\nTTEST;\n" : ""
+            let command = "VARTEST C1-C3;\nUNSTACKED;\nUSEBARTLETT;\nCONF 90.1;\n\(onlyTest)SFPVALUE C4."
+            let result = try SessionCommands.execute(command, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+            let run = try XCTUnwrap(saved.runs.first)
+            let table = try XCTUnwrap(run.minitabTables?.first { $0.title == "Критерии равенства дисперсий" })
+            let p = try XCTUnwrap(table.rows.first?.last?.number)
+            XCTAssertEqual(p, 0.09900000000000003)
+            let expected = hidden ? AnalysisMetric.reportText(p, precise: true) : "> " + Cell.number(0.099).text
+            XCTAssertEqual(run.inferenceDisplayTable(table).rows.first?.last?.text, expected)
+            XCTAssertEqual(saved.workbook.sheets.first?.columns.last?.values.first?.number, p)
         }
     }
 

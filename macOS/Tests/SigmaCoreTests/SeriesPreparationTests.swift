@@ -2,6 +2,59 @@ import XCTest
 @testable import SigmaCore
 
 final class SeriesPreparationTests: XCTestCase {
+    func testMovingForecastDoesNotDependOnObservationsAfterOrigin() throws {
+        for scale in [1.0, 0x1p50] {
+            for tail in [15.0, 22.0] {
+                let x = Array(repeating: Cell.number(15 * scale), count: 23) + [.number(tail * scale)]
+                let source = Column(id: "C1", name: "X", kind: .numeric, values: x)
+                for width in [1, 2, 5, 8] {
+                    var options = MovingAverage.Options(length: width)
+                    options.origin = 11
+                    options.horizon = 2
+                    let fit = try MovingAverage.fit(source, options: options)
+                    XCTAssertEqual(fit.forecasts.map(\.value), [15 * scale, 15 * scale])
+                    XCTAssertEqual(fit.fits[11], 15 * scale)
+                    XCTAssertEqual(fit.residuals[11], 0)
+                    XCTAssertEqual(fit.residuals[23], (tail - 15) * scale)
+                }
+            }
+        }
+    }
+
+    func testCenteredWindowRoundsOnlyAfterCombiningBothHalves() throws {
+        let next = 1.0.nextUp
+        let actual: [Double?] = [1, next, next, nil, 1, next, next]
+        let result = try MovingAverage.averages(actual, width: 2, centered: true, cancellation: {})
+        XCTAssertEqual(result.trailing, [nil, 1, next, nil, nil, 1, next])
+        XCTAssertEqual(result.smoothed, [nil, next, nil, nil, nil, next, nil])
+    }
+
+    func testResidualHistogramIncludesTiesAndExcludesGapsAfterReopen() throws {
+        // A one-step window yields successive differences. The gap also removes the following fit.
+        let input: [Cell] = [8, 6, 5, 5, 6].map(Cell.number) + [.missing] + [4, 6, 7, 7, 6].map(Cell.number)
+        let expected: [Double?] = [nil, -2, -1, 0, 1, nil, nil, 2, 1, 0, -1]
+        let column = Column(id: "C1", name: "Y", kind: .numeric, values: input)
+        let sheet = Worksheet(id: 1, name: "W", rowCount: input.count, columns: [column])
+        let output = try SessionCommands.execute("MA C1 1;\nGHISTOGRAM;\nRESIDUALS C2.",
+                                                 workbook: Workbook(name: "W", sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(output.issue)
+        let saved = SigmaProject(workbook: output.workbook, runs: output.reports)
+        let restored = try SigmaProject.decode(saved.encode())
+        let result = try XCTUnwrap(restored.runs.first?.movingAverage)
+        XCTAssertEqual(result.residuals, expected)
+        XCTAssertEqual(restored.workbook.sheets.first?.columns.last?.sampleNumbers, expected)
+        let bins = try XCTUnwrap(result.diagnostics?.histogram)
+        XCTAssertEqual(bins, saved.runs.first?.movingAverage?.diagnostics?.histogram)
+        XCTAssertEqual(bins.map(\.lower), [-2, -1, 0, 1])
+        XCTAssertEqual(bins.map(\.upper), [-1, 0, 1, 2])
+        XCTAssertEqual(bins.map(\.count), [1, 2, 2, 3])
+        let flat = Column(id: "C1", name: "Y", kind: .numeric, values: Array(repeating: .number(2), count: 5))
+        let exact = try MovingAverage.fit(flat, options: .init(length: 1), residualPlots: [.histogram])
+        XCTAssertEqual(exact.diagnostics?.histogram, [HistogramBin(lower: -0.5, upper: 0.5, count: 4)])
+        let empty = try MovingAverage.fit(flat, options: .init(length: 5), residualPlots: [.histogram])
+        XCTAssertEqual(empty.diagnostics?.histogram, [])
+    }
+
     func testPublishedMovingAverageExample() throws {
         let book = try read("ToothpasteSales.MWX")
         let sheet = try XCTUnwrap(book.sheets.first)

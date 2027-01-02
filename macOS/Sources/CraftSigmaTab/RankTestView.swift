@@ -11,7 +11,7 @@ struct RankTestView: View {
             if let shift = result.shift {
                 Text("Оценка сдвига").font(.headline)
                 AnalysisResultsTable(header: ["Оценка Ходжеса–Лемана", "Доверительные границы", "Достигнутое доверие"],
-                                     rows: [[number(shift.estimate), bounds(shift),
+                                     rows: [[AnalysisMetric.reportText(shift.estimate, precise: true), bounds(shift),
                                              shift.achievedConfidence.formatted(.percent.precision(.fractionLength(2)))]])
             }
             Text("Проверка гипотезы").font(.headline)
@@ -32,7 +32,7 @@ struct RankTestView: View {
 
     private var groupRows: [[String]] {
         var rows = result.groups.map { group in
-            [group.name, String(group.count), number(group.median)] +
+            [group.name, String(group.count), AnalysisMetric.reportText(group.median, precise: true)] +
                 (group.z.map { [number(group.averageRank), number($0)] } ?? [])
         }
         if result.df != nil {
@@ -57,9 +57,10 @@ struct RankTestView: View {
     }
 
     private func bounds(_ shift: RankTests.Shift) -> String {
-        if let lower = shift.lower, let upper = shift.upper { return "\(number(lower)) … \(number(upper))" }
-        if let lower = shift.lower { return "Нижняя \(number(lower))" }
-        return shift.upper.map { "Верхняя \(number($0))" } ?? "—"
+        func endpoint(_ value: Double) -> String { AnalysisMetric.reportText(value, precise: true) }
+        if let lower = shift.lower, let upper = shift.upper { return "\(endpoint(lower)) … \(endpoint(upper))" }
+        if let lower = shift.lower { return "Нижняя \(endpoint(lower))" }
+        return shift.upper.map { "Верхняя \(endpoint($0))" } ?? "—"
     }
 
     private func number(_ value: Double) -> String {

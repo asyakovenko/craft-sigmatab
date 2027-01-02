@@ -956,6 +956,11 @@ private struct ResultView: View {
             .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    private var regressionView: RegressionResultView? {
+        guard let regression = run.regression, run.generalLinearTablesOnly != true else { return nil }
+        return RegressionResultView(result: regression, source: run, addResult: addResult, tint: accent)
+    }
+
     var reportContent: some View {
         let verb = run.minitabCommandLines?.first?.prefix(while: \.isLetter).uppercased() ?? ""
         let isFishbone = verb.count >= 4 && "FISHBONE".hasPrefix(verb)
@@ -974,8 +979,21 @@ private struct ResultView: View {
 
     @ViewBuilder
     private var reportPrefix: some View {
+        reportHeading
+        if let charts = run.controlCharts {
+            ForEach(charts) { series in controlChart(series) }
+        }
+        analysisSections
+    }
+
+    @ViewBuilder
+    private var reportHeading: some View {
         if !isGraphPreview { Section { header } }
         if !isGraphPreview, let predictiveOptimizerAction { Section { predictiveOptimizerAction } }
+    }
+
+    @ViewBuilder
+    private var analysisSections: some View {
         Section { capabilityAndGageResults }
         Section { reliabilityAndExperimentResults }
         Section { distributionAndComparisonResults }
@@ -1060,18 +1078,36 @@ private struct ResultView: View {
             parts.append(.view(AnyView(metrics), keepTogether: false))
             return try WorkspacePrinting.reportParts(parts)
         }
+        if run.minitabGraphs?.isEmpty != false, let regression = regressionView, !regression.result.residualHistogram.isEmpty {
+            var parts: [WorkspacePrinting.ReportPart] = [
+                .view(AnyView(VStack(alignment: .leading, spacing: 8) { reportPrefix; storedGraphsAndTables }), keepTogether: false)
+            ]
+            if !isGraphPreview { parts.append(.view(AnyView(metrics), keepTogether: false)) }
+            parts.append(.view(AnyView(regression.residualHistogram), keepTogether: true))
+            return try WorkspacePrinting.reportParts(parts)
+        }
         let graphs = run.minitabGraphs ?? []
         let indices = visibleImportedGraphIndices
         // Lay out the chart and its summary separately to avoid stranding the heading below the chart.
         let grouped = run.minitabTables?.isEmpty == false && indices.contains {
             graphs[$0].boxplots != nil || graphs[$0].individualValuePlots != nil
         }
-        guard grouped || indices.contains(where: { MinitabImportedGraphView.needsPagination(graphs[$0]) }) else {
+        let charts = run.controlCharts ?? []
+        guard !charts.isEmpty || grouped || indices.contains(where: { MinitabImportedGraphView.needsPagination(graphs[$0]) }) else {
             return try WorkspacePrinting.report(reportContent)
         }
-        var parts: [WorkspacePrinting.ReportPart] = [
-            .view(AnyView(VStack(alignment: .leading, spacing: 8) { reportPrefix; storedGraphsBeforeImported }), keepTogether: false)
-        ]
+        var parts: [WorkspacePrinting.ReportPart] = []
+        if charts.isEmpty {
+            parts.append(.view(AnyView(VStack(alignment: .leading, spacing: 8) {
+                reportPrefix; storedGraphsBeforeImported
+            }), keepTogether: false))
+        } else {
+            parts.append(.view(AnyView(reportHeading), keepTogether: false, keepWithNext: true))
+            for series in charts { parts += controlChart(series).printParts }
+            parts.append(.view(AnyView(VStack(alignment: .leading, spacing: 8) {
+                analysisSections; storedGraphsBeforeImported
+            }), keepTogether: false))
+        }
         for index in indices {
             let graph = graphs[index]
             let rows = MinitabImportedGraphView.marginalReferenceRows(graph) ?? []
@@ -1173,18 +1209,16 @@ private struct ResultView: View {
         }
     }
 
+    private func controlChart(_ series: ControlChartSeries) -> ControlChartView {
+        let betweenWithin = run.minitabCommandLines?.first?.uppercased().hasPrefix("BWCH") == true
+        return ControlChartView(series: series, accent: accent, interactive: !isPrinting || series.rareEventSplit == nil,
+                                subgroupMeans: betweenWithin, standardized: ControlChartTables.isShortRun(run.minitabCommandLines ?? []),
+                                stacked: betweenWithin,
+                                lineStyles: (try? ControlLineStyles(lines: run.minitabCommandLines ?? [])) ?? .init())
+    }
+
     @ViewBuilder
     private var capabilityAndGageResults: some View {
-        if let charts = run.controlCharts {
-            let betweenWithin = run.minitabCommandLines?.first?.uppercased().hasPrefix("BWCH") == true
-            let shortRun = ControlChartTables.isShortRun(run.minitabCommandLines ?? [])
-            ForEach(charts) { series in
-                ControlChartView(series: series, accent: accent, interactive: !isPrinting || series.rareEventSplit == nil,
-                                 subgroupMeans: betweenWithin,
-                                 standardized: shortRun, stacked: betweenWithin,
-                                 lineStyles: (try? ControlLineStyles(lines: run.minitabCommandLines ?? [])) ?? .init())
-            }
-        }
         if let diagnostic = run.dispersionDiagnostic {
             AttributeDispersionView(result: diagnostic, accent: accent)
         }
@@ -1197,12 +1231,21 @@ private struct ResultView: View {
                                         store: outdated ? nil : storeAnalysisColumns).id(run.id)
         }
         if let capability = run.nonnormalCapability {
-            NonnormalCapabilityView(result: capability, accent: accent,
-                                    store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            if isPrinting {
+                NonnormalCapabilityReport(result: capability, accent: accent, forExport: true)
+            } else {
+                NonnormalCapabilityView(result: capability, accent: accent,
+                                        store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            }
         }
         if let capability = run.normalCapability {
-            NormalCapabilityView(result: capability, accent: accent,
-                                  store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            if isPrinting {
+                if capability.sixpack != nil, let title = capability.options.graphTitle { Text(title).font(.headline) }
+                NormalCapabilityReport(result: capability, accent: accent, forExport: true)
+            } else {
+                NormalCapabilityView(result: capability, accent: accent,
+                                      store: outdated ? nil : storeAnalysisColumns).id(run.id)
+            }
         }
         if let gage = run.gageRR {
             GageRRView(result: gage, accent: accent).id(run.id)
@@ -1288,8 +1331,12 @@ private struct ResultView: View {
             ReliabilityDistributionOverviewView(result: overview).id(run.id)
         }
         if let automatic = run.automatedCapability {
-            AutomatedCapabilityView(result: automatic, accent: accent, source: source, outdated: outdated,
-                                    addResult: addResult).id(run.id)
+            if isPrinting {
+                AutomatedCapabilityReport(result: automatic, accent: accent, forExport: true)
+            } else {
+                AutomatedCapabilityView(result: automatic, accent: accent, source: source, outdated: outdated,
+                                        addResult: addResult).id(run.id)
+            }
         }
     }
 
@@ -1474,10 +1521,7 @@ private struct ResultView: View {
             }
             .id(run.id)
         }
-        if let regression = run.regression, run.generalLinearTablesOnly != true {
-            RegressionResultView(result: regression, source: run, addResult: addResult, tint: accent)
-                .id(run.id)
-        }
+        if let regressionView { regressionView.id(run.id) }
         if !isPrinting, run.mixedEffects == nil, !outdated, let source, !run.comparisonTerms.isEmpty {
             DisclosureGroup("Сравнение средних") {
                 MeanComparisonForm(source: run, worksheet: source, addResult: addResult)
@@ -1949,7 +1993,7 @@ private struct ResultView: View {
                 }
             }
             ForEach(visible, id: \.self) { index in
-                let table = tables[index]
+                let table = run.inferenceDisplayTable(tables[index])
                 if (run.isCARTClassification || run.title == RandomForestClassification.title), !isPrinting,
                    let chart = CARTClassificationChart(table: table) {
                     chart
@@ -1964,9 +2008,10 @@ private struct ResultView: View {
                             values.enumerated().map { column, cell in
                                 let triangle = covariance || (correlation && table.section == "Матрица корреляций")
                                 if column == probability, let p = cell.number {
-                                    return reportedPValue(p) { $0.map { Cell.number($0).text } ?? "—" }
+                                    let alpha = table.headers.first == "α" ? values.first?.number : nil
+                                    return reportedPValue(p, alpha: alpha)
                                 }
-                                return triangle && column > row + 1 ? "" : cell.text
+                                return triangle && column > row + 1 ? "" : table.resultText(cell, column: column)
                             }
                         })
                     }
@@ -1984,7 +2029,7 @@ private struct ResultView: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(metric.name)
                     Spacer(minLength: 16)
-                    Text(format(metric)).monospacedDigit().textSelection(.enabled)
+                    Text(metric.reportText).monospacedDigit().textSelection(.enabled)
                 }
                 .padding(.vertical, 8)
             }
@@ -1999,13 +2044,6 @@ private struct ResultView: View {
     private func saveNonparametricFits(_ fits: NonparametricFits) -> some View {
         Button("Сохранить оценки и остатки на лист") { addSheet(run.title, fits.worksheetColumns()) }
     }
-
-    private func format(_ metric: AnalysisMetric) -> String {
-        if metric.value != 0 && abs(metric.value) < 0.001 {
-            return metric.value.formatted(.number.notation(.scientific).precision(.significantDigits(1...8)))
-        }
-        return metric.value.formatted(.number.precision(.significantDigits(1...10)))
-    }
 }
 
 private func optimizationModel(_ run: AnalysisRun) -> LinearRegressionModel? {
@@ -2019,16 +2057,44 @@ struct HistogramPlotView: View {
     let accent: Color
 
     var body: some View {
+        let low = bins[0].lower, high = bins[bins.count - 1].upper
         Chart(bins) { bin in
             RectangleMark(xStart: .value("Нижняя граница", bin.lower),
                           xEnd: .value("Верхняя граница", bin.upper),
                           yStart: .value("Начало частоты", 0), yEnd: .value("Частота", bin.count))
                 .foregroundStyle(accent)
         }
-        .chartXScale(domain: bins[0].lower...bins[bins.count - 1].upper)
+        .chartXScale(domain: low...high)
+        .chartXAxis { Self.labels(for: bins, domain: low...high) }
         .chartYAxisLabel("Частота")
         .frame(height: 250)
         .accessibilityLabel("Гистограмма выбранного столбца")
+    }
+
+    @AxisContentBuilder
+    static func labels(for bins: [HistogramBin], domain: ClosedRange<Double>) -> some AxisContent {
+        let magnitude = max(abs(domain.lowerBound), abs(domain.upperBound))
+        if domain.upperBound - domain.lowerBound <= magnitude / 10,
+           let low = bins.first?.lower, let high = bins.last?.upper {
+            // Compact scientific labels can hide the entire range after a large shift.
+            let fullWidth = domain.lowerBound == low && domain.upperBound == high
+            let edges = bins.count > 1 && fullWidth ? [low, bins[bins.count / 2].lower, high] : [low, high]
+            AxisMarks(values: edges) { tick in
+                AxisGridLine()
+                AxisTick()
+                if let x = tick.as(Double.self) {
+                    let anchor: UnitPoint = x == low ? .topLeading : x == high ? .topTrailing : .top
+                    AxisValueLabel(anchor: anchor, collisionResolution: .greedy) {
+                        let format = FloatingPointFormatStyle<Double>.number.grouping(.never)
+                            .precision(.significantDigits(1...17))
+                        Text(x.formatted(magnitude < 1e-4 || magnitude >= 1e17
+                                         ? format.notation(.scientific) : format)).fixedSize()
+                    }
+                }
+            }
+        } else {
+            AxisMarks()
+        }
     }
 }
 

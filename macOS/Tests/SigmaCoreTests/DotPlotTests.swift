@@ -150,6 +150,17 @@ final class DotPlotTests: XCTestCase {
         XCTAssertNil(DotPlot(table: .init(section: explicit.section, title: explicit.title, headers: explicit.headers, rows: bad)))
     }
 
+    func testManualCutpointsKeepRowsOnTheirSideOfWideBins() throws {
+        let csv = "X\n9999998000000\n9999999999999\n10000000000000\n10000000000001\n10000002000000"
+        let book = try DelimitedWorkbook.read(Data(csv.utf8), name: "W")
+        let cmd = "DOTPLOT C1;\nCUTPOINT 9999998000000 10000000000000 10000002000000."
+        let output = try SessionCommands.execute(cmd, workbook: book, sheetID: 0)
+        XCTAssertNil(output.issue)
+        let plot = try XCTUnwrap(output.reports.first?.minitabTables?.first.flatMap(DotPlot.init(table:)))
+        XCTAssertEqual(plot.groups.first?.bins.map(\.count), [2, 3])
+        XCTAssertEqual(plot.groups.first?.bins.compactMap(\.observationRows), [[1, 2], [3, 4, 5]])
+    }
+
     func testLargeOffsetCutpointsKeepOriginalRowsInCorrectBins() throws {
         let data = "Value\n1000000000000000\n1000000000000000.5\n1000000000000001\n1000000000000001.5\n1000000000000002"
         let book = try DelimitedWorkbook.read(Data(data.utf8), name: "Precise")

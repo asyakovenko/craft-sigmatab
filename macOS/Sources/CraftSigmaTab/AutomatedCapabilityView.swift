@@ -47,19 +47,19 @@ struct AutomatedCapabilityFields: View {
     @Binding var form: Form
 
     var body: some View {
-        TextField("Нижняя граница (LSL)", text: $form.lower, prompt: Text("Не задана"))
-        TextField("Верхняя граница (USL)", text: $form.upper, prompt: Text("Не задана"))
+        AnalysisTextField.labeled("Нижняя граница (LSL)", text: $form.lower, hint: "Не задана")
+        AnalysisTextField.labeled("Верхняя граница (USL)", text: $form.upper, hint: "Не задана")
         Picker("Метод пригодности", selection: $form.preferred) {
             Text("Автоматически").tag(nil as Method?)
             ForEach(Method.ordered) { method in Text(method.name).tag(Optional(method)) }
         }
         if form.preferred != nil { Toggle("Сравнить с другими методами", isOn: $form.compare) }
         DisclosureGroup("Настройки пригодности") {
-            TextField("Цель", text: $form.target, prompt: Text("Не задана"))
+            AnalysisTextField.labeled("Цель", text: $form.target, hint: "Не задана")
             if form.preferred == nil || form.compare {
-                TextField("Уровень значимости α", text: $form.alpha, prompt: Text("0,05"))
+                AnalysisTextField.labeled("Уровень значимости α", text: $form.alpha, hint: "0,05")
             }
-            TextField("Допуск, σ", text: $form.tolerance, prompt: Text("6"))
+            AnalysisTextField.labeled("Допуск, σ", text: $form.tolerance, hint: "6")
             Picker("Индексы", selection: $form.naming) {
                 ForEach(NonparametricCapability.Naming.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -74,10 +74,10 @@ struct AutomatedCapabilityFields: View {
                 ForEach(NormalCapability.Confidence.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
             if form.confidence != .none {
-                TextField("Уровень доверия, %", text: $form.confidenceLevel, prompt: Text("95"))
+                AnalysisTextField.labeled("Уровень доверия, %", text: $form.confidenceLevel, hint: "95")
             }
             Toggle("Гистограмма пригодности", isOn: $form.showGraph)
-            if form.showGraph { TextField("Заголовок графика", text: $form.title) }
+            if form.showGraph { AnalysisTextField.labeled("Заголовок графика", text: $form.title) }
         }
     }
 }
@@ -174,7 +174,7 @@ struct AutomatedCapabilityView: View {
     }
 }
 
-private struct AutomatedCapabilityReport: View {
+struct AutomatedCapabilityReport: View {
     let result: AutomatedCapability.Result
     let accent: Color
     var forExport = false
@@ -216,6 +216,16 @@ private struct AutomatedCapabilityReport: View {
         }
         return VStack(alignment: .leading, spacing: 7) {
             Text("Сравнение методов").font(.headline)
+            if result.options.preferred == nil {
+                ForEach(result.evaluations) { entry in
+                    if entry.failure == nil, entry.pBound == nil, let p = entry.pValue,
+                       number(p) == number(result.options.alpha) {
+                        let sign = p == result.options.alpha ? "=" : p < result.options.alpha ? "<" : ">"
+                        Text("\(entry.method.name) до округления  ·  p \(sign) α  ·  \(AnalysisMetric.reportText(p, precise: true)) \(sign) \(AnalysisMetric.reportText(result.options.alpha, precise: true))")
+                            .font(.callout.monospacedDigit())
+                    }
+                }
+            }
             AnalysisResultsTable(header: ["Метод", "p", "Ppk / Cnpk", "Cpk", "Положение", "Масштаб", "Порог", "Форма"],
                                  rows: rows, scrolls: !forExport)
             let unavailable = result.evaluations.filter { $0.failure != nil }
@@ -228,6 +238,6 @@ private struct AutomatedCapabilityReport: View {
     }
 
     private func number(_ value: Double?) -> String {
-        value?.formatted(.number.precision(.fractionLength(0...6))) ?? "—"
+        NormalCapabilityReport.display(value, digits: 6)
     }
 }

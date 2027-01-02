@@ -210,6 +210,60 @@ public enum ControlCharts {
         return (origin, mean, MeanResidual(readings, mean: mean))
     }
 
+    // With known σ the table and polynomials have integer coefficients
+    // after multiplication by 10⁸. Keep both edges until after rule 1.
+    struct HistoricalRange {
+        let limits: ControlLimits
+        private let lower, upper: Statistics.Expansion
+        private let factor: Double
+
+        init?(size: Int, sigma: Double?, width: Double = 3) throws {
+            guard let sigma else { return nil }
+            let constants = NormalCapabilityDispersion.rangeConstants(size)
+            let d2 = (constants.d2 * 1e8).rounded(), d3 = (constants.d3 * 1e8).rounded()
+            let peak = max(sigma, width * sigma)
+            let scale = peak < 0x1p-768 ? 0x1p256 : peak > 0x1p768 ? 0x1p-256 : 1.0
+            let unit = sigma * scale
+            var center = Statistics.Expansion(), radius = Statistics.Expansion()
+            center.addProduct(unit, d2)
+            radius.addProduct(unit, width)
+            var lo = center, hi = center
+            for part in radius.parts {
+                lo.addProduct(-part, d3)
+                hi.addProduct(part, d3)
+            }
+            guard hi.leading.isFinite else { throw Statistics.rangeError }
+            func coordinate(_ edge: Statistics.Expansion) -> Double {
+                guard edge.leading > 0 else { return 0 }
+                let rounded = edge.leading / 1e8
+                var residual = edge
+                residual.addProduct(-rounded, 1e8)
+                return (rounded + residual.parts.reduce(0, +) / 1e8) / scale
+            }
+            limits = ControlLimits(lower: coordinate(lo), center: coordinate(center), upper: coordinate(hi))
+            guard limits.upper.isFinite else { throw Statistics.rangeError }
+            lower = lo
+            upper = hi
+            factor = scale * 1e8
+        }
+
+        func ruleOne(_ value: Double?, readings: @autoclosure () -> [Double]) -> Bool? {
+            guard let value, value == limits.lower || value == limits.upper else { return nil }
+            let data = readings()
+            guard let high = data.max(), let low = data.min() else { return nil }
+            let tail = abs(high) >= abs(low) ? (high - value) - low : (-low - value) + high
+            func gap(_ edge: Statistics.Expansion) -> Double {
+                var difference = edge
+                difference.addProduct(-value, factor)
+                // Scaling the smallest subnormal down can erase its sign.
+                if difference.leading == 0 { return -tail }
+                difference.addProduct(-tail, factor)
+                return difference.leading
+            }
+            return gap(lower) > 0 || gap(upper) < 0
+        }
+    }
+
     public static func individuals(_ data: [Double?], span: Int = 2,
                                    options: ControlChartOptions = .init()) throws -> ControlChartResult {
         try options.validate()
@@ -229,9 +283,14 @@ public enum ControlCharts {
         let individualLimits = try limits(center, sigma, options.limitWidth, origin: origin)
         let rangeCenter = constants.d2 * sigma
         let rangeSD = constants.d3 * sigma
-        let movingLimits = try limits(rangeCenter, rangeSD, options.limitWidth, nonnegative: true)
+        let band = try HistoricalRange(size: span, sigma: options.historicalSigma, width: options.limitWidth)
+        let movingLimits = try band?.limits ?? limits(rangeCenter, rangeSD, options.limitWidth, nonnegative: true)
         let individuals = data.map { Sample(value: $0.map { $0 - origin }, size: $0 == nil ? 0 : 1, limits: individualLimits, sd: sigma) }
-        let movingRanges = ranges.map { Sample(value: $0, size: $0 == nil ? 0 : span, limits: movingLimits, sd: rangeSD) }
+        let movingRanges = ranges.indices.map { index in
+            let value = ranges[index]
+            let rule = band?.ruleOne(value, readings: data[(index + 1 - span)...index].compactMap { $0 })
+            return Sample(value: value, size: value == nil ? 0 : span, limits: movingLimits, sd: rangeSD, ruleOne: rule)
+        }
         return ControlChartResult(series: [series(.individuals, individuals, tests: options.orderedTests,
                                                   testLengths: options.testLengths, origin: origin,
                                                   locationWidth: options.limitWidth, centerResidual: centerResidual),
@@ -279,7 +338,8 @@ public enum ControlCharts {
                 let c4 = Statistics.c4(degreesOfFreedom: Double(size - 1))
                 let stdev = try Statistics.sampleDeviation(data, center: mean, residual: residual)
                 return GroupSummary(size: size, label: group.label, mean: mean, residual: remainder, spread: stdev,
-                                    correction: unbiasSigma ? c4 : 1, spreadSD: sqrt(1 - c4 * c4) / (unbiasSigma ? 1 : c4))
+                                    correction: unbiasSigma ? c4 : 1,
+                                    spreadSD: Statistics.sDeviationFactor(size - 1) / (unbiasSigma ? 1 : c4))
             }
         }
         let spreads = selected.map { summary[$0] }.filter { $0.spread != nil }
@@ -314,12 +374,19 @@ public enum ControlCharts {
             return Sample(value: group.mean, residual: group.residual, label: group.label, size: group.size,
                           limits: try fixedMeanLimits ?? limits(center, sd, options.limitWidth, origin: origin), sd: sigma)
         }
-        let dispersionPoints = try summary.map { group -> Sample in
+        var bands = [Int: HistoricalRange]()
+        let dispersionPoints = try summary.indices.map { index -> Sample in
+            let group = summary[index]
             guard let spread = group.spread else { return Sample(label: group.label, size: group.size) }
             let sd = group.spreadSD * sigma
             guard spread.isFinite else { throw Statistics.rangeError }
-            return Sample(value: spread, label: group.label, size: group.size,
-                          limits: try limits(group.correction * sigma, sd, options.limitWidth, nonnegative: true), sd: sd)
+            if dispersion == .range, let sigma = options.historicalSigma, bands[group.size] == nil {
+                bands[group.size] = try HistoricalRange(size: group.size, sigma: sigma, width: options.limitWidth)
+            }
+            let band = bands[group.size]
+            let bounds = try band?.limits ?? limits(group.correction * sigma, sd, options.limitWidth, nonnegative: true)
+            let rule = band?.ruleOne(spread, readings: groups[index].values)
+            return Sample(value: spread, label: group.label, size: group.size, limits: bounds, sd: sd, ruleOne: rule)
         }
         let kind: ControlChartKind = dispersion == .range ? .range : .standardDeviation
         return ControlChartResult(series: [series(.mean, means, tests: options.orderedTests,
@@ -358,6 +425,8 @@ public enum ControlCharts {
         // Z-MR may distinguish readings that share a plotted coordinate.
         var sideOfCenter: Int8?
         var directionFromPrevious: Int8?
+        // The source may have a stricter comparison than the plotted coordinates allow.
+        var ruleOne: Bool?
     }
 
     static func groups(_ data: [Double?], by grouping: Grouping) throws -> [Group] {
@@ -396,14 +465,12 @@ public enum ControlCharts {
         guard !groups.isEmpty else {
             throw SigmaError.invalid("Для оценки σ нужна подгруппа хотя бы с двумя наблюдениями.")
         }
-        let weights = groups.map { pow($0.correction / $0.spreadSD, 2) }
-        let total = weights.reduce(0, +)
-        let sigma = zip(groups, weights).reduce(0.0) { sum, pair in
-            let (group, weight) = pair
-            return sum + (weight / total) * ((group.spread ?? 0) / group.correction)
+        var average = NormalCapabilityDispersion.WeightedSpread()
+        for group in groups {
+            guard let spread = group.spread else { throw Statistics.subgroupError }
+            average.add(spread / group.correction, weight: pow(group.correction / group.spreadSD, 2))
         }
-        guard sigma.isFinite else { throw Statistics.rangeError }
-        return sigma
+        return try average.value()
     }
 
     static func limits(_ center: Double, _ sd: Double, _ width: Double,
@@ -509,8 +576,9 @@ public enum ControlCharts {
                 for test in selected where recent.count >= lengths[test - 1] {
                     let triggered: Bool
                     if test == 1 {
-                        triggered = zoneLimits?.outer.outside(reading) ?? outside(value, limits, sd: sample.sd,
-                            width: locationWidth, residual: sample.residual, centerResidual: centerResidual)
+                        triggered = zoneLimits?.outer.outside(reading) ?? sample.ruleOne
+                            ?? outside(value, limits, sd: sample.sd, width: locationWidth,
+                                       residual: sample.residual, centerResidual: centerResidual)
                     } else {
                         triggered = fails(test, recent.suffix(lengths[test - 1]), zoneLimits: zoneLimits,
                                           centerResidual: centerResidual)

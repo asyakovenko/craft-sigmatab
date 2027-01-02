@@ -61,21 +61,7 @@ struct CapabilityHistogram: View {
                 }
             }
             .chartXScale(domain: start...end)
-            .chartXAxis {
-                if axis.isScaled {
-                    AxisMarks(values: .automatic(desiredCount: 5)) { tick in
-                        AxisGridLine()
-                        AxisTick()
-                        if let x = tick.as(Double.self) {
-                            AxisValueLabel(anchor: .top, collisionResolution: .greedy) {
-                                Text(number(axis.value(x))).fixedSize()
-                            }
-                        }
-                    }
-                } else {
-                    AxisMarks()
-                }
-            }
+            .chartXAxis { Self.labels(start, end, measurement: axis.value) }
             .chartForegroundStyleScale(domain: visibleCurves, range: colors)
             .chartXAxisLabel(result.johnsonParameters != nil ? "Измерение после Джонсона"
                             : result.lambda != nil ? "Измерение после Бокса — Кокса" : "Измерение")
@@ -89,15 +75,33 @@ struct CapabilityHistogram: View {
         .background(.quaternary.opacity(0.32), in: RoundedRectangle(cornerRadius: 10))
     }
 
+    static func labels(_ first: Double, _ last: Double,
+                       measurement: @escaping (Double) -> Double = { $0 }) -> some AxisContent {
+        let low = measurement(first), high = measurement(last)
+        let narrow = abs(high - low) < max(abs(low), abs(high)) * 1e-4
+        return AxisMarks(values: .automatic(desiredCount: narrow ? 3 : 5)) { tick in
+            AxisGridLine()
+            AxisTick()
+            if let x = tick.as(Double.self) {
+                let value = measurement(x)
+                let anchor: UnitPoint = tick.index == 0 ? .topLeading : tick.index == tick.count - 1 ? .topTrailing : .top
+                AxisValueLabel(anchor: anchor, collisionResolution: .greedy) {
+                    let scientific = value != 0 && (abs(value) < 1e-4 || abs(value) >= 1e17)
+                    let digits = narrow ? 17 : 6
+                    Text(value.formatted(.number.grouping(.never)
+                        .notation(scientific ? .scientific : .automatic)
+                        .precision(.significantDigits(1...digits)))).fixedSize()
+                }
+            }
+        }
+    }
+
     private func standardized(_ x: Double, sigma: Double) -> Double {
         let delta = x - result.mean
         return delta.isFinite ? delta / sigma : ((x / 2 - result.mean / 2) / sigma) * 2
     }
 
     private func number(_ value: Double) -> String {
-        if abs(value) >= 1e9 || (value != 0 && abs(value) < 1e-6) {
-            return value.formatted(.number.notation(.scientific).precision(.significantDigits(1...5)))
-        }
-        return value.formatted(.number.precision(.fractionLength(0...7)))
+        AnalysisMetric.reportText(value, precise: true)
     }
 }

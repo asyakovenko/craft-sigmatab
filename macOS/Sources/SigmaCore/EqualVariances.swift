@@ -76,7 +76,7 @@ enum EqualVariances {
             }
             if samples.count == 2 {
                 let test = try TwoVariances.fTest(samples[0], samples[1], ratio: samples[0].varianceRatio(to: samples[1]),
-                                                   options: .init())
+                                                   options: .init(alpha: options.alpha), cancellation: cancellation)
                 tests = [(test.name, test.statistic, test.df1, test.df2, test.p)]
             } else {
                 tests = [try bartlett(samples, alpha: options.alpha, cancellation: cancellation)]
@@ -173,7 +173,7 @@ enum EqualVariances {
         return exponent < 0 ? value / power : value * power
     }
 
-    private static func decimal(_ total: Statistics.Expansion) -> Decimal {
+    static func decimal(_ total: Statistics.Expansion) -> Decimal {
         var result = Decimal(0)
         // The scaled sums of squares are at least of order one. Parts
         // below 2^-160 cannot affect even the 38-digit Decimal result.
@@ -191,7 +191,7 @@ enum EqualVariances {
     static let pi = Decimal(string: "3.141592653589793238462643383279502884", locale: Locale(identifier: "en_US_POSIX"))!
     private static let ln2 = Decimal(string: "0.693147180559945309417232121458176568", locale: Locale(identifier: "en_US_POSIX"))!
 
-    private static func logarithm(_ value: Decimal, shift: Int, subtractLinear: Bool = false) throws -> Decimal {
+    static func logarithm(_ value: Decimal, shift: Int, subtractLinear: Bool = false) throws -> Decimal {
         guard !value.isNaN, value > 0 else { throw Statistics.rangeError }
         var x = value, exponent = shift
         while x > 1.5 { x /= 2; exponent += 1 }
@@ -240,8 +240,8 @@ enum EqualVariances {
     // totals need Decimal precision, not the individual observations.
     static func sumOfSquares(_ sample: OneVariance.Sample, cancellation: () throws -> Void) throws -> Decimal {
         let scale = sample.deviation.binade
-        var sum = Statistics.Expansion(), squares = Statistics.Expansion()
-        guard let values = sample.observations, let first = values.first else {
+        guard let values = sample.observations, !values.isEmpty else {
+            var squares = Statistics.Expansion()
             // Summarised samples already supply the variance or its root.
             if !sample.suppliedDeviation, let variance = sample.variance {
                 squares.add(variance / scale / scale)
@@ -250,7 +250,19 @@ enum EqualVariances {
             }
             return decimal(squares) * Decimal(sample.count - 1)
         }
+        return try sumOfSquares(values, scale: scale, cancellation: cancellation)
+    }
+
+    static func sumOfSquares(_ values: [Double], scale: Double, cancellation: () throws -> Void) throws -> Decimal {
+        guard let first = values.first else { return 0 }
+        var sum = Statistics.Expansion(), squares = Statistics.Expansion()
         let origin = first / scale
+        // A constant group can be arbitrarily far from the pooled scale.
+        if !origin.isFinite {
+            try cancellation()
+            guard values.allSatisfy({ $0 == first }) else { throw Statistics.rangeError }
+            return 0
+        }
         for (i, observation) in values.enumerated() {
             if i.isMultiple(of: 1024) { try cancellation() }
             let x = observation / scale
@@ -265,7 +277,7 @@ enum EqualVariances {
             }
         }
         let total = decimal(sum)
-        return decimal(squares) - total * total / Decimal(sample.count)
+        return decimal(squares) - total * total / Decimal(values.count)
     }
 
     private static func bartlett(_ samples: [OneVariance.Sample], alpha: Decimal,
@@ -310,6 +322,20 @@ enum EqualVariances {
     // Accumulate Gamma(k/2) by recurrence and rescale the product
     // in powers of two to avoid overflow for large groups.
     private static func logGamma(_ twice: Int, cancellation: () throws -> Void) throws -> Decimal {
+        // For z >= 1024 the next Stirling term is below 5e-42.
+        // Avoid thousands of recurrence steps for large summary counts.
+        if twice >= 2048 {
+            try cancellation()
+            let z = Decimal(twice) / 2
+            let t = 1 / (z * z)
+            var c = -Decimal(691) / 360360
+            c = 1 / Decimal(1188) + t * c
+            c = -1 / Decimal(1680) + t * c
+            c = 1 / Decimal(1260) + t * c
+            c = -1 / Decimal(360) + t * c
+            c = 1 / Decimal(12) + t * c
+            return try (z - 0.5) * logarithm(z, shift: 0) - z + logarithm(2 * pi, shift: 0) / 2 + c / z
+        }
         var product = Decimal(1), shift = 0
         for k in stride(from: twice.isMultiple(of: 2) ? 2 : 1, to: twice, by: 2) {
             if k % 1024 < 2 { try cancellation() }
@@ -443,19 +469,28 @@ enum EqualVariances {
         return (result.statistic, result.p)
     }
 
+    // Decimal division can leave a short significand even for a
+    // non-terminating quotient. Recover the remaining digits once.
+    static func quotient(_ value: Decimal, _ divisor: Decimal) -> Decimal {
+        let q = value / divisor
+        guard !q.isNaN, q != 0, q.significand < Decimal(sign: .plus, exponent: 30, significand: 1) else { return q }
+        return q + (value - q * divisor) / divisor
+    }
+
     // Shared F tail for variance tests and the squared correlation t.
+    // The first beta term times a/2 gives |dSF/d(log F)| for quantile refinement.
     static func fBoundary(between: Decimal, within: Decimal, m: Int, n: Int, alpha: Decimal,
                           alternative: Alternative = .twoSided, negative: Bool = false,
-                          cancellation: () throws -> Void) throws -> (statistic: Double, p: Double, area: Decimal?) {
+                          cancellation: () throws -> Void) throws -> (statistic: Double, p: Double, area: Decimal?, slope: Decimal?) {
         guard within > 0, between >= 0 else { throw Statistics.rangeError }
-        if between == 0 { return (0, alternative == .twoSided ? 1 : 0.5, nil) }
-        let f = between * Decimal(n) / (within * Decimal(m))
+        if between == 0 { return (0, alternative == .twoSided ? 1 : 0.5, nil, nil) }
+        let f = quotient(between * Decimal(n), within * Decimal(m))
         // Evaluate I_x(a/2, b/2) at x <= 1/2. For large F integrate
         // the upper tail directly instead of subtracting a CDF near one.
         let upper = between > within
         let (a, b) = upper ? (n, m) : (m, n)
-        let x = min(between, within) / (within + between)
-        let y = max(between, within) / (within + between)
+        let x = quotient(min(between, within), within + between)
+        let y = 1 - x
         let logC = try logGamma(a + b, cancellation: cancellation) - logGamma(a + 2, cancellation: cancellation)
             - logGamma(b, cancellation: cancellation)
         let logTerm = try logC + (Decimal(a) * logarithm(x, shift: 0) + Decimal(b) * logarithm(y, shift: 0)) / 2
@@ -465,25 +500,46 @@ enum EqualVariances {
             if alternative != .twoSided {
                 tail = (alternative == .less) == negative ? tail / 2 : 1 - tail / 2
             }
-            return (value, tail, nil)
+            return (value, tail, nil, nil)
         }
-        var term = exponential(logTerm)
-        var area = term
+        let first = exponential(logTerm)
+        let area = try betaSeries(x, a: Decimal(a), b: Decimal(b), first: first,
+                                  cancellation: cancellation)
+        guard let value = Double(f.description), value.isFinite else { throw Statistics.rangeError }
+        var tail = upper ? area : 1 - area
+        if alternative != .twoSided {
+            tail = (alternative == .less) == negative ? tail / 2 : 1 - tail / 2
+        }
+        return (value, try probability(tail, alpha: alpha), tail, first * Decimal(a) / 2)
+    }
+
+    private static func betaSeries(_ x: Decimal, a: Decimal, b: Decimal, first: Decimal,
+                                   cancellation: () throws -> Void) throws -> Decimal {
+        var term = first, area = term
         for i in 1...10_000 {
             if i.isMultiple(of: 1024) { try cancellation() }
-            term *= x * Decimal(a + b + 2 * i - 2) / Decimal(a + 2 * i)
+            term *= x * (a + b + Decimal(2*i - 2)) / (a + Decimal(2*i))
             let next = area + term
-            if next == area {
-                guard let value = Double(f.description), value.isFinite else { throw Statistics.rangeError }
-                var tail = upper ? area : 1 - area
-                if alternative != .twoSided {
-                    tail = (alternative == .less) == negative ? tail / 2 : 1 - tail / 2
-                }
-                return (value, try probability(tail, alpha: alpha), tail)
-            }
+            if next == area { return area }
             area = next
         }
         throw Statistics.rangeError
+    }
+
+    // t² is F(1,ν), including non-integral Welch ν. Its beta normalizer is
+    // 1/B(1/2,ν/2) = sqrt(ν*c4²(ν)/(2π)). The first term also gives the
+    // derivative needed to refine the confidence limit without another PDF.
+    static func tBoundary(_ t: Decimal, df: Decimal) throws -> (area: Decimal, slope: Decimal) {
+        guard t > 0, df >= 1 else { throw Statistics.rangeError }
+        let f = t*t, upper = f > df
+        let a = upper ? df : 1, b = upper ? 1 : df
+        let x = min(f, df) / (df + f)
+        let logY = try logarithm(1-x, shift: 0, subtractLinear: true) - x
+        let exponent = try (a * logarithm(x, shift: 0) + b * logY) / 2
+        let normalizer = Statistics.decimalRoot(df * Statistics.c4Squared(df) / (2 * pi))
+        let first = 2 * normalizer * exponential(exponent) / a
+        let area = try betaSeries(x, a: a, b: b, first: first, cancellation: {})
+        return (upper ? area : 1-area, first*a/t)
     }
 
     private static func multipleComparisons(_ samples: [OneVariance.Sample], counts: [Double], logs: [Double],

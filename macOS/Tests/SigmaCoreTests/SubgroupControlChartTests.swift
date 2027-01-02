@@ -101,6 +101,163 @@ final class SubgroupControlChartTests: XCTestCase {
         XCTAssertNotNil(bad.issue)
     }
 
+    func testLongRangeAndSChartsKeepBoundarySignalsWhenReversed() throws {
+        // With m groups (-1, 1) and (-t, t), the first spread crosses its
+        // limit at t = (m * c / (c + 3 * s) - 1) / (m - 1).
+        for (n, r, s) in [(1024, 0.30538597205263374, 0.3054568119737341),
+                          (4096, 0.3058948467983927, 0.305965634822115)] {
+            for (method, t) in [(ControlCharts.Dispersion.range, r), (.standardDeviation, s)] {
+                let pairs = [-1.0, 1.0] + (1..<n).flatMap { _ in [-t, t] }
+                for reversed in [false, true] {
+                    let chart = try ControlCharts.subgroups(reversed ? Array(pairs.reversed()) : pairs,
+                                                            grouping: .size(2), dispersion: method)
+                    XCTAssertEqual(chart.series[1].signals.map(\.index), n == 1024 ? [reversed ? n : 1] : [])
+                }
+            }
+        }
+    }
+
+    func testCapabilityAndSixpackKeepGroupOrderIndependentCpkDecision() throws {
+        let t = 1.0000000000001
+        let pairs = (0..<4096).flatMap { i in i < 2048 ? [-1.0, 1.0] : [-t, t] }
+        // sigma = (1 + t) / d2 for RBAR, (1 + t) * sqrt(pi) / 2 for SBAR.
+        for (ranges, expected, spec) in [(true, 1.7730496453901594, 5.319148936170425),
+                                         (false, 1.7724538509056045, 5.31736155271676)] {
+            var options = NormalCapability.Options(upper: spec)
+            options.estimator = ranges ? .ranges : .deviations
+            options.sixpack = .init()
+            options.sixpack?.dispersion = ranges ? .range : .standardDeviation
+            for values in [pairs, Array(pairs.reversed())] {
+                let chart = try ControlCharts.subgroups(values, grouping: .size(2),
+                                                        dispersion: ranges ? .range : .standardDeviation)
+                let col = Column(id: "C1", name: "X", kind: .numeric, values: values.map(Cell.number))
+                let fit = try NormalCapability.fit([col], grouping: .size(2), options: options)
+                let within = try XCTUnwrap(fit.within)
+                XCTAssertEqual(chart.sigma, expected, accuracy: 3 * expected.ulp)
+                XCTAssertEqual(within.sigma, expected, accuracy: 3 * expected.ulp)
+                XCTAssertLessThan(try XCTUnwrap(within.centered?.estimate), 1)
+                let six = try XCTUnwrap(fit.sixpack?.charts.last?.points.first?.limits)
+                XCTAssertEqual(six, chart.series[1].points.first?.limits)
+            }
+        }
+    }
+
+    func testPooledSChartIncludesLowPartsOfLargeGroups() throws {
+        for (size, t, expected, signal) in [(1025, 0.8714661614363198, 0.8714661614363198, false),
+                                             (4096, 0.9347863976578032, 0.9349005282238421, true)] {
+            func group(_ v: Double) -> ControlCharts.Group {
+                var values = (0..<(size / 2)).flatMap { _ in [-v, v] }
+                if size % 2 == 1 { values.append(0) }
+                return .init(values: values)
+            }
+            // Symmetric groups have zero mean and sum of squares 2 * floor(n / 2) * v².
+            let result = try ControlCharts.subgroups([group(1), group(t)], cells: size * 2,
+                                                     dispersion: .standardDeviation, options: .init(), pooled: true)
+            let chart = result.series[1]
+            XCTAssertEqual(try XCTUnwrap(chart.points[1].value), expected, accuracy: 3 * expected.ulp)
+            XCTAssertEqual(chart.points[0].tests, signal ? [1] : [])
+        }
+    }
+
+    func testSBarWeightsForUnequalGroupsAgreeWithCapability() throws {
+        let a = (0..<512).flatMap { _ in [-1.0, 1.0] } + [0.0]
+        let b = (0..<2048).flatMap { _ in [-3.0, 3.0] }
+        let chart = try ControlCharts.subgroups([.init(values: a), .init(values: b)], cells: a.count + b.count,
+                                                dispersion: .standardDeviation, options: .init())
+        let col = Column(id: "C1", name: "X", kind: .numeric, values: (a + b).map(Cell.number))
+        let ids = Column(id: "C2", name: "Groups", kind: .text,
+                         values: Array(repeating: Cell.text("A"), count: a.count) + Array(repeating: .text("B"), count: b.count))
+        var options = NormalCapability.Options(upper: 7.80140641610506)
+        options.estimator = .deviations
+        let fit = try NormalCapability.fit([col], grouping: .identifiers(ids), options: options)
+        let model = try XCTUnwrap(fit.within)
+        // Independently weighted by c4² / (1 - c4²) using the half-integer gamma recurrence.
+        let sigma = 2.600468805368358
+        XCTAssertEqual(chart.sigma, sigma, accuracy: 3 * sigma.ulp)
+        XCTAssertEqual(model.sigma, sigma, accuracy: 3 * sigma.ulp)
+        XCTAssertLessThan(try XCTUnwrap(model.centered?.estimate), 1)
+    }
+
+    func testHistoricalRangeSignalsAcrossChartsAndSixpackOnReopen() throws {
+        // At n=2 and n=100 the nearest Double is strictly above the decimal limit.
+        // At n=7 subtracting −1250 rounds both of the lower cases to 2044.
+        for (n, sigma, low, high, crossed) in [(2, 1.0, 0.0, 3.6855, true),
+                                               (7, 10000, -1250, 794.0.nextDown, true),
+                                               (7, 10000, -1250, 794, false),
+                                               (100, 1, 0, 6.83422, true)] {
+            let group = [low] + Array(repeating: high, count: n - 1)
+            let column = Column(id: "C1", name: "R", kind: .numeric, values: (group + group).map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "S", rowCount: column.values.count, columns: [column])
+            let specs = "LSPEC \(-10*sigma);\nUSPEC \(10*sigma);"
+            var commands = ["SIXPACK C1 \(n);\n\(specs)\nCCRBAR;", "SIXPACK C1 1;\n\(specs)\nRSPAN \(n);"]
+            if n < 100 {
+                commands += ["XRCHART C1 \(n);", "IMRCHART C1;\nRSPAN \(n);",
+                             "RCHART C1 \(n);", "MRCHART C1;\nRSPAN \(n);"]
+            }
+            let script = commands.map { $0 + "\nSIGMA \(sigma);\nTEST 1." }.joined(separator: "\n")
+            let output = try SessionCommands.execute(script, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue)
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let restored = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(restored, project)
+            XCTAssertEqual(restored.runs.count, commands.count)
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathExtension("mpx")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try MinitabProjectWriting.encode(restored).write(to: file)
+            let reopened = try WorkbookReading.openProject(file)
+            XCTAssertEqual(reopened.runs.map(\.controlCharts), restored.runs.map(\.controlCharts))
+            XCTAssertEqual(reopened.runs.map { $0.normalCapability?.sixpack?.charts },
+                           restored.runs.map { $0.normalCapability?.sixpack?.charts })
+            for (i, run) in restored.runs.enumerated() {
+                let series = try XCTUnwrap(run.controlCharts?.last ?? run.normalCapability?.sixpack?.charts.last)
+                let moving = i % 2 == 1
+                XCTAssertEqual(series.kind, moving ? .movingRange : .range)
+                let expected = moving ? Array(n...(2*n)) : [1, 2]
+                XCTAssertEqual(series.signals.map(\.index), crossed ? expected : [])
+                let limits = try XCTUnwrap(series.points.last?.limits)
+                XCTAssertEqual(n == 7 ? limits.lower : limits.upper, high - low)
+            }
+        }
+    }
+
+    func testRangeUsesActualSizeAndSkipsMissingWindows() throws {
+        let data: [Double?] = [nil, 0, 3.6855, 0, 4.3582.nextDown, 1, nil, nil, nil]
+        let options = ControlChartOptions(historicalSigma: 1)
+        let chart = try ControlCharts.subgroups(data, grouping: .size(3), dispersion: .range, options: options)
+        XCTAssertEqual(chart.series[1].points.map(\.size), [2, 3, 0])
+        XCTAssertEqual(chart.series[1].signals.map(\.index), [1])
+        let moving = try ControlCharts.individuals(data, options: options)
+        XCTAssertEqual(moving.series[1].signals.map(\.index), [3, 4, 5])
+        XCTAssertNil(moving.series[1].points[6].value)
+    }
+
+    func testHistoricalSigmaKeepsSChartAndSixpackOnSameSideOfLimit() throws {
+        let group = (0..<512).flatMap { _ in [-1.0, 1.0] } + [0.0]
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: (group + group).map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "S", rowCount: column.values.count, columns: [column])
+        let output = try SessionCommands.execute("""
+            XSCHART C1 1025;
+              SIGMA 0.938051938053713.
+            SIXPACK C1 1025;
+              LSPEC -3;
+              USPEC 3;
+              SIGMA 0.938051938053713;
+              TEST 1.
+            """, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(output.issue)
+        let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+        let restored = try SigmaProject.decode(project.encode())
+        XCTAssertEqual(restored, project)
+        let chart = try XCTUnwrap(restored.runs.first?.controlCharts?.last)
+        let sixpack = try XCTUnwrap(restored.runs.last?.normalCapability?.sixpack?.charts.last)
+        for series in [chart, sixpack] {
+            XCTAssertEqual(series.kind, .standardDeviation)
+            XCTAssertEqual(series.points.map(\.value), [1, 1])
+            XCTAssertEqual(series.signals.map(\.index), [])
+            XCTAssertGreaterThan(try XCTUnwrap(series.points.first?.limits?.upper), 1)
+        }
+    }
+
     func testUncorrectedPooledSigmaAndSChartLimitsForUnequalGroups() throws {
         let book = try DelimitedWorkbook.read(Data("X,G\n1,A\n3,A\n4,B\n8,B\n12,B".utf8), name: "Groups")
         let output = try SessionCommands.execute("""

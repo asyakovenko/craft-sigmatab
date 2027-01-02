@@ -81,7 +81,7 @@ enum TwoVariances {
             return value > 0 && value.isFinite ? value : nil
         }
         if fOnly {
-            estimates = [try fTest(first, second, ratio: ratio, options: options)]
+            estimates = [try fTest(first, second, ratio: ratio, options: options, cancellation: cancellation)]
             individual = try [first, second].map { sample in
                 let df = Double(sample.count - 1)
                 let tail = options.significance / 2
@@ -192,17 +192,10 @@ enum TwoVariances {
                     graphs.append(graph)
                 }
                 if options.plots.contains(.histogram) {
-                    let combined = values.flatMap { $0 }
-                    let edges: [Double]
-                    if let automatic = HistogramAutomaticIntervals.cutpoints(for: combined) {
-                        edges = automatic
-                    } else {
-                        let common = try Statistics.histogram(combined.map(Optional.some))
-                        edges = [common[0].lower] + common.map(\.upper)
-                    }
+                    let frequencies = try HistogramAnalysis.sharedFrequencies(values.flatMap { $0 })
                     let panels = try zip(samples, values).map { sample, data in
                         MinitabProjectGraph.Histogram.Panel(label: sample.label,
-                            bins: try Statistics.histogram(data.map(Optional.some), cutpoints: edges), fit: [])
+                            bins: try frequencies(data.map(Optional.some)), fit: [])
                     }
                     var graph = MinitabProjectGraph(title: "Гистограммы выборок")
                     graph.histograms = [.init(xAxis: valueAxis, yAxis: "Частота", panels: panels, sharedY: true)]
@@ -230,7 +223,7 @@ enum TwoVariances {
     }
 
     static func fTest(_ a: OneVariance.Sample, _ b: OneVariance.Sample, ratio: Double,
-                              options: Options) throws -> Inference {
+                      options: Options, cancellation: () throws -> Void) throws -> Inference {
         let n1 = Double(a.count - 1), n2 = Double(b.count - 1)
         let logRatio = ratio.isNormal ? log(ratio) : a.logVariance - b.logVariance
         let statistic = exp(logRatio - options.hypothesis.logVariance)
@@ -239,13 +232,18 @@ enum TwoVariances {
         let tail = options.significance / (options.alternative == .twoSided ? 2 : 1)
         func upperQuantile(_ numerator: Double, _ denominator: Double) throws -> Double {
             var lo = 0.0, hi = 1.0
-            for _ in 0..<64 {
+            for _ in 0..<192 {
                 let mid = (lo + hi) / 2
+                if mid == lo || mid == hi { break }
                 if try StudentT.regularizedBeta(mid, a: denominator / 2, b: numerator / 2) >= tail { hi = mid }
                 else { lo = mid }
             }
             let probability = (lo + hi) / 2
             return (1 - probability) / probability * denominator / numerator
+        }
+        let rough = pValue(left: left, right: right, options.alternative)
+        if rough > 0, rough < 1, abs(rough - options.significance) <= 1e-8 * options.significance {
+            return try refinedF(a, b, options: options, quantile: upperQuantile, cancellation: cancellation)
         }
         func bound(_ factor: Double) -> Double {
             if options.standardDeviation { return a.deviationRatio(to: b) * sqrt(factor) }
@@ -254,7 +252,132 @@ enum TwoVariances {
         return Inference(name: "F-тест",
                          lower: options.alternative == .less ? nil : try bound(1 / upperQuantile(n1, n2)),
                          upper: options.alternative == .greater ? nil : try bound(upperQuantile(n2, n1)),
-                         statistic: statistic, df1: n1, df2: n2, p: pValue(left: left, right: right, options.alternative))
+                         statistic: statistic, df1: n1, df2: n2, p: rough)
+    }
+
+    private static func weighted(_ total: Statistics.Expansion, _ factor: Double) -> Statistics.Expansion {
+        var result = Statistics.Expansion()
+        for part in total.parts { result.addProduct(part, factor) }
+        return result
+    }
+
+    // Keep n·Σx² − (Σx)² as an expansion until the two divisors and the
+    // null hypothesis have been applied. Rounding either SD loses exact ties.
+    private static func squares(_ sample: OneVariance.Sample,
+                                cancellation: () throws -> Void) throws -> Statistics.Expansion {
+        let scale = sample.deviation.binade
+        var squares = Statistics.Expansion(), sum = Statistics.Expansion()
+        guard let values = sample.observations else {
+            if !sample.suppliedDeviation, let variance = sample.variance {
+                squares.add(variance / scale / scale)
+            } else {
+                squares.addProduct(sample.deviation / scale, sample.deviation / scale)
+            }
+            return weighted(weighted(squares, Double(sample.count - 1)), Double(sample.count))
+        }
+        for (i, value) in values.enumerated() {
+            if i.isMultiple(of: 1024) { try cancellation() }
+            let v = value / scale
+            sum.add(v)
+            squares.addProduct(v, v)
+        }
+        var result = weighted(squares, Double(sample.count))
+        for u in sum.parts {
+            for v in sum.parts { result.addProduct(-u, v) }
+        }
+        return result
+    }
+
+    // For integral beta parameters the short finite sum avoids a log/exp
+    // round trip at an exact decimal threshold. With two df it has one term.
+    private static func fTail(_ lhs: Statistics.Expansion, _ rhs: Statistics.Expansion,
+                              m: Int, n: Int, fallback: Decimal) -> Decimal {
+        let x = EqualVariances.decimal(lhs), y = EqualVariances.decimal(rhs)
+        if m == n, x == y { return 0.5 }
+        guard (m + n <= 128 && (m.isMultiple(of: 2) || n.isMultiple(of: 2)))
+                || (m == 2 && fallback < 0.5) || (n == 2 && fallback > 0.5) else { return fallback }
+        let reverse = m + n > 128 ? n == 2 : n.isMultiple(of: 2) && (x > y || !m.isMultiple(of: 2))
+        let (r, s) = reverse ? (n, m) : (m, n)
+        var denominator = lhs
+        for part in rhs.parts { denominator.add(part) }
+        let numerator = x > y ? rhs : lhs
+        // Form the residual in the original binary units before division.
+        let unit = 1e15
+        let digits = (numerator.leading / denominator.leading * unit).rounded()
+        var residue = weighted(numerator, unit)
+        for part in denominator.parts { residue.addProduct(-digits, part) }
+        let correction = EqualVariances.quotient(EqualVariances.decimal(residue), EqualVariances.decimal(denominator))
+        let small = (Decimal(Int64(digits)) + correction) / Decimal(Int64(unit))
+        let (v, w) = reverse == (x > y) ? (small, 1 - small) : (1 - small, small)
+        var term = Decimal(1), sum = term
+        for i in 1..<(r / 2) {
+            term = term * v * Decimal(s + 2 * i - 2) / Decimal(2 * i)
+            if sum + term == sum { break }
+            sum += term
+        }
+        var answer = pow(w, s / 2) * sum
+        if !s.isMultiple(of: 2) {
+            var root = Statistics.decimalRoot(w)
+            root += (w - root * root) / (2 * root)
+            answer *= root
+        }
+        return reverse ? 1 - answer : answer
+    }
+
+    private static func refinedF(_ a: OneVariance.Sample, _ b: OneVariance.Sample, options: Options,
+                                 quantile: (Double, Double) throws -> Double,
+                                 cancellation: () throws -> Void) throws -> Inference {
+        try cancellation()
+        let m = a.count - 1, n = b.count - 1
+        let h = options.hypothesis
+        let shift = a.deviation.exponent - b.deviation.exponent
+        let exponent = 2 * shift - (h.usesStandardDeviation ? 2 : 1) * h.value.exponent
+        guard abs(exponent) <= 192, m <= Int.max - n - 2 else { throw Statistics.rangeError }
+        let a1 = try weighted(squares(a, cancellation: cancellation), Double(b.count))
+        let b1 = try weighted(squares(b, cancellation: cancellation), Double(a.count))
+        let ss1 = EqualVariances.decimal(a1), ss2 = EqualVariances.decimal(b1)
+        let lhs = weighted(a1, Double(sign: .plus, exponent: max(0, exponent), significand: 1))
+        var rhs = weighted(b1, Double(sign: .plus, exponent: max(0, -exponent), significand: h.value.significand))
+        if h.usesStandardDeviation { rhs = weighted(rhs, h.value.significand) }
+        let test = try EqualVariances.fBoundary(between: EqualVariances.decimal(lhs), within: EqualVariances.decimal(rhs),
+                                               m: m, n: n, alpha: options.alpha, cancellation: cancellation)
+        guard let approx = test.area else { throw Statistics.rangeError }
+        let sf = fTail(lhs, rhs, m: m, n: n, fallback: approx)
+        guard !sf.isNaN, (0...1).contains(sf) else { throw Statistics.rangeError }
+        let p: Decimal = switch options.alternative {
+        case .twoSided: 2 * min(sf, 1 - sf)
+        case .less: 1 - sf
+        case .greater: sf
+        }
+        let result = try EqualVariances.probability(p, alpha: options.alpha)
+        let level = options.alternative == .twoSided ? options.alpha / 2 : options.alpha
+        let observed = (ss1 * Decimal(n)) / (ss2 * Decimal(m))
+        func limit(upper: Bool) throws -> Double {
+            let (d1, d2) = upper ? (n, m) : (m, n)
+            let q = EqualVariances.decimal(try quantile(Double(d1), Double(d2)))
+            let edge = try EqualVariances.fBoundary(between: q * Decimal(d1), within: Decimal(d2),
+                                                   m: d1, n: d2, alpha: level, cancellation: cancellation)
+            guard let area = edge.area, let slope = edge.slope, slope > 0 else { throw Statistics.rangeError }
+            let critical = q * (1 + (area - level) / slope)
+            let value = upper ? observed * critical : observed / critical
+            let sd = options.standardDeviation
+            guard let number = Double((sd ? Statistics.decimalRoot(value) : value).description) else {
+                throw Statistics.rangeError
+            }
+            let rounded = Double(sign: .plus, exponent: sd ? shift : shift * 2, significand: number)
+            let reference = sd == h.usesStandardDeviation ? h.value : (sd ? sqrt(h.value) : h.value * h.value)
+            let side = upper ? 1 - sf : sf
+            if side == level { return reference }
+            // A rounded endpoint must not hide a strict exclusion of H0.
+            if rounded == reference, reference.isFinite, reference > 0, side < level {
+                return upper ? rounded.nextDown : rounded.nextUp
+            }
+            return rounded
+        }
+        return Inference(name: "F-тест",
+                         lower: options.alternative == .less ? nil : try limit(upper: false),
+                         upper: options.alternative == .greater ? nil : try limit(upper: true),
+                         statistic: test.statistic, df1: Double(m), df2: Double(n), p: result)
     }
 
     static func kurtosis(_ sample: OneVariance.Sample) throws -> Double {
@@ -463,6 +586,11 @@ public struct TwoVarianceSummary: Equatable, Sendable {
     public let confidence: Double
     public let statistic: String
     public let reference: Double?
+    private let level: Double?
+
+    public func probabilityText(_ p: Double) -> String {
+        MinitabProjectTable.inferenceProbability(p, level: level)
+    }
 
     private static let section = "Craft SigmaTab · Сводный график двух дисперсий"
     private static let ratioTitle = "Интервалы отношения"
@@ -503,6 +631,7 @@ public struct TwoVarianceSummary: Equatable, Sendable {
             return intervals.count == rows.count ? intervals : nil
         }
         guard let ratioIntervals = intervals(ratios.rows), let sampleIntervals = intervals(samples.rows) else { return nil }
+        self.level = MinitabProjectTable.varianceLevel(in: tables)
         self.ratios = ratioIntervals
         self.samples = sampleIntervals
         self.confidence = confidence

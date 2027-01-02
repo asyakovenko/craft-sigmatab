@@ -5,7 +5,7 @@ extension TTestResult {
         var tables = sampleStatisticsTable(labels: sampleLabels).map { [$0] } ?? []
         guard let sampleDeviation else { return tables }
 
-        var headers = ["Среднее", "Стандартное отклонение", "Стандартная ошибка среднего"]
+        var headers = TTestReport.estimateHeaders
         var row: [Cell] = [.number(estimate), .number(sampleDeviation), .number(standardError)]
         if !paired {
             headers.insert("N", at: 0)
@@ -14,7 +14,9 @@ extension TTestResult {
         let level = Cell.number(confidence * 100).text + "%"
         if let lower, let upper {
             headers.append("ДИ " + level)
-            row.append(.text("[" + Cell.number(lower).text + " … " + Cell.number(upper).text + "]"))
+            let low = AnalysisMetric.reportText(lower, precise: true)
+            let high = AnalysisMetric.reportText(upper, precise: true)
+            row.append(.text("[" + low + " … " + high + "]"))
         } else if let lower {
             headers.append("Нижняя граница " + level)
             row.append(.number(lower))
@@ -35,7 +37,7 @@ extension TTestResult {
                     .number(deviation), .number(deviation / sqrt(Double(sample.count)))]
         }
         return .init(section: nil, title: "Описательная статистика",
-                     headers: ["Выборка", "N", "Среднее", "Стандартное отклонение", "Стандартная ошибка среднего"],
+                     headers: TTestReport.sampleHeaders,
                      rows: rows)
     }
 }
@@ -44,6 +46,27 @@ enum TTestReport: String {
     case one = "Одновыборочный t-тест"
     case paired = "Парный t-тест"
     case independent = "Двухвыборочный t-тест"
+
+    static let estimateHeaders = ["Среднее", "Стандартное отклонение", "Стандартная ошибка среднего"]
+    static let sampleHeaders = ["Выборка", "N"] + estimateHeaders
+
+    // The inspector creates these two reports directly, without a session command.
+    static func isInspectorResult(_ run: AnalysisRun, tables: [MinitabProjectTable]) -> Bool {
+        guard run.minitabCommandLines == nil, run.minitabSourceColumns == nil,
+              run.minitabGraphs == nil, run.minitabGraphCommand == nil,
+              !run.inputs.isEmpty, !run.parameters.isEmpty,
+              let kind = Self(rawValue: run.title), kind == .paired || kind == .independent,
+              tables.count == (kind == .paired ? 2 : 1),
+              tables[0].title == "Описательная статистика", tables[0].headers == sampleHeaders,
+              tables[0].rows.count == 2,
+              run.metrics.first?.name == (kind == .paired ? "Пары (N)" : "Наблюдения (N)"),
+              run.metrics.contains(where: { $0.name == "p-value" }) else { return false }
+        if kind == .independent { return true }
+        let difference = tables[1]
+        return difference.title == "Оценка парной разности" && difference.rows.count == 1
+            && difference.headers.dropLast().elementsEqual(estimateHeaders)
+            && ["ДИ ", "Нижняя граница ", "Верхняя граница "].contains { difference.headers.last?.hasPrefix($0) == true }
+    }
 
     private static let historicalSuffix = " · прежняя версия листа"
     private static let settingsSection = "Craft SigmaTab · t-тест"

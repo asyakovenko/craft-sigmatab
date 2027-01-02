@@ -3,6 +3,73 @@ import XCTest
 @testable import SigmaCore
 
 final class TwoVariancesTests: XCTestCase {
+    func testFBoundaryKeepsEqualityAndStrictIntervalExclusion() throws {
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: 0, columns: [])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        // F(2, 2) has upper tail 1 / (1 + x).
+        for (alt, value) in [(0, 39.0), (1, 19.0), (-1, 19.0)] {
+            for x in [value.nextDown, value, value.nextUp] {
+                let args = alt < 0 ? "3 1 3 \(x)" : "3 \(x) 3 1"
+                let command = "TWOVARIANCES \(args);\nALTERNATIVE \(alt);\nUSEF."
+                let result = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+                XCTAssertNil(result.issue, command)
+                let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+                let p = try XCTUnwrap(tables.first { $0.title == "Проверка гипотезы" }?.rows.first?[4].number)
+                let row = try XCTUnwrap(tables.first { $0.title == "Доверительный интервал для отношения" }?.rows.first)
+                let limit = try XCTUnwrap(row[alt < 0 ? 3 : 2].number)
+                XCTAssertEqual(p < 0.05, x > value, command)
+                XCTAssertEqual(alt < 0 ? limit < 1 : limit > 1, x > value, command)
+                if x == value {
+                    XCTAssertEqual(p, 0.05, command)
+                    XCTAssertEqual(limit, 1, command)
+                }
+            }
+        }
+    }
+
+    func testFBoundaryKeepsExactDeviationHypothesisAcrossUnits() throws {
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: 0, columns: [])
+        let options = TwoVariances.Options(standardDeviation: true,
+            hypothesis: .init(value: 1.2, usesStandardDeviation: true), alpha: Decimal(4) / 10, useF: true)
+        for unit in [0x1p-600, 1.0, 0x1p600] {
+            let a = try OneVariance.Sample(label: "X", values: [-2.4 * unit, 2.4 * unit, 0])
+            let b = try OneVariance.Sample(label: "Y", values: [-unit, unit, 0])
+            let report = try TwoVariances.report(a, b, options: options, sheet: sheet,
+                                                 columns: [], valueAxis: "", command: [])
+            let tables = try XCTUnwrap(report.minitabTables)
+            XCTAssertEqual(tables.first { $0.title == "Проверка гипотезы" }?.rows.first?[4].number, 0.4)
+            XCTAssertEqual(tables.first { $0.title == "Доверительный интервал для отношения" }?.rows.first?[2].number, 1.2)
+        }
+    }
+
+    func testFBoundarySupportsCancellationAndTranslatedInputs() throws {
+        for origin in [0.0, 0x1p51, -0x1p51] {
+            let a = try OneVariance.Sample(label: "X", values: [origin - 3, origin, origin + 3])
+            let b = try OneVariance.Sample(label: "Y", values: [origin - 1, origin, origin + 1])
+            let options = TwoVariances.Options(alpha: Decimal(2) / 10, useF: true)
+            let result = try TwoVariances.fTest(a, b, ratio: a.varianceRatio(to: b), options: options, cancellation: {})
+            XCTAssertEqual(result.statistic, 9)
+            XCTAssertEqual(result.p, 0.2)
+            XCTAssertEqual(result.lower, 1)
+            var calls = 0
+            XCTAssertThrowsError(try TwoVariances.fTest(a, b, ratio: 9, options: options) {
+                calls += 1
+                if calls == 2 { throw CancellationError() }
+            }) { XCTAssertTrue($0 is CancellationError) }
+        }
+    }
+
+    func testFBoundaryResolvesVerySmallTail() throws {
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: 0, columns: [])
+        let command = "TWOVARIANCES 3 2E26 2 1;\nCONF 99.99999999999;\nUSEF."
+        let result = try SessionCommands.execute(command, workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        let tables = try XCTUnwrap(result.reports.first?.minitabTables)
+        // 2 / sqrt(1 + 2F) falls strictly below alpha.
+        XCTAssertEqual(tables.first { $0.title == "Проверка гипотезы" }?.rows.first?[4].number, (1e-13).nextDown)
+        XCTAssertEqual(tables.first { $0.title == "Доверительный интервал для отношения" }?.rows.first?[2].number, (1.0).nextUp)
+    }
+
     func testLeveneRetainsSquareRootCorrectionForSubnormalVarianceHypothesis() throws {
         for unit in [1.0, 0x1p-537] {
             let first = try OneVariance.Sample(label: "X", values: [-1, 3, 3].flatMap { i -> [Double] in

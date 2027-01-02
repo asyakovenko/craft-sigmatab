@@ -344,6 +344,62 @@ public enum NormalCapability {
         }
     }
 
+    private static func transformedWidth(_ a: Double, _ b: Double, lower: Double, upper: Double,
+                                         lambda: Double?, parameters: JohnsonTransformation.Parameters?) -> Distance {
+        let raw = distance(upper, lower)
+        // Preserve narrow intervals even when transformed endpoints round to the same value.
+        let d = b - a
+        let width: Double
+        if let lambda {
+            guard lambda != 1 else { return raw }
+            let ratio = d / a < 1 ? log1p(d / a) : log(b) - log(a)
+            if lambda != 0, abs(lambda * ratio) > 0.5 { return raw }
+            width = lambda == 0 ? ratio : max(abs(lower), abs(upper)) * -expm1(-abs(lambda) * ratio)
+        } else if let p = parameters {
+            let x = a - p.epsilon, y = b - p.epsilon
+            switch p.family {
+            case .lognormal: width = p.eta * log1p(d / x)
+            case .bounded:
+                let end = p.epsilon + (p.lambda ?? 0)
+                width = p.eta * (log1p(d / x) + log1p(d / (end - b)))
+            case .unbounded:
+                let scale = p.lambda ?? 1
+                let ratio = (d / 2) / (hypot(x, scale) / 2 + hypot(y, scale) / 2)
+                guard ratio < 0.5 else { return raw }
+                width = p.eta * (2 * atanh(ratio))
+            }
+        } else { return raw }
+        if width > 0, width.isFinite { return (0, width, 0) }
+        return raw
+    }
+
+    // The test uses unrounded distances. DCAPA still displays and stores x^λ,
+    // including the decreasing positive scale for negative powers.
+    static func probabilitySample(_ sorted: [Double], lambda: Double? = nil,
+                                  johnson: JohnsonTransformation.Parameters? = nil) throws -> (values: [Double], origin: Double) {
+        guard !sorted.isEmpty else { throw Statistics.rangeError }
+        let middle = sorted.count / 2
+        let anchor = sorted[middle]
+        var values = sorted.map { x in
+            johnson?.transformed(x) ?? lambda.map { TimeSeriesBoxCox.transforms(x, lambda: $0) } ?? x
+        }
+        guard values.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
+        let center = values[middle]
+        var origin = 0.0
+        if lambda != 1 && (sorted.allSatisfy { abs($0 - anchor) < 0.125 * abs(anchor) } ||
+                           values.allSatisfy { abs($0 - center) < 0.125 * abs(center) }) {
+            origin = center
+            for i in sorted.indices {
+                let lo = min(i, middle), hi = max(i, middle)
+                let delta = transformedWidth(sorted[lo], sorted[hi], lower: min(values[i], center),
+                                             upper: max(values[i], center), lambda: lambda, parameters: johnson)
+                values[i] = i < middle ? -delta.high : delta.high
+            }
+        }
+        if let lambda, lambda < 0 { return (values.reversed().map(-), -origin) }
+        return (values, origin)
+    }
+
     public static func fit(_ columns: [Column], grouping: Grouping, options: Options, probabilityPlot: Bool = false,
                            cancellation: () throws -> Void = {}) throws -> Result {
         try cancellation()
@@ -378,33 +434,6 @@ public enum NormalCapability {
             if let parameters { return parameters.transformed(x) }
             return lambda.map { TimeSeriesBoxCox.transforms(x, lambda: $0) } ?? x
         }
-        func transformedWidth(_ a: Double, _ b: Double, lower: Double, upper: Double) -> Distance {
-            let raw = distance(upper, lower)
-            // Preserve narrow intervals even when transformed endpoints round to the same value.
-            let d = b - a
-            let width: Double
-            if let lambda {
-                guard lambda != 1 else { return raw }
-                let ratio = d / a < 1 ? log1p(d / a) : log(b) - log(a)
-                if lambda != 0, abs(lambda * ratio) > 0.5 { return raw }
-                width = lambda == 0 ? ratio : max(abs(lower), abs(upper)) * -expm1(-abs(lambda) * ratio)
-            } else if let p = parameters {
-                let x = a - p.epsilon, y = b - p.epsilon
-                switch p.family {
-                case .lognormal: width = p.eta * log1p(d / x)
-                case .bounded:
-                    let end = p.epsilon + (p.lambda ?? 0)
-                    width = p.eta * (log1p(d / x) + log1p(d / (end - b)))
-                case .unbounded:
-                    let scale = p.lambda ?? 1
-                    let ratio = (d / 2) / (hypot(x, scale) / 2 + hypot(y, scale) / 2)
-                    guard ratio < 0.5 else { return raw }
-                    width = p.eta * (2 * atanh(ratio))
-                }
-            } else { return raw }
-            if width > 0, width.isFinite { return (0, width, 0) }
-            return raw
-        }
         let data = layout.data.map { $0.map(transform) }
         let plotted = try Statistics.observations(data)
         // Keep the displayed coordinates. For closely spaced data, estimate dispersion
@@ -430,15 +459,26 @@ public enum NormalCapability {
             }
             return TwoSampleEquivalence.Sample.logRatio(x, y) / unit
         }
-        let difference: ((Double, Double) -> Double)? = lambda == 0 ? logDifference : nil
+        // Subgroups and moving windows can be narrow even when the whole sample is wide.
+        func transformedDifference(_ x: Double, _ y: Double) -> Double {
+            if lambda == 0 { return logDifference(x, y) * unit }
+            if x == y { return 0 }
+            let a = min(x, y), b = max(x, y)
+            let width = transformedWidth(a, b, lower: transform(a), upper: transform(b), lambda: lambda, parameters: parameters)
+            guard width.shift == 0 else { return transform(x) - transform(y) }
+            return x < y ? -width.high : width.high
+        }
+        let chartDifference: ((Double, Double) -> Double)? =
+            parameters != nil || (lambda != nil && lambda != 1) ? transformedDifference : nil
+        let difference: ((Double, Double) -> Double)? = binaryLog ? logDifference : chartDifference
         let offset = !binaryLog && (parameters != nil || (lambda != nil && lambda != 1)) && center.isFinite &&
             (close || plotted.allSatisfy { abs($0 - center) < 0.125 * abs(center) })
         func measured(_ x: Double) -> Double {
             if binaryLog { return logDifference(x, logOrigin) }
             let y = transform(x)
             guard offset, y.isFinite else { return y }
-            return x < anchor ? -transformedWidth(x, anchor, lower: y, upper: center).high
-                              : transformedWidth(anchor, x, lower: center, upper: y).high
+            return x < anchor ? -transformedWidth(x, anchor, lower: y, upper: center, lambda: lambda, parameters: parameters).high
+                              : transformedWidth(anchor, x, lower: center, upper: y, lambda: lambda, parameters: parameters).high
         }
         let values = offset || binaryLog ? original.map(measured) : plotted
         let adjusted = offset ? transformedCenter(original, anchor: anchor, center: center,
@@ -459,11 +499,12 @@ public enum NormalCapability {
             guard lower != nil, upper != nil, let l = transformedLower, let u = transformedUpper, l.isFinite, u.isFinite,
                   let a = options.lower, let b = options.upper else { return nil }
             if binaryLog { return (0, logDifference(b, a), 0) }
-            let width = transformedWidth(a, b, lower: l, upper: u)
+            let width = transformedWidth(a, b, lower: l, upper: u, lambda: lambda, parameters: parameters)
             guard width.high > 0 else { throw Statistics.rangeError }
             return width
         }()
-        func model(sigma: Double, df: Double?, meanN: Double) throws -> Model {
+        func model(sigma: Double, df: Double?, meanN: Double, samples: [[Double]]? = nil,
+                   corrected: Bool = false, estimator: Estimator = .pooled) throws -> Model {
             guard sigma > 0, sigma.isFinite else { throw SigmaError.invalid("Для расчёта пригодности требуется положительное σ.") }
             func z(_ a: Double, _ b: Double, _ correction: Double) -> Double {
                 // A Johnson limit outside its domain deliberately maps to infinity.
@@ -490,9 +531,14 @@ public enum NormalCapability {
                                  Limits(estimate: $0, lower: nil, upper: nil)
                              }, expected: expected, tailBenchmark: stableZ)
             }
-            let left = try lower.map { try index(distance(mean, $0, meanResidual), sigma: sigma, divisor: half) }
-            let right = try upper.map { try index(distance($0, mean, -meanResidual), sigma: sigma, divisor: half) }
-            let width = try span.map { try index($0, sigma: sigma, divisor: options.tolerance) }
+            let groups = lambda == nil && parameters == nil ? samples : nil
+            var scale = IndexScale(sigma: sigma, corrected: corrected, estimator: estimator)
+            func estimate(_ gap: Distance, divisor: Double) throws -> Double {
+                try scale.index(gap, divisor: divisor, groups: groups, cancellation: cancellation)
+            }
+            let left = try lower.map { try estimate(distance(mean, $0, meanResidual), divisor: half) }
+            let right = try upper.map { try estimate(distance($0, mean, -meanResidual), divisor: half) }
+            let width = try span.map { try estimate($0, divisor: options.tolerance) }
             let centered = [left, right].compactMap { $0 }.min()
             let widthInterval = try width.map { try dispersionInterval($0, df: df, options: options) }
             let centeredInterval = centered.map { estimate -> Limits in
@@ -502,6 +548,9 @@ public enum NormalCapability {
             return Model(sigma: sigma, degreesOfFreedom: df, spread: widthInterval, lower: left,
                          upper: right, centered: centeredInterval, expected: expected, tailBenchmark: stableZ)
         }
+        let subgroupSamples = [.pooled, .ranges, .deviations].contains(method)
+            && options.betweenWithin == nil && options.historicalSigma == nil
+            && lambda == nil && parameters == nil ? layout.groups : nil
         let meanN = options.historicalMean == nil ? n : .infinity
         let within: Model?, overall: Model?
         let components: BetweenWithinCapability.Components?
@@ -525,7 +574,8 @@ public enum NormalCapability {
         } else {
             let fit = try NormalCapabilityDispersion.estimate(layout, transform: measured, method: method,
                                                               options: options, difference: difference, cancellation: cancellation)
-            within = try model(sigma: fit.sigma, df: fit.df, meanN: meanN)
+            within = try model(sigma: fit.sigma, df: fit.df, meanN: meanN,
+                               samples: subgroupSamples, corrected: options.withinCorrection, estimator: method)
             components = nil
         }
         if options.scope == .within { overall = nil }
@@ -533,7 +583,7 @@ public enum NormalCapability {
             let df = n - 1
             let sigma = try Statistics.sampleDeviation(values, center: estimated, residual: residual)
             overall = try model(sigma: options.overallCorrection ? sigma / Statistics.c4(degreesOfFreedom: df) : sigma,
-                                df: df, meanN: meanN)
+                                df: df, meanN: meanN, samples: [values], corrected: options.overallCorrection)
         }
         let observed = Performance(below: options.lower.map { l in Double(original.count(where: { $0 < l })) / n },
                                    above: options.upper.map { u in Double(original.count(where: { $0 > u })) / n })
@@ -558,16 +608,25 @@ public enum NormalCapability {
             let adjustment = target != nil ? 0 : (options.betweenWithin == nil ? meanResidual : residual)
             let nearest = [lower.map { distance(aim, $0, adjustment) }, upper.map { distance($0, aim, -adjustment) }]
                 .compactMap { $0 }.min(by: <)
-            return try nearest.map { try index($0, sigma: model.sigma, divisor: options.tolerance / 2) }
+            if target == nil && subgroupSamples != nil { return model.centered?.estimate }
+            var scale = IndexScale(sigma: model.sigma, corrected: options.withinCorrection, estimator: method)
+            return try nearest.map {
+                try scale.index($0, divisor: options.tolerance / 2, groups: subgroupSamples, cancellation: cancellation)
+            }
         }
         try cancellation()
         let bins = try HistogramAnalysis.automaticHistogram(data)
+        // Keep close readings relative until after chart rules and the normality test.
+        // The separate binary-log path measures in octaves, not in displayed ln units.
+        let chartValues = offset ? values : plotted
         let sixpack = try options.sixpack.map {
-            try CapabilitySixpack.fit(layout: layout, transformed: plotted, transform: transform,
+            try CapabilitySixpack.fit(layout: layout, transformed: chartValues, transform: offset ? measured : transform,
+                                      display: offset ? (center, transform) : nil, difference: chartDifference,
                                       capability: options, options: $0, cancellation: cancellation)
         }
         let probability = try probabilityPlot && options.showGraph
-            ? NormalProbabilityPlot.fit(sorted: plotted.sorted(), medianRank: true, cancellation: cancellation) : nil
+            ? NormalProbabilityPlot.fit(sorted: chartValues.sorted(), medianRank: true, displayOrigin: offset ? center : 0,
+                                        cancellation: cancellation) : nil
         func reported(_ model: Model?, combined: Double? = nil) -> Model? {
             guard binaryLog, let m = model else { return model }
             return Model(sigma: combined ?? m.sigma * unit, degreesOfFreedom: m.degreesOfFreedom, spread: m.spread,
@@ -696,13 +755,8 @@ public enum NormalCapability {
         }
         guard logArea.isFinite else { return near }
         if !outside, logArea >= log(Double.leastNormalMagnitude) { return Statistics.normalQuantile(exp(logArea)) }
-        // The inverse is representable even when the probability underflows.
-        var lo = 0.0, hi = sqrt(-logArea) * sqrt(2.0)
-        while lo.nextUp < hi {
-            let mid = (lo + hi) / 2
-            if Statistics.logNormalCDF(-mid) > logArea { lo = mid } else { hi = mid }
-        }
-        return outside ? hi : -hi
+        let distance = Statistics.normalTailDistance(logArea: logArea)
+        return outside ? distance : -distance
     }
 
     // Keep the low part of a limit difference, including any correction to the mean.
@@ -717,6 +771,45 @@ public enum NormalCapability {
         let (scaled, remainder) = Statistics.sumParts([a / 4, -b / 4, correction / 4])
         let (part, extra) = Statistics.sumParts([scaled, remainder])
         return (part < 0 ? -2 : 2, part, extra)
+    }
+
+    // Share an unrounded estimate across both specification limits and their width.
+    struct IndexScale {
+        let sigma: Double
+        let corrected: Bool
+        var estimator: Estimator = .pooled
+        private(set) var refined: Decimal?
+
+        mutating func index(_ parts: Distance, divisor: Double, groups: (some Sequence<[Double]>)?,
+                            cancellation: () throws -> Void = {}) throws -> Double {
+            let estimate = try NormalCapability.index(parts, sigma: sigma, divisor: divisor)
+            // Around a specification threshold keep the unrounded root through
+            // the final division. The guard changes the precision, never the limit.
+            guard let groups, min(abs(estimate - 1), abs(estimate - 1.33)) <= 1e-8 else { return estimate }
+            if refined == nil, estimator == .ranges || estimator == .deviations {
+                refined = try NormalCapabilityDispersion.refinedSpread(groups, scale: sigma.binade, method: estimator,
+                                                                       corrected: corrected, cancellation: cancellation)
+            }
+            if refined == nil {
+                var total = Decimal(0), df = 0
+                for group in groups where group.count > 1 {
+                    df += group.count - 1
+                    total += try EqualVariances.sumOfSquares(group, scale: sigma.binade, cancellation: cancellation)
+                }
+                guard df > 0 else { throw Statistics.subgroupError }
+                let variance = total / Decimal(df) / (corrected ? Statistics.c4Squared(df) : 1)
+                var root = EqualVariances.decimal(sigma.significand)
+                for _ in 0..<2 { root = (root + variance / root) / 2 }
+                refined = root
+            }
+            guard let refined, !refined.isNaN, refined > 0 else { throw Statistics.rangeError }
+            let shift = parts.high.exponent + abs(parts.shift) - sigma.exponent - divisor.exponent
+            let distance = EqualVariances.decimal(parts.high.significand)
+                + EqualVariances.decimal(parts.low / parts.high.binade)
+            let ratio = EqualVariances.scaled(distance, by: shift) / refined / EqualVariances.decimal(divisor.significand)
+            guard let value = Double(ratio.description), value.isFinite else { throw Statistics.rangeError }
+            return value
+        }
     }
 
     // Normalize before multiplying so an intermediate product cannot overflow.

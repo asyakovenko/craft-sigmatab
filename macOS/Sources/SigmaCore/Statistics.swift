@@ -144,11 +144,31 @@ public enum Statistics {
     public static func oneSample(_ data: [Double?], null: Double, confidence: Double = 0.95,
                                  alternative: Alternative = .twoSided) throws -> TTestResult {
         let valid = try observations(data)
+        return try oneSample(valid, origin: 0, missing: data.count - valid.count,
+                             null: null, confidence: confidence, alternative: alternative)
+    }
+
+    private static func oneSample(_ valid: [Double], origin: Double, missing: Int, null: Double,
+                                  confidence: Double, alternative: Alternative,
+                                  pairs: ([Double?], [Double?])? = nil) throws -> TTestResult {
         let (average, residual) = try sampleCenter(valid)
         let sd = try sampleDeviation(valid, center: average, residual: residual)
-        return try inference(average, se: sd / sqrt(Double(valid.count)), deviation: sd,
-                             df: Double(valid.count - 1), count: valid.count, missing: data.count - valid.count,
-                             null: null, confidence: confidence, alternative: alternative, residual: residual)
+        let estimate = origin + average
+        guard estimate.isFinite else { throw rangeError }
+        let correction = (origin - estimate) + average + residual
+        return try inference(estimate, se: sd / sqrt(Double(valid.count)), deviation: sd,
+                             df: Double(valid.count - 1), count: valid.count, missing: missing,
+                             null: null, confidence: confidence, alternative: alternative, residual: correction) { scale in
+            let n = Decimal(valid.count), df = n - 1
+            if let (first, second) = pairs {
+                // A rounded row difference can move both the mean and variance.
+                // Revisit aligned inputs only for decisions close to the cutoff.
+                let pair = try pairedMoments(alignedPairs(first, second), count: valid.count, null: null, scale: scale)
+                return (pair.squares / df / n, df, pair.mean)
+            }
+            let ss = try EqualVariances.sumOfSquares(valid, scale: scale, cancellation: {})
+            return (ss / df / n, df, nil)
+        }
     }
 
     static func oneSample(_ summary: (count: Int, mean: Double, stdev: Double), null: Double,
@@ -156,19 +176,77 @@ public enum Statistics {
         guard summary.count >= 2, summary.stdev > 0 else { throw variationError }
         return try inference(summary.mean, se: summary.stdev / sqrt(Double(summary.count)), deviation: summary.stdev,
                              df: Double(summary.count - 1), count: summary.count, missing: 0,
-                             null: null, confidence: confidence, alternative: alternative)
+                             null: null, confidence: confidence, alternative: alternative) { scale in
+            let sd = EqualVariances.decimal(summary.stdev / scale)
+            return (sd * sd / Decimal(summary.count), Decimal(summary.count - 1), nil)
+        }
     }
 
     public static func paired(_ first: [Double?], _ second: [Double?], null: Double = 0,
                               confidence: Double = 0.95, alternative: Alternative = .twoSided) throws -> TTestResult {
-        try oneSample(pairedDifferences(first, second), null: null, confidence: confidence, alternative: alternative)
+        try pairedResult(first, second, differences: pairedDifferences(first, second),
+                         null: null, confidence: confidence, alternative: alternative)
+    }
+
+    private static func alignedPairs(_ first: [Double?], _ second: [Double?]) -> some Sequence<(Double, Double)> {
+        zip(first, second).lazy.compactMap { x, y -> (Double, Double)? in
+            guard let x, let y else { return nil }
+            return (x, y)
+        }
+    }
+
+    static func centerPairs(_ values: inout [Double], from pairs: some Sequence<(Double, Double)>) throws -> Double {
+        guard let low = values.min(), let high = values.max() else { throw SigmaError.invalid("Нет числовых наблюдений.") }
+        // Keep worksheet coordinates for plots. For close differences subtract
+        // a common origin exactly before adding back the lost part of each pair.
+        let base = origin(minimum: low, maximum: high)
+        if base != 0 {
+            var i = 0
+            for (a, b) in pairs {
+                let d = values[i]
+                let tail = abs(a) >= abs(b) ? (a - d) - b : (-b - d) + a
+                values[i] = (d - base) + tail
+                i += 1
+            }
+        }
+        return base
+    }
+
+    static func pairedMoments(_ pairs: some Sequence<(Double, Double)>, count: Int, null: Double,
+                              scale: Double) throws -> (mean: Decimal, squares: Decimal) {
+        var sum = Expansion(), squares = Expansion()
+        for (x, y) in pairs {
+            let delta = NormalCapability.distance(x, y, -null)
+            let factor = delta.shift == 0 ? 1.0 : 4.0
+            let high = delta.high / scale * factor, low = delta.low / scale * factor
+            guard high.isFinite, low.isFinite else { throw rangeError }
+            sum.add(high)
+            squares.addProduct(high, high)
+            if low != 0 {
+                sum.add(low)
+                squares.addProduct(2 * high, low)
+                squares.addProduct(low, low)
+            }
+        }
+        let total = EqualVariances.decimal(sum)
+        let mean = total / Decimal(count)
+        return (mean, EqualVariances.decimal(squares) - total * mean)
+    }
+
+    private static func pairedResult(_ first: [Double?], _ second: [Double?], differences: [Double?],
+                                     null: Double, confidence: Double, alternative: Alternative) throws -> TTestResult {
+        var values = try observations(differences)
+        let base = try centerPairs(&values, from: alignedPairs(first, second))
+        return try oneSample(values, origin: base, missing: differences.count - values.count,
+                             null: null, confidence: confidence, alternative: alternative, pairs: (first, second))
     }
 
     public static func pairedAnalysis(_ first: [Double?], _ second: [Double?], null: Double,
                                       confidence: Double, alternative: Alternative) throws
         -> (result: TTestResult, differences: [Double?]) {
         let differences = try pairedDifferences(first, second)
-        var result = try oneSample(differences, null: null, confidence: confidence, alternative: alternative)
+        var result = try pairedResult(first, second, differences: differences,
+                                      null: null, confidence: confidence, alternative: alternative)
         result.sampleSummaries = try [first, second].map { column in
             let values = zip(column, differences).compactMap { value, difference in difference == nil ? nil : value }
             return try sampleWithDeviation(values).summary
@@ -248,13 +326,13 @@ public enum Statistics {
         let a = try observations(first)
         let b = try observations(second)
         let x = try sampleWithDeviation(a), y = try sampleWithDeviation(b)
-        return try twoSample(x.summary, y.summary, correction: x.residual - y.residual,
+        return try twoSample(x.summary, y.summary, observations: (a, b), correction: x.residual - y.residual,
                              missing: first.count + second.count - a.count - b.count,
                              null: null, equalVariance: equalVariance, confidence: confidence, alternative: alternative)
     }
 
     static func twoSample(_ first: TTestResult.Sample, _ second: TTestResult.Sample,
-                          correction: Double = 0, missing: Int = 0,
+                          observations: ([Double], [Double])? = nil, correction: Double = 0, missing: Int = 0,
                           null: Double, equalVariance: Bool, confidence: Double,
                           alternative: Alternative) throws -> TTestResult {
         let (count, overflow) = first.count.addingReportingOverflow(second.count)
@@ -276,11 +354,27 @@ public enum Statistics {
             // Welch weights are dimensionless. Take powers only after normalization.
             df = 1 / (pow(a / se, 4) / (nA - 1) + pow(b / se, 4) / (nB - 1))
         }
-        let difference = first.mean - second.mean
-        let estimate = difference + correction
-        var result = try inference(estimate, se: se, df: df, count: count, missing: missing,
+        let difference = NormalCapability.distance(first.mean, second.mean, correction)
+        guard difference.shift == 0 else { throw rangeError }
+        var result = try inference(difference.high, se: se, df: df, count: count, missing: missing,
                                    null: null, confidence: confidence, alternative: alternative,
-                                   residual: (difference - estimate) + correction)
+                                   residual: difference.low) { scale in
+            func variance(_ sample: TTestResult.Sample, _ data: [Double]?) throws -> Decimal {
+                if let data {
+                    return try EqualVariances.sumOfSquares(data, scale: scale, cancellation: {}) / Decimal(sample.count - 1)
+                }
+                let sd = EqualVariances.decimal(sample.stdev / scale)
+                return sd * sd
+            }
+            let a = try variance(first, observations?.0), b = try variance(second, observations?.1)
+            let n = Decimal(first.count), m = Decimal(second.count)
+            if equalVariance {
+                let pooled = ((n-1)*a + (m-1)*b) / (n+m-2)
+                return (pooled * (1/n + 1/m), n+m-2, nil)
+            }
+            let x = a/n, y = b/m
+            return (x+y, (x+y)*(x+y) / (x*x/(n-1) + y*y/(m-1)), nil)
+        }
         result.sampleSummaries = [first, second]
         return result
     }
@@ -296,9 +390,10 @@ public enum Statistics {
         let (average, residual) = try sampleCenter(valid)
         let overall = try sampleDeviation(valid, center: average, residual: residual)
         var pooled = PooledDeviation()
-        for start in stride(from: 0, to: data.count, by: subgroup) {
-            let values = data[start..<start + subgroup].compactMap { $0 }
-            guard values.count > 1 else { continue }
+        let groups = stride(from: 0, to: data.count, by: subgroup).lazy.map { start in
+            data[start..<start + subgroup].compactMap { $0 }
+        }
+        for values in groups where values.count > 1 {
             let (mean, low) = try sampleCenter(values)
             let sd = try sampleDeviation(values, center: mean, residual: low)
             pooled.add(sd, df: Double(values.count - 1))
@@ -310,10 +405,12 @@ public enum Statistics {
         let left = NormalCapability.distance(average, lower, residual)
         let right = NormalCapability.distance(upper, average, -residual)
         let edge = left < right ? left : right
-        let cp = try NormalCapability.index(spread, sigma: within, divisor: 6)
-        let cpk = try NormalCapability.index(edge, sigma: within, divisor: 3)
-        let pp = try NormalCapability.index(spread, sigma: overall, divisor: 6)
-        let ppk = try NormalCapability.index(edge, sigma: overall, divisor: 3)
+        var pooledScale = NormalCapability.IndexScale(sigma: within, corrected: true)
+        var overallScale = NormalCapability.IndexScale(sigma: overall, corrected: false)
+        let cp = try pooledScale.index(spread, divisor: 6, groups: groups)
+        let cpk = try pooledScale.index(edge, divisor: 3, groups: groups)
+        let pp = try overallScale.index(spread, divisor: 6, groups: [valid])
+        let ppk = try overallScale.index(edge, divisor: 3, groups: [valid])
         return CapabilityResult(count: valid.count, missing: data.count - valid.count, mean: average,
                                 sigmaWithin: within, sigmaOverall: overall, cp: cp, cpk: cpk, pp: pp, ppk: ppk)
     }
@@ -329,13 +426,27 @@ public enum Statistics {
             return [HistogramBin(lower: lo - radius, upper: lo + radius, count: values.count)]
         }
         let n = min(30, max(1, Int(ceil(log2(Double(values.count)))) + 1))
-        let width = (hi - lo) / Double(n)
-        guard width.isFinite, width > 0 else { throw rangeError }
-        let edges = [lo] + (1..<n).map { lo + Double($0) * width } + [hi]
+        guard (hi - lo).isFinite else { throw rangeError }
+        let edges = [lo] + (1..<n).map { histogramCut(lo, hi, $0, n) } + [hi]
         let limits = edges.reduce(into: [Double]()) { result, edge in
             if result.last != edge { result.append(edge) }
         }
         return histogramBins(values, edges: limits)
+    }
+
+    // Round ((n-i)*lo + i*hi)/n only once. A rounded width can
+    // move an observation across a cut when units change.
+    private static func histogramCut(_ lo: Double, _ hi: Double, _ i: Int, _ n: Int) -> Double {
+        var numerator = MeanResidual()
+        numerator.add(lo, times: Double(n - i))
+        numerator.add(hi, times: Double(i))
+        return numerator.roundedAverage(count: n)
+    }
+
+    // Explicit decimal cutpoints may round to adjacent binary64 numbers.
+    // Relative tolerances based on the axis origin can swallow whole units.
+    static func matchesCutpoint(_ value: Double, _ edge: Double) -> Bool {
+        value == edge || value.nextUp == edge || value.nextDown == edge
     }
 
     static func histogram(_ data: [Double?], cutpoints: [Double],
@@ -381,7 +492,10 @@ public enum Statistics {
 
     static func boundedHistogramBoundary(_ value: Double, _ boundary: Double, width: Double,
                                                  matching: (Double, Double) -> Bool) -> Bool {
-        abs(value - boundary) <= width * 1e-6 && matching(value, boundary)
+        // A relative tolerance alone can move whole observations into the
+        // next bin after translation. Decimal axis ticks can be two ULPs away.
+        guard abs(value - boundary) <= 2 * max(value.ulp, boundary.ulp) else { return false }
+        return abs(value - boundary) <= width * 1e-6 && matching(value, boundary)
     }
 
     static let subgroupError = SigmaError.invalid("Для оценки σ нужна хотя бы одна подгруппа с двумя или более измерениями.")
@@ -412,6 +526,52 @@ public enum Statistics {
         }
         let p = erfc(distance / sqrt(2))
         return alternative == .twoSided ? p : p / 2
+    }
+
+    static func squaredNormalArea(_ square: Decimal) -> Decimal {
+        // (2Φ(z) - 1)² = 2/π · z² · exp(-z²) · (1 + z²/3 + z⁴/15 + …)².
+        // z < 8.3 even for the largest binary64 confidence below 1.
+        var sum = Decimal(1), term = sum
+        for i in 1...180 {
+            term *= square / Decimal(2 * i + 1)
+            let next = sum + term
+            if next == sum { break }
+            sum = next
+        }
+        return 2 * square * EqualVariances.exponential(-square) * sum * sum / EqualVariances.pi
+    }
+
+    // Near a rate of one the standard error can approach 1/n. With Int32.max
+    // trials a few binary64 steps in the null can change p by several ppm.
+    // The guard selects precision only. The decision still uses the original α.
+    static func proportionTest(_ z: Double, alternative: Alternative, confidence: Double,
+                               exactScore: () -> Decimal) throws -> (z: Double, p: Double) {
+        let p = normalTestProbability(z, alternative: alternative)
+        let alpha = 1 - confidence
+        guard abs(z) <= 8.3, abs(p - alpha) <= 1e-4 * min(alpha, confidence),
+              let level = Decimal(string: String(confidence), locale: Locale(identifier: "en_US_POSIX")) else {
+            return (z, p)
+        }
+        let score = exactScore()
+        guard !score.isNaN, let rounded = Double(score.description), abs(rounded) <= 8.3 else { throw rangeError }
+        let area = decimalRoot(squaredNormalArea(score * score))
+        let signed = score < 0 ? -area : area
+        let tail: Decimal = switch alternative {
+        case .twoSided: 1 - area
+        case .greater: (1 - signed) / 2
+        case .less: (1 + signed) / 2
+        }
+        return (rounded, try EqualVariances.probability(tail, alpha: 1 - level))
+    }
+
+    // The inverse of a small tail remains finite after the probability rounds to zero.
+    static func normalTailDistance(logArea: Double) -> Double {
+        var lo = 0.0, hi = sqrt(-logArea) * sqrt(2.0)
+        while lo.nextUp < hi {
+            let mid = (lo + hi) / 2
+            if logNormalCDF(-mid) > logArea { lo = mid } else { hi = mid }
+        }
+        return hi
     }
 
     public static func normalQuantile(_ probability: Double) -> Double {
@@ -565,6 +725,45 @@ public enum Statistics {
             return combined.parts.reduce(0, +)
         }
 
+        // For a sum of count finite values, keep all parts through the final
+        // rounding. A scaled sum can exceed Double even when its mean fits.
+        func roundedAverage(count: Int) -> Double {
+            if large.parts.isEmpty, sum.parts.count <= 1 { return sum.leading / Double(count) }
+            // The common case is a two-part sum. FMA recovers the division
+            // remainder. A strict comparison to a representable halfway
+            // point is decisive. Leave ties and tiny steps to the exact path.
+            if large.parts.isEmpty, sum.parts.count == 2 {
+                let q = sum.leading / Double(count)
+                let rest = sum.leading.addingProduct(-q, Double(count)) + sum.parts[0]
+                let next = rest > 0 ? q.nextUp : q.nextDown
+                let half = abs(next - q) * Double(count) / 2
+                if half.isNormal {
+                    if abs(rest) < half { return q }
+                    if abs(rest) > half, abs(rest) <= 2 * half { return next }
+                }
+            }
+            let (shift, high, low) = distance
+            let estimate = ((high + low) / Double(count)) * Double(sign: .plus, exponent: shift, significand: 1)
+            var edge = estimate.isFinite ? estimate : high.sign == .minus ? -Double.greatestFiniteMagnitude : Double.greatestFiniteMagnitude
+            while true {
+                var residual = self
+                residual.add(edge, times: -Double(count))
+                let sign = residual.leading
+                if sign == 0 { return edge }
+                let other = sign > 0 ? edge.nextUp : edge.nextDown
+                guard other.isFinite else { return edge }
+                // Compare twice the residual to count times the gap, even if
+                // half the gap would underflow. Break ties to even.
+                var gap = residual
+                gap.add(residual, times: 1)
+                gap.add(edge - other, times: Double(count))
+                let side = gap.leading
+                if side == 0 { return edge.bitPattern & 1 == 0 ? edge : other }
+                if (side > 0) != (sign > 0) { return edge }
+                edge = other
+            }
+        }
+
         // Use only when the unscaled sum is known to fit in Double.
         fileprivate var combined: Expansion {
             var result = sum
@@ -660,21 +859,85 @@ public enum Statistics {
     static func sampleVariance(_ values: [Double], center average: Double, residual: Double = 0) throws -> Double {
         guard values.count >= 2 else { throw SigmaError.invalid("Нужно не менее двух наблюдений в выборке.") }
         let df = Double(values.count - 1)
-        let sum = values.reduce(0.0) { total, value in
-            let delta = (value - average) - residual
-            return total.addingProduct(delta, delta)
+        // Rounding a running sum of many similar squares can flip a control signal.
+        func squares(scale: Double) -> Double {
+            let (high, low) = sumParts(values.lazy.map { value in
+                let delta = ((value - average) - residual) / scale
+                return delta * delta
+            })
+            return high + low
         }
+        let sum = squares(scale: 1)
         if sum.isFinite { return sum / df }
         // The sum of squares can overflow even when its average is representable.
-        let scale = sqrt(df)
-        let result = values.reduce(0) { $0 + pow((($1 - average) - residual) / scale, 2) }
+        let result = squares(scale: sqrt(df))
         guard result.isFinite else { throw rangeError }
         return result
     }
 
+    // C(d) = c4(d)^2. C(d + 2) / C(d) = (d + 1)^2 / (d * (d + 2)).
+    private static let smallC4Squared: [Decimal] = {
+        var table = [Decimal(0), 2 / EqualVariances.pi, EqualVariances.pi / 4]
+        for d in 1...253 {
+            let denominator = Decimal(d * (d + 2))
+            let previous = table[d]
+            table.append(previous + previous / denominator)
+        }
+        return table
+    }()
+
+    static func c4Squared(_ df: Int) -> Decimal {
+        if df < smallC4Squared.count { return smallC4Squared[df] }
+        return largeC4Squared(Decimal(df))
+    }
+
+    // Welch degrees of freedom need not be integral. Run the same recurrence
+    // backwards from the asymptotic range, without rounding to a table index.
+    static func c4Squared(_ df: Decimal) -> Decimal {
+        if let integer = Int(df.description) { return c4Squared(integer) }
+        var d = df, ratio = Decimal(1)
+        while d < 256 {
+            ratio *= 1 - 1 / ((d+1)*(d+1))
+            d += 2
+        }
+        return ratio * largeC4Squared(d)
+    }
+
+    private static func largeC4Squared(_ d: Decimal) -> Decimal {
+        // Polynomial in 1/d from the same recurrence. Its one-step residual
+        // is bounded by 341/d^12. The sum from d = 256 is below 6e-26.
+        let coefficients = [231743, -440492, -41320, 75904, 13568, -23552, -10240, 16384, 32768, -131072, 262144]
+        return coefficients.reduce(Decimal(0)) { $0 / d + Decimal($1) } / 262144
+    }
+
+    static func decimalRoot(_ square: Decimal) -> Decimal {
+        if square == 0 { return 0 }
+        guard square > 0 else { return .nan }
+        let seed = EqualVariances.decimal(sqrt(NSDecimalNumber(decimal: square).doubleValue))
+        guard seed > 0 else { return .nan }
+        return (seed + square / seed) / 2
+    }
+
+    private static func roundedRoot(_ square: Decimal) -> Double {
+        // Rounding the square to Double before the root can move the result by one ulp.
+        Double(decimalRoot(square).description) ?? .nan
+    }
+
+    private static let smallC4: [Double] = [0] + smallC4Squared.dropFirst().map(roundedRoot)
+
+    // The width of an S chart and inverse-variance SBAR weights need the
+    // complement before c4 is rounded. At large df the difference is tiny.
+    private static let smallSFactors: [Double] = [0] + smallC4Squared.dropFirst().map { roundedRoot(1 - $0) }
+
+    static func sDeviationFactor(_ df: Int) -> Double {
+        df < smallSFactors.count ? smallSFactors[df] : roundedRoot(1 - c4Squared(df))
+    }
+
     static func c4(degreesOfFreedom df: Double) -> Double {
-        df > 100_000 ? 1 - 1 / (4 * df) + 1 / (32 * df * df)
-            : sqrt(2 / df) * exp(lgamma((df + 1) / 2) - lgamma(df / 2))
+        guard let n = Int(exactly: df), n > 0 else {
+            return sqrt(2 / df) * exp(lgamma((df + 1) / 2) - lgamma(df / 2))
+        }
+        return n < smallC4.count ? smallC4[n] : roundedRoot(c4Squared(n))
     }
 
     // A finite effect in standard errors can span more than Double.max in raw units.
@@ -691,33 +954,83 @@ public enum Statistics {
         return estimate.addingProduct(multiple, se) + residual
     }
 
+    // Newton step from the inverse survival result, before rounding either endpoint.
+    static func refinedTMargin(_ critical: Double, error: Decimal, df: Decimal, area: Decimal) throws -> Decimal {
+        let q = EqualVariances.decimal(critical)
+        let edge = try EqualVariances.tBoundary(q, df: df)
+        guard edge.slope > 0 else { throw rangeError }
+        return error * (q + (edge.area - area) / edge.slope)
+    }
+
     private static func inference(_ estimate: Double, se: Double, deviation: Double? = nil, df: Double, count: Int, missing: Int,
-                                  null: Double, confidence: Double, alternative: Alternative, residual: Double = 0) throws -> TTestResult {
+                                  null: Double, confidence: Double, alternative: Alternative, residual: Double = 0,
+                                  moments: (Double) throws -> (variance: Decimal, df: Decimal, pairedDistance: Decimal?)) throws -> TTestResult {
         guard confidence > 0, confidence < 1 else { throw SigmaError.invalid("Уровень доверия должен быть между 0 и 100%.") }
         guard se.isFinite, se > 0 else { throw variationError }
         let statistic = try testStatistic(estimate, null: null, residual: residual, se: se)
         guard df.isFinite else { throw rangeError }
         let alpha = 1 - confidence
-        let p: Double
+        let p, critical: Double
         let lower: Double?
         let upper: Double?
         switch alternative {
         case .twoSided:
-            let critical = try StudentT.inverseSurvival(alpha / 2, df: df)
+            critical = try StudentT.inverseSurvival(alpha / 2, df: df)
             lower = confidenceLimit(estimate, residual: residual, multiple: -critical, se: se)
             upper = confidenceLimit(estimate, residual: residual, multiple: critical, se: se)
             p = 2 * (try StudentT.survival(abs(statistic), df: df))
         case .less:
             lower = nil
-            upper = try confidenceLimit(estimate, residual: residual, multiple: StudentT.inverseSurvival(alpha, df: df), se: se)
+            critical = try StudentT.inverseSurvival(alpha, df: df)
+            upper = confidenceLimit(estimate, residual: residual, multiple: critical, se: se)
             p = try StudentT.survival(-statistic, df: df)
         case .greater:
-            lower = try confidenceLimit(estimate, residual: residual, multiple: -StudentT.inverseSurvival(alpha, df: df), se: se)
+            critical = try StudentT.inverseSurvival(alpha, df: df)
+            lower = confidenceLimit(estimate, residual: residual, multiple: -critical, se: se)
             upper = nil
             p = try StudentT.survival(statistic, df: df)
         }
         guard (lower?.isFinite ?? true), (upper?.isFinite ?? true), p.isFinite else { throw rangeError }
-        return TTestResult(sampleDeviation: deviation, estimate: estimate, standardError: se, statistic: statistic, df: df, p: p,
-                           lower: lower, upper: upper, estimationCount: count, missing: missing)
+        // A small gap changes only the precision, never the significance level.
+        guard abs(p - alpha) <= 1e-8 * min(alpha, confidence), critical > 0, statistic != 0,
+              let confidenceDecimal = Decimal(string: String(confidence), locale: Locale(identifier: "en_US_POSIX")) else {
+            return TTestResult(sampleDeviation: deviation, estimate: estimate, standardError: se, statistic: statistic, df: df, p: p,
+                               lower: lower, upper: upper, estimationCount: count, missing: missing)
+        }
+        let scale = se.binade
+        let (variance, degrees, pairedDistance) = try moments(scale)
+        let error = decimalRoot(variance)
+        let distance: Decimal
+        if let pairedDistance {
+            distance = pairedDistance
+        } else {
+            let delta = NormalCapability.distance(estimate, null, residual)
+            distance = (EqualVariances.decimal(delta.high / scale) + EqualVariances.decimal(delta.low / scale))
+                * Decimal(delta.shift == 0 ? 1 : 4)
+        }
+        guard error > 0, degrees >= 1, distance != 0 else { throw rangeError }
+        let t = distance / error
+        let test = try EqualVariances.tBoundary(abs(t), df: degrees)
+        let both = alternative == .twoSided
+        let signed = (alternative == .less) == (t < 0)
+        let tail = both ? test.area : (signed ? test.area/2 : 1-test.area/2)
+        let level = 1 - confidenceDecimal
+        let probability = try EqualVariances.probability(tail, alpha: level)
+        let margin = try refinedTMargin(critical, error: error, df: degrees, area: both ? level : 2*level)
+        func endpoint(_ sign: Decimal) throws -> Double {
+            let origin = (pairedDistance == nil ? estimate : null) / scale
+            if abs(origin) > 1e36 { return estimate }
+            let remainder = pairedDistance ?? EqualVariances.decimal(residual / scale)
+            let value = EqualVariances.decimal(origin) + remainder + sign*margin
+            guard let rounded = Double(value.description), (rounded*scale).isFinite else { throw rangeError }
+            return rounded * scale
+        }
+        guard let refinedT = Double(t.description), let refinedDF = Double(degrees.description),
+              let refinedSE = Double(error.description), (refinedSE*scale).isFinite else { throw rangeError }
+        return try TTestResult(sampleDeviation: deviation, estimate: estimate, standardError: refinedSE*scale,
+                               statistic: refinedT, df: refinedDF, p: probability,
+                               lower: alternative == .less ? nil : endpoint(-1),
+                               upper: alternative == .greater ? nil : endpoint(1),
+                               estimationCount: count, missing: missing)
     }
 }

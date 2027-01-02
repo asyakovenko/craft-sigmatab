@@ -1549,6 +1549,100 @@ final class LinearRegressionTests: XCTestCase {
         XCTAssertNotNil(result.worksheet.columns.first { $0.name == "Resi_6" })
     }
 
+    func testClosePredictorsDetectedInsideHoldoutBeforeProjectSave() throws {
+        // The entire design is well conditioned. Only the eight training rows
+        // have z = x + gap*v. Test responses may change without changing the fit.
+        let gap = 0x1p-43
+        let x = [1.0,1,1,1,-1,-1,-1,-1]
+        let v = [1.0,1,-1,-1,1,1,-1,-1]
+        let e = [1.0,-1,1,-1,1,-1,1,-1]
+        for alias in [false, true] {
+            for noise in [1.0, 7.0] {
+                var values = Array(repeating: [Double](), count: 4)
+                for i in x.indices {
+                    let trainZ = alias ? x[i] : x[i] + gap*v[i]
+                    let trainY = 2*x[i] + 3*v[i] + e[i]
+                    let testY = 2*x[i] + (alias ? 0 : 3/gap)*v[i] + noise*e[i]
+                    values[0] += [testY, trainY]
+                    values[1] += [x[i], x[i]]
+                    values[2] += [x[i] + v[i], trainZ]
+                    values[3] += [1, 0]
+                }
+                let columns = values.enumerated().map { j, cells in
+                    Column(id: "C\(j+1)", name: "C\(j+1)", kind: .numeric, values: cells.map(Cell.number))
+                }
+                let w = Worksheet(id: 1, name: "W", rowCount: 16, columns: columns)
+                let script = "REGRESS;\nRESPONSE C1;\nCONTINUOUS C2 C3;\nFVALIDATION;\nFORCE C2;\nTEST C4 1;\nTMSDETAILS;\nFULL."
+                let run = try SessionCommands.execute(script, workbook: Workbook(name: "W", sheets: [w]), sheetID: 1)
+                XCTAssertNil(run.issue)
+                let project = SigmaProject(workbook: run.workbook, runs: run.reports)
+                let saved = try SigmaProject.decode(project.encode())
+                XCTAssertEqual(saved, project)
+                let fit = try XCTUnwrap(saved.runs.first?.regression)
+                let report = try XCTUnwrap(fit.selection)
+                XCTAssertEqual(report.selectedStep, alias ? 0 : 1)
+                XCTAssertEqual(report.steps.count, alias ? 1 : 2)
+                let step = try XCTUnwrap(report.steps.last)
+                XCTAssertEqual(try XCTUnwrap(step.validationS), noise, accuracy: 1e-12)
+                XCTAssertEqual(try XCTUnwrap(step.validationMAD), noise, accuracy: 1e-12)
+                XCTAssertEqual(fit.observations.count, 8)
+                XCTAssertEqual(try XCTUnwrap(fit.observations.first?.fitted), alias ? 2 : 5, accuracy: 1e-12)
+                if !alias {
+                    let b = try XCTUnwrap(fit.coefficients.last)
+                    XCTAssertEqual(b.estimate * gap, 3, accuracy: 1e-12)
+                    XCTAssertEqual(b.standardError * gap, 1 / sqrt(5.0), accuracy: 1e-12)
+                    let prediction = try fit.model.predict([.number(1), .number(2)])
+                    XCTAssertEqual(prediction.value, 2 + 3/gap)
+                }
+            }
+        }
+    }
+
+    func testClosePredictorsUseOnlyTrainingRowsForValidation() throws {
+        // Each fold is a balanced cube. z = x + gap*v, y = 2*x + b*v + noise.
+        // On the other fold the residual is ±v + noise, with MSE 2 and MAD 1.
+        let gap = 0x1p-40
+        func column(_ id: String, _ value: (Int) -> Double) -> Column {
+            Column(id: id, name: id, kind: .numeric, values: (0..<16).map { .number(value($0)) })
+        }
+        let x = column("C2") { $0 & 2 == 0 ? 1 : -1 }
+        let z = column("C3") { ($0 & 2 == 0 ? 1 : -1) + ($0 & 4 == 0 ? gap : -gap) }
+        let y = column("C1") { i in
+            let b = i & 1 == 0 ? 3.0 : 4.0
+            return (i & 2 == 0 ? 2 : -2) + (i & 4 == 0 ? b : -b) + (i & 8 == 0 ? 1 : -1)
+        }
+        let split = column("C4") { Double($0 & 1) }
+        let weights = column("C5") { $0 & 1 == 0 ? 1 : 4 }
+        for method in [RegressionSelection.Method.validation, .stepwise] {
+            var selection = RegressionSelection(method: method)
+            selection.force = [RegressionTerm(["C2"])]
+            selection.showDetails = true
+            for holdout in [true, false] {
+                let partition: LinearRegression.Validation = holdout
+                    ? .testColumn(split, testLevel: .number(1)) : .foldsColumn(split)
+                let fit = try LinearRegression.fit(response: y, predictors: [x,z], weights: weights,
+                                                   selection: selection, validation: partition)
+                let report = try XCTUnwrap(fit.selection)
+                guard report.selectedStep == 1, fit.anova.count > 2 else { return XCTFail("Missing validation step") }
+                let step = try XCTUnwrap(report.steps.last)
+                let slope = holdout ? 3.0 : 3.8
+                XCTAssertEqual(try XCTUnwrap(fit.coefficients.last?.estimate) * gap, slope, accuracy: 1e-12)
+                XCTAssertEqual(try XCTUnwrap(step.coefficients?.last?.estimate) * gap, slope, accuracy: 1e-12)
+                XCTAssertEqual(fit.errorDF, holdout ? 5 : 13)
+                // I_x(df/2, 1/2), x = SSE / (SSE + adjSS) = 1/10 or 29/390.
+                let expectedP = holdout ? 0.0011144375415074219 : 1.034596118215414e-8
+                XCTAssertEqual(try XCTUnwrap(fit.anova[2].p), expectedP, accuracy: 1e-12 * expectedP)
+                XCTAssertEqual(try XCTUnwrap(fit.coefficients.last?.p), expectedP, accuracy: 1e-12 * expectedP)
+                XCTAssertEqual(fit.observations.first?.fitted ?? .nan, 2 + slope, accuracy: 1e-12)
+                XCTAssertEqual(try fit.model.predict([.number(1), .number(1 + gap)]).value, 2 + slope, accuracy: 1e-12)
+                let rmse = try XCTUnwrap(step.validationS ?? report.modelValidation?.rmse)
+                let mad = try XCTUnwrap(step.validationMAD ?? report.modelValidation?.mad)
+                XCTAssertEqual(rmse, sqrt(holdout ? 8.0 : 5.0), accuracy: 1e-12)
+                XCTAssertEqual(mad, 1, accuracy: 1e-12)
+            }
+        }
+    }
+
     func testForwardValidationSelectsByWeightedMeanAbsoluteDeviation() throws {
         let x = [-4.0, -3, -2, -1, 1, 2, 3, 4, 1, 1, 1, 1]
         let y = [-3.8, -3.2, -2.2, -0.8, 1.2, 1.8, 2.8, 4.2, 1, 1, 1, -20]

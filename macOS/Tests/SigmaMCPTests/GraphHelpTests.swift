@@ -7,7 +7,8 @@ final class GraphHelpTests: XCTestCase {
     func testProjectHelpExplainsSummaryOnlyMPXAndCompactFileCompatibility() throws {
         let entry = try XCTUnwrap(CraftHelpView.matchingEntries("Open and Save Project").first)
         for term in ["RNGAGE", "TREND", "сводки", "PNG", "beta.1", "beta.2", "OptionsSelection", "RRFOREST",
-                     "Данные и план", "Predict", "TSPLOT", "BOXPLOT", "HIST"] {
+                     "Данные и план", "Predict", "TSPLOT", "BOXPLOT", "HIST", "XCAPA", "XBCAPA", "XPCAPA",
+                     "исходный MPX", "повторите поддерживаемый расчёт", "повторить прогноз"] {
             XCTAssertTrue(entry.instructions.contains(term), term)
         }
         XCTAssertTrue(CraftHelpView.matchingEntries("RNGAGE").contains { $0.id == entry.id })

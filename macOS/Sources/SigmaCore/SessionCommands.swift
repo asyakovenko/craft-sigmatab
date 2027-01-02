@@ -2632,7 +2632,10 @@ public enum SessionCommands {
                 || verb == .automaticRegression || verb == .predictAutomaticRegression
                 || verb == .alternativeAutomaticRegression || verb == .predictMultipleRegression
                 || verb == .marsRegression || verb == .predictMARS ? availableModels + reports : []
-            let effect = if verb == .automaticRegression {
+            var taguchiInputs = Set<String>()
+            let effect = if verb == .taguchiAnalysis {
+                try taguchiAnalysis(command, sheet: &draft, inputs: &taguchiInputs, cancellation: cancellation)
+            } else if verb == .automaticRegression {
                 try automaticRegression(command, sheet: &draft, models: models, bootstrapSeed: bootstrapSeed,
                                         lastSavedID: working.lastAutomaticRegressionModelID ?? 0,
                                         cancellation: cancellation)
@@ -2675,6 +2678,18 @@ public enum SessionCommands {
                 if let updated = working.sheets.first(where: { $0.id == sheetID }) { sheet = updated }
                 if let column = effect.column { lastColumnID = column }
             }
+            // Compare after formula recalculation. Reused output columns can advance the
+            // revision without changing this fit. Never refresh an earlier report or MPX metadata.
+            let taguchiCurrent = verb == .taguchiAnalysis && !taguchiInputs.isEmpty && taguchiInputs.allSatisfy { id in
+                guard let old = previous.columns.first(where: { $0.id == id }) else { return false }
+                return sheet.columns.first(where: { $0.id == id }) == old
+            }
+            if taguchiCurrent, sheet.dataRevision != previous.dataRevision,
+               sheet.minitabIdentity?.taguchiSettings?.compatibleRevision == previous.dataRevision,
+               let index = working.sheets.firstIndex(where: { $0.id == sheetID }) {
+                working.sheets[index].minitabIdentity?.taguchiSettings?.localRevision = sheet.dataRevision
+                sheet = working.sheets[index]
+            }
             if verb == .marsRegression, let identifier = effect.reports.first?.marsObjectID {
                 working.lastMARSModelID = identifier
                 updatesFormulaModeOrAllSheets = true
@@ -2705,7 +2720,7 @@ public enum SessionCommands {
             if let boxCox = effect.reports.first?.boxCoxTimeSeries, boxCox.inputsAreUnchanged(from: previous, to: sheet) {
                 reports.append(boxCox.report(in: sheet))
             } else if verb == .mixtureOptimization || verb == .modelOptimization || verb == .convert
-                        || (verb == .taguchiAnalysis && sheet.columns.prefix(previous.columns.count).elementsEqual(previous.columns)) {
+                        || taguchiCurrent {
                 reports += effect.reports.map { result in
                     var current = result
                     current.worksheetRevision = sheet.dataRevision
@@ -3961,7 +3976,6 @@ public enum SessionCommands {
         }
         if verb == .mixtureTrace { return (try mixtureTrace(command, sheet: sheet, models: models, cancellation: cancellation), nil) }
         if verb == .mixtureRegression { return try mixtureRegression(command, sheet: &sheet, cancellation: cancellation) }
-        if verb == .taguchiAnalysis { return try taguchiAnalysis(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .taguchiPrediction { return try taguchiPrediction(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .mixedEffects { return try mixedEffects(command, sheet: &sheet, cancellation: cancellation) }
         if verb == .meanComparisons { return ([try compareMeans(command, sheet: sheet, models: models, cancellation: cancellation)], nil) }
@@ -7974,7 +7988,7 @@ public enum SessionCommands {
             inputs = ["Сводные данные (N₁ = \(a), N₂ = \(b))"]
         } else if verb == .twoT, columns.count == 2 {
             let group = columns[1]
-            let names = plots?.samples.map(\.label) ?? (historical ? [] : tTestGroupLevels(Set(group.values), column: group).map(\.text))
+            let names = plots?.samples.map(\.label) ?? (historical ? [] : group.testGroupLevels.map(\.text))
             let label = "\(columns[0].name) · \(group.name)"
             inputs = names.count == 2 ? ["\(label): \(names[0]) − \(names[1])"] : [label]
         } else if verb == .twoT {
@@ -7988,14 +8002,6 @@ public enum SessionCommands {
             inputs = names.count == 2 ? [names.joined(separator: " − ")] : []
         }
         return (inputs, options.parameters)
-    }
-
-    private static func tTestGroupLevels(_ observed: Set<Cell>, column: Column) -> [Cell] {
-        let levels = observed.subtracting([.missing, .text("")]).sorted(by: Cell.levelPrecedes)
-        guard levels.count == 2, let first = column.levelOrder?.first(where: levels.contains), first == levels[1] else {
-            return levels
-        }
-        return Array(levels.reversed())
     }
 
     private static func tTest(_ command: Command, verb: Verb, arguments: [Token], sheet: inout Worksheet,
@@ -8061,20 +8067,15 @@ public enum SessionCommands {
                 let inputs: [String]
                 let samples: [(label: String, values: [Double?])]
                 if verb == .twoT {
-                    let groups = Dictionary(grouping: zip(second.values, first.numbers).filter {
-                        $0.0 != .missing && $0.0 != .text("")
-                    }, by: { $0.0 })
-                    guard groups.count == 2 else { throw SigmaError.invalid("Столбец групп должен содержать две группы.") }
-                    let levels = tTestGroupLevels(Set(groups.keys), column: second)
-                    let a = levels[0], b = levels[1]
-                    let valuesA = groups[a, default: []].map { $0.1 }
-                    let valuesB = groups[b, default: []].map { $0.1 }
+                    let groups = try first.testSamples(groupedBy: second, cancellation: cancellation)
+                    let (a, valuesA) = groups[0], (b, valuesB) = groups[1]
                     result = try Statistics.twoSample(valuesA, valuesB, null: null, equalVariance: pooled,
                                                       confidence: confidence, alternative: alternative)
                     inputs = ["\(first.name) · \(second.name): \(a.text) − \(b.text)"]
                     samples = [(a.text, valuesA), (b.text, valuesB)]
                 } else if paired {
-                    let analysis = try Statistics.pairedAnalysis(first.numbers, second.numbers, null: null,
+                    let (a, b) = first.pairedSampleNumbers(with: second)
+                    let analysis = try Statistics.pairedAnalysis(a, b, null: null,
                                                                  confidence: confidence, alternative: alternative)
                     result = analysis.result
                     inputs = ["\(first.name) − \(second.name)"]
@@ -8179,7 +8180,7 @@ public enum SessionCommands {
             }
             if sources.count == 3 {
                 let grouping = sources[0]
-                let levels = tTestGroupLevels(Set(grouping.values), column: grouping)
+                let levels = grouping.testGroupLevels
                 guard levels.count == 2 else { throw SigmaError.invalid("Укажите столбец ровно с двумя последовательностями.") }
                 let grouped = Dictionary(grouping: rows(sources[1], sources[2]).filter { $0.index <= grouping.values.count }) {
                     grouping.values[$0.index - 1]
@@ -8248,7 +8249,7 @@ public enum SessionCommands {
                 reference = try .init(label: second.name, observations: complete.map { $0.2 })
             } else if stacked {
                 let groups = Dictionary(grouping: zip(second.values, first.numbers), by: { $0.0 })
-                let levels = tTestGroupLevels(Set(second.values), column: second)
+                let levels = second.testGroupLevels
                 guard levels.count == 2 else { throw SigmaError.invalid("Столбец групп должен содержать ровно два уровня.") }
                 let key: Cell
                 if let referenceLevel {
@@ -17893,7 +17894,8 @@ public enum SessionCommands {
         return (reports, try storeRectangularResults(values, in: &sheet, at: destinations))
     }
 
-    private static func taguchiAnalysis(_ command: Command, sheet: inout Worksheet, cancellation: () throws -> Void)
+    private static func taguchiAnalysis(_ command: Command, sheet: inout Worksheet, inputs: inout Set<String>,
+                                        cancellation: () throws -> Void)
         throws -> (reports: [AnalysisRun], column: String?) {
         let invalid = AtLine(number: command.main.number, detail: "Укажите отклики, знак = и факторы для ROBUST.")
         let tokens = Array(command.main.tokens.dropFirst())
@@ -18031,6 +18033,10 @@ public enum SessionCommands {
         options.tables = tableChoices
         let result = try TaguchiAnalysis.analyze(sheet, responseIDs: responseIDs, factorIDs: factorIDs, signalID: signalID,
                                                  options: options, cancellation: cancellation)
+        inputs.formUnion(responseIDs)
+        inputs.formUnion(factorIDs)
+        inputs.formUnion([signalID, orderColumn?.id].compactMap { $0 })
+        inputs.formUnion(graphVariables.map(\.id))
         // Output storage changes the draft revision before the workbook evaluates whether to preserve it.
         let savedStorage = Set(writes.compactMap { key, _, _ in
             TaguchiAnalysis.Storage(rawValue: key == "COOKD" ? "COOK" : key)
@@ -24245,20 +24251,50 @@ public enum SessionCommands {
             guard source.kind == .numeric else { throw invalid }
             return source.values.compactMap(\.number)
         }
+        var remaining = 1_001
         return try args.flatMap { token in
-            if let value = try scalarArgument(token, sheet: sheet) { return [value] }
+            if let value = try scalarArgument(token, sheet: sheet) {
+                remaining -= 1
+                guard remaining >= 0 else { throw invalid }
+                return [value]
+            }
             let pattern = token.value.split(separator: "/", omittingEmptySubsequences: false)
             guard !token.quoted, (1...2).contains(pattern.count) else { throw invalid }
             let bounds = pattern[0].split(separator: ":", omittingEmptySubsequences: false)
             let step = pattern.count == 1 ? 1 : Double(pattern[1])
             guard bounds.count == 2,
-                  let lower = Double(bounds[0]), let upper = Double(bounds[1]),
+                  let lower = Double(bounds[0]), let upper = Double(bounds[1]), lower.isFinite, upper.isFinite,
                   let step, step.isFinite, step > 0 else { throw invalid }
-            let steps = (upper - lower) / step
+            // Expand decimal ranges before rounding each tick to binary64.
+            // Work in units of the step's exponent so -3e-150:3e-150/1e-150
+            // crosses zero just like -0.3:0.3/0.1, even outside Decimal's range.
+            func parts(_ value: Double) -> (String, Int) {
+                let fields = String(value).split(separator: "e")
+                return (String(fields[0]), fields.count == 2 ? Int(fields[1]) ?? 0 : 0)
+            }
+            let (stride, scale) = parts(step)
+            func scaled(_ value: Double) -> Decimal? {
+                if value == 0 { return 0 }
+                let (mantissa, power) = parts(value)
+                return Decimal(string: "\(mantissa)e\(power - scale)")
+            }
+            let start = scaled(lower)
+            let increment = Decimal(string: stride)
+            var steps = (upper - lower) / step
+            if let start, let end = scaled(upper), let increment,
+               let count = Double(((end - start) / increment).description), count.isFinite {
+                steps = count
+            }
             guard steps.isFinite, steps >= 0, steps <= 1_000 else { throw invalid }
             let limit = Int((steps + 4 * steps.ulp).rounded(.down))
+            remaining -= limit + 1
+            guard remaining >= 0 else { throw invalid }
             return (0...limit).map { i in
-                i == limit && abs(steps - Double(i)) <= 4 * steps.ulp ? upper : lower + Double(i) * step
+                if i == 0 { return lower }
+                if i == limit && abs(steps - Double(i)) <= 4 * steps.ulp { return upper }
+                if let start, let increment,
+                   let edge = Double("\(start + Decimal(i) * increment)e\(scale)"), edge.isFinite { return edge }
+                return lower.addingProduct(Double(i), step)
             }
         }
     }

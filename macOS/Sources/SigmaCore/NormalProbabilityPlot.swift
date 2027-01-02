@@ -34,7 +34,7 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
 
     static func fit(sorted: [Double], test: Test? = nil, adjustedScale: Bool = false, medianRank: Bool = false,
                     position: ReliabilityDistributionID.Position? = nil,
-                    historical: (mean: Double?, sigma: Double)? = nil, pointLimit: Int = 600,
+                    historical: (mean: Double?, sigma: Double)? = nil, pointLimit: Int = 600, displayOrigin: Double = 0,
                     cancellation: () throws -> Void = {}) throws -> Self {
         guard sorted.count >= 2, pointLimit >= 2 else { throw Statistics.rangeError }
         try cancellation()
@@ -56,9 +56,9 @@ public struct NormalProbabilityPlot: Codable, Equatable, Sendable {
             let row = index * span / (n - 1)
             let probability = pointMethod?.probability(forIndex: row, count: sorted.count)
                 ?? (Double(row) + 0.625) / (Double(sorted.count) + 0.25)
-            return Point(id: row, quantile: Statistics.normalQuantile(probability), value: sorted[row])
+            return Point(id: row, quantile: Statistics.normalQuantile(probability), value: sorted[row] + displayOrigin)
         }
-        let result = Self(test: test, mean: mean, sigma: sigma, points: points)
+        let result = Self(test: test, mean: mean + displayOrigin, sigma: sigma, points: points)
         guard result.valid(pointLimit: pointLimit) else { throw Statistics.rangeError }
         return result
     }

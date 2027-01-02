@@ -20,7 +20,8 @@ struct ControlChartView: View {
         let visible = series.visiblePoints
         return segment.map { visible[$0] } ?? visible
     }
-    private var pageSize: Int { interactive ? 100 : max(1, visiblePoints.count) }
+    private static let pointsPerPage = 100
+    private var pageSize: Int { interactive ? Self.pointsPerPage : max(1, visiblePoints.count) }
     private var currentPage: Int { min(page, max(0, (visiblePoints.count - 1) / pageSize)) }
     private var start: Int { visiblePoints.startIndex + currentPage * pageSize }
     private var end: Int { min(visiblePoints.endIndex, start + pageSize) }
@@ -57,7 +58,7 @@ struct ControlChartView: View {
         if lineStyles.center?.showLabel != false { lines.append((centerLabel, limits.center)) }
         if showLimits { lines.append(("UCL", limits.upper)) }
         return Dictionary(grouping: lines, by: { $0.1 }).mapValues { lines in
-            lines.map { $0.0 }.joined(separator: "/") + " " + format(lines[0].1)
+            lines.map { $0.0 }.joined(separator: "/") + " " + format(lines[0].1, limits: limits)
         }
     }
 
@@ -139,11 +140,40 @@ struct ControlChartView: View {
         }
     }
 
+    var printParts: [WorkspacePrinting.ReportPart] {
+        var parts: [WorkspacePrinting.ReportPart] = []
+        // Preserve DISPLAY and SPLIT. Paper has neither the page buttons nor the disclosure for signals.
+        for range in series.visibleSegments {
+            for start in stride(from: range.lowerBound, to: range.upperBound, by: Self.pointsPerPage) {
+                let slice = start..<min(range.upperBound, start + Self.pointsPerPage)
+                var view = self
+                view.interactive = false
+                view.showsLimits = !stacked && !attributeChart
+                if slice != series.points.indices { view.segment = slice }
+                parts.append(.view(AnyView(view), keepTogether: true))
+                let signals = series.points[slice].filter(\.isSignal)
+                if !signals.isEmpty {
+                    let rows = signals.map { point in
+                        let phase = point.stage.map { " · Стадия \($0)" } ?? ""
+                        let value = point.value.map { Cell.number($0).text } ?? "—"
+                        return [pointName(point), "\(value) · \(testNames(point))\(phase)"]
+                    }
+                    parts.append(.textRows(title: "\(view.heading) · Сигнальные точки",
+                                           headers: ["Точка", "Значение и проверка"], rows: rows))
+                }
+            }
+        }
+        return parts
+    }
+
+    private var heading: String {
+        segment.map { "\(title) · \($0.lowerBound + 1)–\($0.upperBound)" } ?? title
+    }
+
     private var chartBody: some View {
         let signals = visiblePoints.filter(\.isSignal)
         return VStack(alignment: .leading, spacing: stacked ? 2 : 10) {
             HStack(alignment: .firstTextBaseline) {
-                let heading = segment.map { "\(title) · \($0.lowerBound + 1)–\($0.upperBound)" } ?? title
                 Text(heading)
                     .font(stacked ? .caption.bold() : .headline)
                     .accessibilityLabel(([heading] + borderLabels.sorted { $0.key < $1.key }.map(\.value)).joined(separator: ", "))
@@ -202,7 +232,7 @@ struct ControlChartView: View {
                                 } label: {
                                     HStack {
                                         Text(pointName(point))
-                                        if let value = point.value { Text(format(value)).monospacedDigit() }
+                                        if let value = point.value { Text(format(value, limits: point.limits)).monospacedDigit() }
                                         Spacer()
                                         Text(testNames(point)).foregroundStyle(.orange)
                                     }
@@ -273,14 +303,18 @@ struct ControlChartView: View {
             }
         }
         .chartYAxis {
-            AxisMarks(position: .leading)
+            let limits = lastLimitedPoint?.limits
+            Self.measurementAxis(.leading, center: limits?.center ?? 0,
+                                 narrow: limits.map { $0.upper - $0.lower < abs($0.center) * 1e-7 } ?? false)
             let summary = timeLimitLabels
             let labels = borderLabels.filter { summary[$0.key] != $0.value }
             if !labels.isEmpty {
                 AxisMarks(position: .trailing, values: labels.keys.sorted()) { value in
                     if let coordinate = value.as(Double.self), let label = labels[coordinate] {
                         AxisValueLabel(collisionResolution: .greedy) {
-                            Text(verbatim: label).font(.caption2.monospacedDigit()).fixedSize()
+                            let compact = showsLimits && label.count > 14 && series.rareEventDisplayLines == nil
+                            Text(verbatim: compact ? String(label.prefix { $0 != " " }) : label)
+                                .font(.caption2.monospacedDigit()).fixedSize()
                         }
                     }
                 }
@@ -397,7 +431,7 @@ struct ControlChartView: View {
                             if let score = point.zoneScore {
                                 Text(score.formatted(.number.precision(.fractionLength(0))))
                                     .font(.caption2.monospacedDigit())
-                            } else if attributeChart || [.mean, .individuals, .movingRange, .range, .standardDeviation].contains(series.kind),
+                            } else if showsTestNumber,
                                       let test = point.tests.first {
                                 Text(test.formatted(.number.grouping(.never)))
                                     .font(.caption2.monospacedDigit().weight(.semibold))
@@ -484,7 +518,7 @@ struct ControlChartView: View {
                 let size = point.exposure.map { "  ·  Размер \(format($0))" } ?? (hasSubgroups ? "  ·  n \(point.size)" : "")
                 let signal = point.isSignal ? "  ·  \(testNames(point))" : ""
                 let phase = point.stage.map { "  ·  Стадия \($0)" } ?? ""
-                Text("\(pointName(point))  ·  \(point.value.map(format) ?? "Пропуск")\(size)\(signal)\(phase)")
+                Text("\(pointName(point))  ·  \(point.value.map { format($0, limits: point.limits) } ?? "Пропуск")\(size)\(signal)\(phase)")
             }
             if let score = point.zoneScore {
                 Text("Накопленный балл \(format(score))")
@@ -504,7 +538,7 @@ struct ControlChartView: View {
                 } else if series.kind == .mewma {
                     Text("UCL \(format(limits.upper))")
                 } else {
-                    Text("LCL \(format(limits.lower))   ·   CL \(format(limits.center))   ·   UCL \(format(limits.upper))")
+                    Text("LCL \(format(limits.lower, limits: limits))   ·   CL \(format(limits.center, limits: limits))   ·   UCL \(format(limits.upper, limits: limits))")
                 }
             }
         }
@@ -525,15 +559,42 @@ struct ControlChartView: View {
         return "\(name) · \(label)"
     }
 
+    private var showsTestNumber: Bool {
+        attributeChart || [.mean, .individuals, .movingRange, .range, .standardDeviation].contains(series.kind)
+    }
+
     private func testNames(_ point: ControlChartPoint) -> String {
         let prefix = point.tests.count == 1 ? "Правило" : "Правила"
         var names = point.tests.isEmpty ? [] : ["\(prefix) \(point.tests.map(String.init).joined(separator: ", "))"]
+        // Use the recorded signal. The plotted value can equal the limit even in binary64.
+        if showsTestNumber, point.tests.contains(1), let value = point.value, let limits = point.limits {
+            let shown = format(value, limits: limits)
+            if shown == format(limits.lower, limits: limits) || shown == format(limits.upper, limits: limits) {
+                names.append("за границей до округления")
+            }
+        }
         if point.benneyan == true { names.append("Тест Benneyan") }
         return names.joined(separator: " · ")
     }
 
-    private func format(_ value: Double) -> String {
-        value.formatted(.number.precision(.significantDigits(1...9)))
+    private func format(_ value: Double, limits: ControlLimits? = nil) -> String {
+        if let limits, limits.upper - limits.lower < abs(limits.center) * 1e-7 {
+            return AnalysisMetric.reportText(value, precise: true)
+        }
+        let style = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...9))
+        return value.formatted(abs(value) < 1e-6 && value != 0 || abs(value) >= 1e12 ? style.notation(.scientific) : style)
+    }
+
+    @AxisContentBuilder
+    static func measurementAxis(_ position: AxisMarkPosition, center: Double, narrow: Bool) -> some AxisContent {
+        if narrow {
+            let style = FloatingPointFormatStyle<Double>.number.grouping(.never)
+                .notation(abs(center) < 1e-4 || abs(center) >= 1e17 ? .scientific : .automatic)
+                .precision(.significantDigits(1...17))
+            AxisMarks(format: style, position: position)
+        } else {
+            AxisMarks(position: position)
+        }
     }
 
     private func bandValue(_ value: Double) -> String {

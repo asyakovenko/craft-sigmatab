@@ -6,6 +6,233 @@ import XCTest
 
 @MainActor
 final class WorkspaceNavigationTests: XCTestCase {
+    func testControlChartPrintIncludesLateSignalsAndHonorsDisplayRange() throws {
+        _ = NSApplication.shared
+        let examples: [(String, [Double], [Int], [String])] = [
+            ("ICHART C1;\nMU 0;\nSIGMA 1;\nTEST 1.", Array(repeating: 0, count: 100) + [4, 0], [101], ["1–100", "101–102"]),
+            ("TCHART C1;\nWSHAPE 1;\nWSCALE 1;\nTEST 1;\nDISPLAY 5;\nSPLIT 3.",
+             [10, 1, 1, 10, 1, 1, 1, 10], [4, 8], ["4–6", "7–8"])
+        ]
+        for (command, x, expected, ranges) in examples {
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: x.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "Process", rowCount: x.count, columns: [column])
+            let result = try SessionCommands.execute(command, workbook: Workbook(name: "Chart", sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(result.issue)
+            let project = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+            let run = try XCTUnwrap(project.runs.first)
+            let series = try XCTUnwrap(run.controlCharts?.first)
+            XCTAssertEqual(series.visiblePoints.filter(\.isSignal).map(\.index), expected)
+            let workspace = Workspace()
+            workspace.project = project
+            let view = WorkspaceView(workspace: workspace)
+            let report = SigmaProject.Report(title: "Quality", items: [.init(.analysis(runID: run.id, caption: "Control run"))])
+            let standalone = try view.printResultDocument(run, project: project)
+            let embedded = try view.printProjectReportDocument(report, project: project)
+            for pdf in [standalone, embedded] {
+                let text = (pdf.string ?? "").replacingOccurrences(of: "ĸ", with: "к").filter { !$0.isWhitespace }
+                for range in ranges { XCTAssertTrue(text.contains(range), range) }
+                for index in expected {
+                    XCTAssertEqual(text.components(separatedBy: "Точка\(index)").count - 1, 1, command)
+                }
+                if command.hasPrefix("TCHART") { XCTAssertFalse(text.contains("Точка1")) }
+                XCTAssertEqual(text.components(separatedBy: "Правило1").count - 1, expected.count)
+                XCTAssertFalse(text.contains("из102"))
+                XCTAssertFalse(text.contains("доокругления"))
+            }
+            XCTAssertTrue(embedded.string?.contains("Control run") == true)
+        }
+    }
+
+    func testAssistantChartPrintKeepsEachTitleWithItsPlotAndSignals() throws {
+        _ = NSApplication.shared
+        let col = Column(id: "C1", name: "X", kind: .numeric,
+                         values: [3, 3, 3.0.nextUp, 3, -2, -2, (-2.0).nextDown, -2].map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "Process", rowCount: 8, columns: [col])
+        let result = try SessionCommands.execute("XXRCHART;\nONECOLUMN C1 2;\nFCLIMITS -2 0 3 0 1 9.",
+                                                 workbook: Workbook(name: "Chart", sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        let project = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+        let workspace = Workspace()
+        workspace.project = project
+        let pdf = try WorkspaceView(workspace: workspace).printResultDocument(XCTUnwrap(project.runs.first), project: project)
+        let pages = (0..<pdf.pageCount).map { (pdf.page(at: $0)?.string ?? "").replacingOccurrences(of: "ĸ", with: "к").filter { !$0.isWhitespace } }
+        for (name, count) in [("Средниеподгрупп", 2), ("Размахподгрупп", 0)] {
+            XCTAssertTrue(pages.contains { $0.contains(name) && $0.contains("Сигналы:\(count)") && $0.contains("Подгруппа") && $0.contains("LCL") }, name)
+        }
+        let text = pages.joined()
+        for index in [2, 4] { XCTAssertTrue(text.contains("Точка\(index)")) }
+        XCTAssertTrue(text.contains("Устойчивость2"))
+        XCTAssertEqual(text.components(separatedBy: "заграницейдоокругления").count - 1, 2)
+    }
+
+    func testAssistantAttributeSignalsExplainRoundedBoundaryInPrint() throws {
+        _ = NSApplication.shared
+        let book = try DelimitedWorkbook.read(Data("Events,Size\n1,3\n2,6\n1,4".utf8), name: "Test")
+        for verb in ["XPCHART", "XUCHART"] {
+            let result = try SessionCommands.execute("\(verb) C1 C2;\nFCLIMITS 0 0.125 0.3333333333333333.",
+                                                     workbook: book, sheetID: 0)
+            let project = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+            let workspace = Workspace()
+            workspace.project = project
+            let pdf = try WorkspaceView(workspace: workspace).printResultDocument(XCTUnwrap(project.runs.first), project: project)
+            let text = (pdf.string ?? "").replacingOccurrences(of: "ĸ", with: "к").filter { !$0.isWhitespace }
+            XCTAssertEqual(text.components(separatedBy: "заграницейдоокругления").count - 1, 2, verb)
+        }
+    }
+
+    func testCapabilityInspectorIdentifiesLimitsWithAndWithoutValues() {
+        _ = NSApplication.shared
+        var normal = NormalCapabilityFields.Form()
+        normal.lower = "90"
+        normal.upper = "120"
+        normal.target = "100"
+        let panels = [
+            AnyView(NormalCapabilityFields(form: .constant(normal), sixpack: true)),
+            AnyView(NormalCapabilityFields(form: .constant(normal), betweenWithin: true, sixpack: true)),
+            AnyView(NonnormalCapabilityFields(form: .constant(.init()), sixpack: true)),
+            AnyView(AutomatedCapabilityFields(form: .constant(.init())))
+        ]
+        func fields(_ view: NSView) -> [NSTextField] {
+            ((view as? NSTextField).map { [$0] } ?? []) + view.subviews.flatMap(fields)
+        }
+        for (index, panel) in panels.enumerated() {
+            let view = NSHostingView(rootView: VStack { panel }.frame(width: 280))
+            view.frame.size = view.fittingSize
+            view.layoutSubtreeIfNeeded()
+            let labels = fields(view).filter(\.isEditable).compactMap { $0.accessibilityLabel() }
+            XCTAssertTrue(labels.contains("Нижняя граница (LSL)"), "\(index): \(labels)")
+            XCTAssertTrue(labels.contains("Верхняя граница (USL)"), "\(index): \(labels)")
+            if index < 2 { XCTAssertTrue(labels.contains("Цель"), "\(index): \(labels)") }
+        }
+    }
+
+    func testSixpackProbabilityLabelsPreserveTheDecisionAndSmallTail() throws {
+        _ = NSApplication.shared
+        let threshold = 0.05.formatted(.number.precision(.fractionLength(3)))
+        let small = 1.505e-6.formatted(.number.notation(.scientific).precision(.significantDigits(1...4)))
+        for (high, label) in [(23.035, "<" + threshold), (23.027, ">" + threshold), (60.0, small)] {
+            let x: [Double] = (0...10).map { Double($0) } + [high]
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: x.map(Cell.number))
+            let test = try NormalityTest.fit(column, method: .andersonDarling, scale: .percent, graphTitle: nil,
+                                             probabilities: [], labelsReferenceValues: false, cancellation: {})
+            let view = NormalProbabilityPlotView(plot: test.plot, count: x.count, title: "AD", accent: .blue, showsTest: true)
+            let pdf = try WorkspacePrinting.report(view)
+            let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            XCTAssertTrue(text.contains("·p" + label), text)
+            let declared = high == 60 ? "<" + 0.005.formatted() : label
+            XCTAssertEqual(test.displayPValue.filter { !$0.isWhitespace }, declared)
+        }
+    }
+
+    func testSixpackPrintedLimitsRemainDistinctAfterReopening() throws {
+        _ = NSApplication.shared
+        for (base, step) in [(1e13, 1.0), (1.0, 1e-14)] {
+            let raw = [97, 100, 103, 99, 100, 101, 98, 100, 102, 115, 116, 117, 99, 100, 101, 98, 99, 100]
+            let values = raw.map { Cell.number(base + Double($0) * step) }
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: values)
+            var form = NormalCapabilityFields.Form()
+            let lo = base + 90 * step, hi = base + 120 * step
+            form.lower = String(lo)
+            form.upper = String(hi)
+            let fit = try NormalCapability.fit([column], grouping: .size(3), options: form.settings(sixpack: true))
+            let sheet = Worksheet(id: 1, name: "Process", rowCount: values.count, columns: [column])
+            let project = SigmaProject(workbook: Workbook(name: sheet.name, sheets: [sheet]), runs: [fit.report(in: sheet)])
+            let saved = try SigmaProject.decode(project.encode())
+            let workspace = Workspace()
+            workspace.project = saved
+            let run = try XCTUnwrap(saved.runs.first)
+            let limits = try XCTUnwrap(run.normalCapability?.sixpack?.charts.first?.visiblePoints.first?.limits)
+            let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: saved)
+            let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            func label(_ value: Double) -> String {
+                AnalysisMetric.reportText(value, precise: true).filter { !$0.isWhitespace }
+            }
+            for (key, value) in [("LSL", lo), ("USL", hi), ("LCL", limits.lower), ("CL", limits.center), ("UCL", limits.upper)] {
+                XCTAssertTrue(text.contains(key + label(value)), "\(key) \(value): \(text)")
+            }
+            XCTAssertFalse(text.contains("СохранитьPNG"))
+            XCTAssertFalse(text.contains("Записатьналист"))
+        }
+    }
+
+    func testSixpackPrintedExponentialPBoundIsNotRoundedInward() throws {
+        _ = NSApplication.shared
+        let x: [Double] = (1...11).map { Double($0) } + [1000]
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: x.map(Cell.number))
+        var form = NonnormalCapabilityFields.Form()
+        form.lower = "0.1"
+        form.upper = "1200"
+        form.distribution = .exponential
+        let fit = try NonnormalCapability.fit([column], grouping: .size(3), options: form.options(sixpack: true))
+        let plot = try XCTUnwrap(fit.sixpack?.probability)
+        XCTAssertEqual(plot.pBound, .upper)
+        XCTAssertEqual(plot.pValue, 0.0025)
+        let pdf = try WorkspacePrinting.report(NonnormalCapabilityReport(result: fit, accent: .blue, forExport: true))
+        let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+        let bound = 0.0025.formatted(.number.precision(.fractionLength(4)))
+        XCTAssertTrue(text.contains("·p<" + bound), text)
+    }
+
+    func testAutomatedCapabilityExplainsAdjacentSelectionThresholdsInPrint() throws {
+        _ = NSApplication.shared
+        let x: [Double] = (1...11).map { Double($0) } + [24.035]
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: x.map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "Process", rowCount: x.count, columns: [column])
+        var form = AutomatedCapabilityFields.Form()
+        form.lower = "0"
+        form.upper = "26"
+        let initial = try AutomatedCapability.fit([column], grouping: .size(3), options: form.options())
+        let normal = try XCTUnwrap(initial.evaluations.first)
+        let p = try XCTUnwrap(normal.pValue)
+        XCTAssertNil(normal.pBound)
+        for (alpha, sign) in [(p.nextDown, ">"), (p, "="), (p.nextUp, "<")] {
+            form.alpha = String(alpha)
+            let fit = try AutomatedCapability.fit([column], grouping: .size(3), options: form.options())
+            XCTAssertEqual(fit.selected == normal.method, sign == ">")
+            let project = SigmaProject(workbook: Workbook(name: sheet.name, sheets: [sheet]), runs: [fit.report(in: sheet)])
+            let saved = try SigmaProject.decode(project.encode())
+            let workspace = Workspace()
+            workspace.project = saved
+            let run = try XCTUnwrap(saved.runs.first)
+            let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: saved)
+            let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            XCTAssertTrue(text.contains("p" + sign + "α"), text)
+            XCTAssertFalse(text.contains("Пересчитатьметод"))
+        }
+    }
+
+    func testSmallCapabilityLimitsSurviveSixpackFormAndPrintedReports() throws {
+        _ = NSApplication.shared
+        let x = [1.0, 1.1, 1.2, 1.0, 1.2, 1.4, 1.8, 1.6, 1.4, 1.1, 1.5, 1.3]
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: x.map { .number($0 * 1e-8) })
+        var form = NonnormalCapabilityFields.Form()
+        form.distribution = .logistic
+        form.lower = "0,5e-8"
+        form.upper = "2e-8"
+        let settings = try form.options(sixpack: true)
+        XCTAssertEqual(settings.lower, 5e-9)
+        XCTAssertEqual(settings.upper, 2e-8)
+        let fit = try NonnormalCapability.fit([column], grouping: .size(3), options: settings)
+        let sheet = Worksheet(id: 1, name: "Readings", rowCount: x.count, columns: [column])
+        let project = SigmaProject(workbook: Workbook(name: sheet.name, sheets: [sheet]), runs: [fit.report(in: sheet)])
+        let saved = try XCTUnwrap(SigmaProject.decode(project.encode()).runs.first?.nonnormalCapability)
+        XCTAssertEqual(saved.sixpack?.charts.map(\.kind), [.mean, .range])
+        let sixpack = try WorkspacePrinting.report(NonnormalCapabilityReport(result: saved, accent: .blue, forExport: true))
+        let labels = try XCTUnwrap(sixpack.string).filter { !$0.isWhitespace }
+        XCTAssertNil(labels.range(of: #"0[.,]0+…"#, options: .regularExpression), labels)
+        XCTAssertEqual(labels.components(separatedBy: "Сигналы:").count - 1, 2)
+        XCTAssertTrue(labels.contains("Ppk"))
+        let np = try NonparametricCapability.fit([column], options: .init(lower: settings.lower, upper: settings.upper))
+        let nonparametric = try WorkspacePrinting.report(NonparametricCapabilityReport(result: np, accent: .blue, forExport: true))
+        for pdf in [sixpack, nonparametric] {
+            let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            for (name, value) in [("LSL", 5e-9), ("USL", 2e-8)] {
+                let shown = value.formatted(.number.notation(.scientific).precision(.significantDigits(1...8)))
+                XCTAssertTrue(text.contains(name + shown), text)
+            }
+        }
+    }
+
     func testCapabilityReportsDistinguishTinyScoresFromZero() {
         for digits in [6, 7] {
             func display(_ value: Double?) -> String { NormalCapabilityReport.display(value, digits: digits) }
@@ -29,6 +256,22 @@ final class WorkspaceNavigationTests: XCTestCase {
         XCTAssertEqual(table("Проверка гипотезы").probabilityColumn(generalLinear: false), 1)
         XCTAssertEqual(table("Критерии равенства дисперсий").probabilityColumn(generalLinear: false), 1)
         XCTAssertNil(table("Данные").probabilityColumn(generalLinear: false))
+    }
+
+    func testAssistantProbabilityColumnRespectsSelectedAlpha() {
+        for alpha in [0.01, 0.05, 0.10] {
+            for (p, sign) in [(alpha.nextDown, "< "), (alpha, ""), (alpha.nextUp, "> ")] {
+                let row: [Cell] = [.number(alpha), .number(p), .text("Вывод")]
+                let table = MinitabProjectTable(section: nil, title: "Итог проверки",
+                                                headers: ["α", "p-value", "Вывод"], rows: [row])
+                XCTAssertEqual(table.probabilityColumn(generalLinear: false), 1)
+                XCTAssertEqual(row[0].text, row[1].text)
+                let label = reportedPValue(p, alpha: row.first?.number) { $0.map { Cell.number($0).text } ?? "—" }
+                XCTAssertEqual(label, sign + row[0].text)
+            }
+        }
+        let other = MinitabProjectTable(section: nil, title: "Итог проверки", headers: ["p-value"], rows: [])
+        XCTAssertNil(other.probabilityColumn(generalLinear: false))
     }
 
     func testRegressionPDFKeepsCoefficientsAndANOVAOnBothSidesOfThreshold() throws {

@@ -7,6 +7,119 @@ import XCTest
 
 @MainActor
 final class ResultDocumentExportTests: XCTestCase {
+    func testShiftedRankLocationsAndBoundsSurviveReopeningCopyAndPrint() throws {
+        for base in [0x1p50, -0x1p50] {
+            let columns = [base, 0.0].enumerated().map { i, offset in
+                Column(id: "C\(i+1)", name: "X\(i+1)", kind: .numeric,
+                       values: (0..<8).map { Cell.number(offset + Double($0)) })
+            }
+            let book = Workbook(name: "Ranks", sheets: [Worksheet(id: 1, name: "Data", rowCount: 8, columns: columns)])
+            let cases: [(String, [Double])] = [
+                ("MANN 0.95 C1 C2.", [3.5, 0, -3, 3]),
+                ("WTEST \(base) C1.", [3.5]), ("STEST \(base) C1.", [3.5]),
+                ("WINT 95 C1.", [3.5, 1.5, 5.5]), ("SINT 95 C1.", [3.5, 1, 6, 0, 7]),
+                ("RUNS C1.", [3.5])
+            ]
+            for (command, offsets) in cases {
+                let output = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+                XCTAssertNil(output.issue, command)
+                let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: output.reports).encode())
+                XCTAssertEqual(saved.runs, output.reports)
+                let run = try XCTUnwrap(saved.runs.first)
+                let workspace = Workspace()
+                workspace.project = saved
+                let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: saved)
+                var documents = [try ResultOutputExport.plainText(run), try XCTUnwrap(pdf.string)]
+                let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+                for format in [ResultDocumentFormat.html, .rtf] {
+                    let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
+                    documents.append(try NSAttributedString(data: format.encode(blocks),
+                        options: [.documentType: type], documentAttributes: nil).string)
+                }
+                for document in documents {
+                    let text = document.filter { !$0.isWhitespace }
+                    for offset in offsets {
+                        let value = AnalysisMetric.reportText(base + offset, precise: true)
+                        XCTAssertTrue(text.contains(value.filter { !$0.isWhitespace }), "\(command) \(value) \(text)")
+                    }
+                }
+            }
+        }
+    }
+
+    func testEquivalencePrintedTablesKeepAdjacentSummaryDecisionsAfterReopening() throws {
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: 0, columns: [])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        for method in ["", "TMETHOD;\n"] {
+            for (limit, sign) in [(6.313751514675043, ">"), (6.313751514675043.nextUp, "<")] {
+                let command = "TOST 2 0 1.4142135623730951 0;\nLLIMIT -\(limit);\nULIMIT \(limit);\nCIALT;\n\(method)TTEST;\nGINTERVAL."
+                let output = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+                XCTAssertNil(output.issue, command)
+                let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: output.reports).encode())
+                let run = try XCTUnwrap(saved.runs.first)
+                let tables = try XCTUnwrap(run.minitabTables)
+                let selected = try ["Решение", "Проверка гипотез"].map { title in
+                    try XCTUnwrap(tables.firstIndex { $0.title == title })
+                }
+                let p = try XCTUnwrap(tables[selected[0]].rows.first?[2].number)
+                XCTAssertTrue(sign == "<" ? p < 0.05 : p > 0.05, command)
+                let expected = method.isEmpty ? AnalysisMetric.reportText(p, precise: true) : sign + Cell.number(0.05).text
+                let report = SigmaProject.Report(title: "TOST", items: selected.map {
+                    .init(.output(runID: run.id, selection: .table($0), caption: ""))
+                })
+                let workspace = Workspace()
+                workspace.project = saved
+                let view = ProjectReportView(report: report, project: saved, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+                let pages = try view.printDocument()
+                let text = try XCTUnwrap(pages.string).filter { !$0.isWhitespace }
+                XCTAssertEqual(text.components(separatedBy: expected).count - 1, 3, text)
+                XCTAssertTrue(text.contains(AnalysisMetric.reportText(limit, precise: true)), text)
+                XCTAssertTrue(text.contains(sign == "<" ? "Эквивалентностьподтверждена" : "Эквивалентностьнеподтверждена"), text)
+            }
+        }
+    }
+
+    func testFBoundaryShowsSameDirectionInTableAndGraphAfterReopening() throws {
+        let sheet = Worksheet(id: 1, name: "Study", rowCount: 0, columns: [])
+        let book = Workbook(name: sheet.name, sheets: [sheet])
+        for (spread, sign) in [(2.679065963989702, ">"), (2.6790659639897023, "<")] {
+            let command = "TWOVARIANCES 11 \(spread) 14 1;\nCONF 90.1;\nUSEF;\nGINTERVAL."
+            let output = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+            XCTAssertNil(output.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: book, runs: output.reports).encode())
+            let run = try XCTUnwrap(saved.runs.first)
+            let expected = sign + " " + Cell.number(0.099).text
+            XCTAssertTrue(try ResultOutputExport.plainText(run).contains(expected), command)
+            let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+            for format in [ResultDocumentFormat.html, .rtf] {
+                let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
+                let text = try NSAttributedString(data: format.encode(blocks), options: [.documentType: type],
+                                                  documentAttributes: nil).string
+                XCTAssertEqual(text.components(separatedBy: expected).count - 1, 2, text)
+            }
+            let workspace = Workspace()
+            workspace.project = saved
+            let pdf = try WorkspaceView(workspace: workspace).printResultDocument(run, project: saved)
+            let printed = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            XCTAssertTrue(printed.contains(expected.filter { !$0.isWhitespace }), printed)
+
+            let tables = try XCTUnwrap(run.minitabTables)
+            let selected = try ["Проверка гипотезы", "Доверительный интервал для отношения"].map { title in
+                try XCTUnwrap(tables.firstIndex { $0.title == title })
+            }
+            let report = SigmaProject.Report(title: "F", items: selected.map {
+                .init(.output(runID: run.id, selection: .table($0), caption: ""))
+            })
+            let view = ProjectReportView(report: report, project: saved, workspace: workspace, isPrinting: true) { _ in EmptyView() }
+            let pages = try view.printDocument()
+            let text = try XCTUnwrap(pages.string).filter { !$0.isWhitespace }
+            let lower = try XCTUnwrap(tables[selected[1]].rows.first?[2].number)
+            XCTAssertTrue(text.contains(expected.filter { !$0.isWhitespace }), text)
+            XCTAssertTrue(text.contains(AnalysisMetric.reportText(lower, precise: true).filter { !$0.isWhitespace }), text)
+            XCTAssertEqual(lower > 1, sign == "<")
+        }
+    }
+
     func testLimitLabelsHideIndependentlyWithoutChangingLinesOrMergedValues() throws {
         let book = try DelimitedWorkbook.read(Data("Count,Zero\n2,0\n4,0\n8,0\n6,0\n10,0".utf8), name: "Labels")
         for command in ["CCHART C1", "ICHART C1", "CCHART C2"] {
@@ -2882,6 +2995,30 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertNoThrow(try ResultDocumentExport.blocks(for: reopened, source: .current))
     }
 
+    func testShiftedHistogramPrintsDistinctBinEdgesAfterReopening() throws {
+        _ = NSApplication.shared
+        for center in [1e13, -1e13, 1e15, -1e15] {
+            let edges = [-12500000.0, 2500000, 17500000].map { Int64(center + $0) }
+            let values = edges.map(String.init)
+            let book = try DelimitedWorkbook.read(Data((["X"] + values).joined(separator: "\n").utf8), name: "Axis")
+            let script = "HISTOGRAM C1;\nCUTPOINT " + values.joined(separator: " ") + "."
+            let output = try SessionCommands.execute(script, workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(output.issue)
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let saved = try SigmaProject.decode(project.encode())
+            let bins = try XCTUnwrap(saved.runs.first?.histogram)
+            XCTAssertEqual(bins.map(\.count), [1, 2])
+            let pdf = try WorkspacePrinting.report(HistogramPlotView(bins: bins, accent: .blue))
+            let page = try XCTUnwrap(pdf.page(at: 0))
+            let bounds = try values.map { text in
+                try XCTUnwrap(pdf.findString(text, withOptions: []).first, text).bounds(for: page)
+            }
+            XCTAssertTrue(zip(bounds, bounds.dropFirst()).allSatisfy { $0.maxX < $1.minX })
+            XCTAssertTrue(bounds.allSatisfy { page.bounds(for: .mediaBox).contains($0) })
+            XCTAssertFalse(try ResultGraphExport.histogram(bins).isEmpty)
+        }
+    }
+
     func testHistogramDocumentsContainChartAndSummaryBeforeAndAfterMPX() throws {
         _ = NSApplication.shared
         let book = try DelimitedWorkbook.read(Data("Value\n1\n2\n2\n3\n4\n5\n".utf8), name: "Data")
@@ -4432,6 +4569,34 @@ final class ResultDocumentExportTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(html.range(of: "<img")?.lowerBound), try XCTUnwrap(html.range(of: "Сводка проверки нормальности")?.lowerBound))
     }
 
+    func testTTestPlotPrintsDistinctEstimatesAndLimitsAfterReopening() throws {
+        _ = NSApplication.shared
+        let c = 0x1p50
+        let values = [0.0, 1, 2, 3].map { Cell.number(c + $0) }
+        let book = Workbook(name: "Study", sheets: [Worksheet(id: 1, name: "Shift", rowCount: 4,
+            columns: [Column(id: "C1", name: "X", kind: .numeric, values: values)])])
+        for (kind, alt) in [("GHISTOGRAM", 0), ("GINDPLOT", -1), ("GBOXPLOT", 1)] {
+            let output = try SessionCommands.execute("ONET C1;\nTEST \(c);\nALTERNATIVE \(alt);\n\(kind).",
+                                                     workbook: book, sheetID: 1)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: output.workbook, runs: output.reports).encode())
+            let plots = try XCTUnwrap(saved.runs.first?.tTestPlots)
+            let sample = try XCTUnwrap(plots.samples.first)
+            let pdf = try WorkspacePrinting.report(TTestPlotsView(plots: plots, accent: .blue))
+            let text = try XCTUnwrap(pdf.string).filter { !$0.isWhitespace }
+            let mean = AnalysisMetric("Оценка", sample.mean).reportText
+            let reference = AnalysisMetric("Оценка", c).reportText
+            if kind == "GHISTOGRAM" {
+                XCTAssertFalse(text.contains("…"), text)
+                XCTAssertFalse(pdf.findString(String(Int(c + 3)), withOptions: []).isEmpty, text)
+            }
+            XCTAssertTrue(text.contains("Среднее" + mean.filter { !$0.isWhitespace }), text)
+            XCTAssertTrue(text.contains("ЗначениеприH₀" + reference.filter { !$0.isWhitespace }), text)
+            for limit in [sample.lower, sample.upper].compactMap({ $0 }) {
+                XCTAssertTrue(text.contains(AnalysisMetric("Оценка", limit).reportText.filter { !$0.isWhitespace }), text)
+            }
+        }
+    }
+
     func testTTestPlotsKeepExtremeReferenceAndDataAfterReopening() throws {
         _ = NSApplication.shared
         let u = 0x1p1020
@@ -4709,6 +4874,47 @@ final class ResultDocumentExportTests: XCTestCase {
                         try data.write(to: URL(fileURLWithPath: directory).appendingPathComponent("ONEV.\(format.rawValue)"))
                     }
                 }
+            }
+        }
+    }
+
+    func testShiftedIntervalsAndThresholdProbabilitiesSurviveDocumentExport() throws {
+        _ = NSApplication.shared
+        let book = Workbook(name: "Tests", sheets: [Worksheet(id: 1, name: "W", rowCount: 4, columns: [])])
+        let columns = """
+            SET C1
+            -1 * 0 1
+            END
+            SET C2
+            -1.6858544608470492 4 -1.6858544608470492 -1.6858544608470492
+            END
+            SET C3
+            -1.685854460847049 4 -1.685854460847049 -1.685854460847049
+            END
+
+            """
+        let exact = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...17))
+        let alpha = 0.05
+        let commands = [
+            ("ONET 4 1099511627777.5 1;\nTEST 1099511627776.",
+             [1099511627775.9088, 1099511627777.5, 1099511627779.0913].map { $0.formatted(exact) }),
+            (columns + "PAIR C1 C2;\nTEST 0;\nALTERNATIVE 1.", [alpha.nextDown.formatted(exact)]),
+            (columns + "PAIR C1 C3;\nTEST 0;\nALTERNATIVE 1.", [alpha.nextUp.formatted(exact)]),
+            ("PTWO 1 1 39 1;\nSPVALUE C1;\nSFISHER C2.", [Double.leastNonzeroMagnitude.formatted(exact.notation(.scientific))])
+        ]
+        for (command, labels) in commands {
+            let output = try SessionCommands.execute(command, workbook: book, sheetID: 1)
+            XCTAssertNil(output.issue)
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let run = try XCTUnwrap(SigmaProject.decode(project.encode()).runs.first)
+            let plain = try ResultOutputExport.plainText(run)
+            for label in labels { XCTAssertTrue(plain.contains(label), label) }
+            let blocks = try ResultDocumentExport.blocks(for: run, source: .current)
+            for format in [ResultDocumentFormat.html, .rtf] {
+                let data = try format.encode(blocks)
+                let type: NSAttributedString.DocumentType = format == .html ? .html : .rtf
+                let text = try NSAttributedString(data: data, options: [.documentType: type], documentAttributes: nil).string
+                for label in labels { XCTAssertTrue(text.contains(label), label) }
             }
         }
     }

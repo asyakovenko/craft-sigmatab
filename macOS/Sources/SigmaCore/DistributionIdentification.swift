@@ -225,7 +225,8 @@ public enum DistributionIdentification {
                     let raw = try distributionFit(distribution)
                     let fitted: CapabilityDistribution.Fit
                     if distribution == .lognormal, let loc = raw[.location], let scale = raw[.scale] {
-                        fitted = CapabilityDistribution.Fit(distribution, [loc, scale * sqrt(Double(data.count) / Double(data.count - 1))])
+                        let adjusted = scale * sqrt(Double(data.count) / Double(data.count - 1))
+                        fitted = CapabilityDistribution.Fit(distribution, [loc, adjusted], logCenter: raw.logCenter)
                     } else { fitted = raw }
                     let plot = try NonnormalProbabilityPlot.fit(data, model: fitted, options: .init(),
                         confidence: options.confidence, plotIntervals: options.showIntervals,
@@ -244,28 +245,28 @@ public enum DistributionIdentification {
                                                 percentiles: plot.percentiles ?? []))
                     continue
                 }
-                let transformed: [Double], test: NormalProbabilityPlot.Test?
+                let transformed: (values: [Double], origin: Double), test: NormalProbabilityPlot.Test?
                 var powerEstimate: Double?, johnsonEstimate: JohnsonTransformation.Selection?
                 switch model {
                 case .boxCox:
                     guard sample.minimum > 0 else { throw SigmaError.invalid("Для Бокса — Кокса нужны положительные измерения.") }
                     let chosen = try options.lambda ?? estimatedPower(layout, cancellation: cancellation)
-                    transformed = sorted.map { power($0, lambda: chosen) }.sorted()
+                    transformed = try NormalCapability.probabilitySample(sorted, lambda: chosen)
                     test = nil
                     powerEstimate = chosen
                 case .johnson:
                     let search = try JohnsonTransformation.search(sorted, criterion: options.johnsonCriterion,
                         compareTransformation: true, cancellation: cancellation)
                     guard let selected = search.best else { throw SigmaError.invalid("Подходящее преобразование Джонсона не найдено.") }
-                    transformed = sorted.map(selected.parameters.transformed)
+                    transformed = try NormalCapability.probabilitySample(sorted, johnson: selected.parameters)
                     test = selected.test
                     johnsonEstimate = selected
                 default:
-                    transformed = sorted
+                    transformed = (sorted, 0)
                     test = nil
                 }
-                let plot = try NormalProbabilityPlot.fit(sorted: transformed, test: test, adjustedScale: true, medianRank: true,
-                                                         cancellation: cancellation)
+                let plot = try NormalProbabilityPlot.fit(sorted: transformed.values, test: test, adjustedScale: true,
+                                                         medianRank: true, displayOrigin: transformed.origin, cancellation: cancellation)
                 if let powerEstimate { lambda = powerEstimate }
                 if let johnsonEstimate { johnson = johnsonEstimate }
                 candidates.append(normalCandidate(model, plot: plot, options: options, count: data.count))

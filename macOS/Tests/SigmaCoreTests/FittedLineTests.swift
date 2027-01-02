@@ -2,6 +2,46 @@ import XCTest
 @testable import SigmaCore
 
 final class FittedLineTests: XCTestCase {
+    func testResidualHistogramFollowsRTypeAndMissingRowsAfterReopen() throws {
+        // At x = ±1 each group has the same seven errors. SSE = 24, h = 1/7, df = 12.
+        let errors: [Double] = [-2, -2, -1, -1, -1, -1, 0, 0, 1, 1, 1, 1, 2, 2]
+        let x = errors.indices.map { $0.isMultiple(of: 2) ? -1.0 : 1.0 }
+        let y = x.indices.map { 10 + 3 * x[$0] + errors[$0] }
+        let sheet = Worksheet(id: 1, name: "W", rowCount: 16, columns: [
+            Column(id: "C1", name: "Y", kind: .numeric, values: y.map(Cell.number) + [.missing, .number(500)]),
+            Column(id: "C2", name: "X", kind: .numeric, values: x.map(Cell.number) + [.number(1), .missing])
+        ])
+        for kind in FittedLine.Residual.allCases {
+            let cmd = "FITLINE C1 C2;\nGHISTOGRAM;\nGORDER;\nRTYPE \(kind.rawValue)."
+            let output = try SessionCommands.execute(cmd, workbook: Workbook(name: "W", sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue, cmd)
+            let saved = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let restored = try SigmaProject.decode(saved.encode())
+            let line = try XCTUnwrap(restored.runs.first?.fittedLine)
+            XCTAssertEqual(line.panels, saved.runs.first?.fittedLine?.panels)
+            let points = try XCTUnwrap(line.panels.first { $0.title == FittedLine.Diagnostic.order.title }?.points)
+            let expected = errors.map { error -> Double in
+                switch kind {
+                case .raw: return error
+                case .standardized: return error / sqrt(12.0 / 7)
+                case .deleted: return error * sqrt(11 / (144.0 / 7 - error * error))
+                }
+            }
+            XCTAssertEqual(points.map(\.id), Array(1...14))
+            for (point, residual) in zip(points, expected) {
+                XCTAssertEqual(point.y, residual, accuracy: 1e-12, cmd)
+            }
+            let bins = try XCTUnwrap(line.panels.first?.histogram)
+            XCTAssertEqual(bins.reduce(0) { $0 + $1.count }, 14, cmd)
+            for (i, bin) in bins.enumerated() {
+                XCTAssertLessThan(bin.lower, bin.upper)
+                if i > 0 { XCTAssertEqual(bin.lower, bins[i - 1].upper) }
+                let frequency = expected.filter { $0 >= bin.lower && ($0 < bin.upper || (i == bins.count - 1 && $0 == bin.upper)) }
+                XCTAssertEqual(bin.count, frequency.count, "\(cmd) \(bin)")
+            }
+        }
+    }
+
     func testRegressionBlocksLiveModelAndPreservesHistoricalInferenceInMPX() throws {
         let sheet = Worksheet(id: 1, name: "Regression", rowCount: 6, columns: [
             Column(id: "C1", name: "Y", kind: .numeric, values: [3, 8, 9, 10, 17, 21].map(Cell.number)),

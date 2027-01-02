@@ -56,7 +56,7 @@ struct NormalProbabilityPlotView: View {
                 }
             } else if showsTest {
                 let ad = plot.test.statistic.formatted(.number.precision(.fractionLength(3)))
-                let p = plot.test.pValue.formatted(.number.precision(.fractionLength(3)))
+                let p = NormalityTest.probabilityLabel(plot.test.pValue)
                 Text("AD \(ad)  ·  p \(p)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
             Chart {
@@ -97,7 +97,7 @@ struct NormalProbabilityPlotView: View {
                         }
                     }
                 } else {
-                    AxisMarks()
+                    CapabilityHistogram.labels(minValue, maxValue)
                 }
             }
             .chartYAxis {

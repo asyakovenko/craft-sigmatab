@@ -64,7 +64,10 @@ public enum CrossoverEquivalence {
             let (test, reference) = byTreatment[index]
             return try test.pairedDifference(from: reference, label: test.label, logarithmic: logScale, origin: origins[index])
         }
-        let offset = contrasts[0].mean / 2 + contrasts[1].mean / 2
+        let shift = NormalCapability.distance(contrasts[0].mean / 2, -contrasts[1].mean / 2,
+                                              (contrasts[0].meanResidual + contrasts[1].meanResidual) / 2)
+        let offset = logScale ? contrasts[0].mean / 2 + contrasts[1].mean / 2 : shift.high
+        let residual = shift.low
         func logContrast(at limit: Double) -> Double {
             offset + TwoSampleEquivalence.Sample.logRatio(origins[0], limit, divisor: limit, factor: origins[1]) / 2
         }
@@ -76,7 +79,7 @@ public enum CrossoverEquivalence {
         }
         let critical = try StudentT.inverseSurvival(options.alpha, df: df)
         let estimate: Double
-        let endpoints: (Double, Double)?
+        var endpoints: (Double, Double)?
         let testMean = zip(raw, treatmentOrder).reduce(0.0) { $0 + ($1.1 ? $1.0.first.mean : $1.0.second.mean) / 2 }
         if scale == .ratio {
             guard refMean != 0 else { throw SigmaError.invalid("Для отношения среднее эталона должно отличаться от нуля.") }
@@ -93,16 +96,9 @@ public enum CrossoverEquivalence {
             endpoints = logScale
                 ? (TwoSampleEquivalence.Sample.ratioEstimate(difference, margin: -margin, contrast: logContrast),
                    TwoSampleEquivalence.Sample.ratioEstimate(difference, margin: margin, contrast: logContrast))
-                : (difference - margin, difference + margin)
+                : (difference + (residual - margin), difference + (residual + margin))
         }
         guard estimate.isFinite else { throw Statistics.rangeError }
-        var ciLow = lower.flatMap { _ in endpoints?.0 }.flatMap { $0.isFinite ? $0 : nil }
-        var ciHigh = upper.flatMap { _ in endpoints?.1 }.flatMap { $0.isFinite ? $0 : nil }
-        if !alternate, let lower, let upper, let lo = ciLow, let hi = ciHigh {
-            let midpoint = logScale ? exp(log(lower) / 2 + log(upper) / 2) : lower / 2 + upper / 2
-            ciLow = min(lo, midpoint)
-            ciHigh = max(hi, midpoint)
-        }
         let level = 1 - options.alpha * (alternate ? 2 : 1)
         let symbol = ratio ? "ρ" : "Δ", measure = ratio ? "Отношение" : "Разность"
         var tests: [[Cell]] = [], nulls: [String] = [], alternatives: [String] = [], pValue = 0.0
@@ -114,16 +110,44 @@ public enum CrossoverEquivalence {
                 let contrastSE = pooled(deltas[0].deviation, deltas[1].deviation) * rootWeight
                 t = (refMean > 0 ? 1 : -1) * contrast / contrastSE
             } else {
-                let distance = logScale ? logContrast(at: limit) : difference - limit
+                let distance = logScale ? logContrast(at: limit) : (difference - limit) + residual
                 t = distance / standardError
             }
             guard t.isFinite else { throw Statistics.rangeError }
-            let p = try StudentT.survival(isLower ? t : -t, df: df)
-            let null = symbol + (isLower ? " ≤ " : " ≥ ") + Cell.number(limit).text
+            let p: Double
+            if scale == .difference {
+                p = try OneSampleEquivalence.differenceTail(t, lower: isLower, df: df, alpha: options.alpha,
+                    distance: difference, residual: residual, limit: limit, error: standardError,
+                    critical: critical, interval: &endpoints) { unit in
+                    let n = Decimal(contrasts[0].count), m = Decimal(contrasts[1].count)
+                    // Center each sequence separately before combining means.
+                    let parts = try byTreatment.indices.map { index in
+                        let (test, reference) = byTreatment[index]
+                        return try Statistics.pairedMoments(zip(test.values, reference.values), count: test.count,
+                                                            null: contrasts[index].mean, scale: unit)
+                    }
+                    let ss = parts[0].squares + parts[1].squares
+                    let center = NormalCapability.distance(contrasts[0].mean / 2, -contrasts[1].mean / 2, -limit)
+                    let mean = EqualVariances.decimal(center.high / unit) + EqualVariances.decimal(center.low / unit)
+                        + (parts[0].mean + parts[1].mean) / 2
+                    return (ss / (n+m-2) * (1/n + 1/m) / 4, mean)
+                }
+            } else {
+                p = try StudentT.survival(isLower ? t : -t, df: df)
+            }
+            let value = AnalysisMetric.reportText(limit, precise: true)
+            let null = symbol + (isLower ? " ≤ " : " ≥ ") + value
             nulls.append(null)
-            alternatives.append(symbol + (isLower ? " > " : " < ") + Cell.number(limit).text)
+            alternatives.append(symbol + (isLower ? " > " : " < ") + value)
             tests.append([.text(null), .number(df), .number(t), .number(p)])
             pValue = max(pValue, p)
+        }
+        var ciLow = lower.flatMap { _ in endpoints?.0 }.flatMap { $0.isFinite ? $0 : nil }
+        var ciHigh = upper.flatMap { _ in endpoints?.1 }.flatMap { $0.isFinite ? $0 : nil }
+        if !alternate, let lower, let upper, let lo = ciLow, let hi = ciHigh {
+            let midpoint = logScale ? exp(log(lower) / 2 + log(upper) / 2) : lower / 2 + upper / 2
+            ciLow = min(lo, midpoint)
+            ciHigh = max(hi, midpoint)
         }
         let passed = pValue <= options.alpha
         let decision = tests.count == 2

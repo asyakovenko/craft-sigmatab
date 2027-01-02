@@ -412,6 +412,120 @@ final class NormalCapabilityTests: XCTestCase {
         }
     }
 
+    func testPooledConstantGroupFarFromVariationScale() throws {
+        // Constant group contributes one degree of freedom, no sum of squares.
+        let s = 0x1p-1000
+        let x = Column(id: "C1", name: "X", kind: .numeric,
+                       values: [0x1p1000, 0x1p1000, -s, s].map(Cell.number))
+        var options = NormalCapability.Options(upper: 3.3851375012865375 * s)
+        options.historicalMean = 0
+        options.scope = .within
+        options.showGraph = false
+        let model = try NormalCapability.fit([x], grouping: .size(2), options: options)
+        XCTAssertEqual(model.within?.centered?.estimate, 1.0.nextDown)
+        XCTAssertThrowsError(try EqualVariances.sumOfSquares([-s, s], scale: s, cancellation: {
+            throw CancellationError()
+        })) { XCTAssertTrue($0 is CancellationError) }
+    }
+
+    func testPooledIndicesPreserveLimitDecisionsThroughSave() throws {
+        // Independent 85-digit reference for the binary64 observations and limits.
+        let x = [37.0, 34, -22, -5, -27, 34, 10, -26]
+        let col = Column(id: "C1", name: "X", kind: .numeric, values: x.map(Cell.number))
+        let book = Workbook(name: "Threshold", sheets: [Worksheet(id: 1, name: "W", rowCount: 8, columns: [col])])
+        for (lower, upper, threshold) in [(-77.88840729794377, 86.63840729794377, 1.0),
+                                           (-105.03533170626521, 113.78533170626521, 1.33)] {
+            var oneSided = NormalCapability.Options(upper: upper)
+            for target: Double? in [nil, 4.375] {
+                oneSided.target = target
+                let fitted = try NormalCapability.fit([col], grouping: .size(2), options: oneSided)
+                XCTAssertEqual(fitted.ccpk, threshold.nextDown)
+                XCTAssertEqual(fitted.ccpk, fitted.within?.centered?.estimate)
+            }
+            let output = try SessionCommands.execute("""
+                CAPA C1 2;
+                  LSPEC \(lower);
+                  USPEC \(upper);
+                  CP C2;
+                  CPK C3.
+                """, workbook: book, sheetID: 1)
+            XCTAssertNil(output.issue)
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let saved = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(saved, project)
+            let model = try XCTUnwrap(saved.runs.first?.normalCapability?.within)
+            let other = try Statistics.capability(x, subgroup: 2, lower: lower, upper: upper)
+            let numbers: [Double?] = [model.spread?.estimate, model.centered?.estimate, other.cp, other.cpk,
+                                      try value("C2", output), try value("C3", output)]
+            XCTAssertEqual(numbers, Array(repeating: threshold.nextDown, count: numbers.count))
+        }
+        let groups = Column(id: "C2", name: "Lot", kind: .text,
+                            values: ["a", "a", "b", "b", "c", "c", "d", "d"].map(Cell.text))
+        for (within, correction, limit) in [(true, true, 113.78533170626521), (true, false, 107.21913662188038),
+                                           (false, true, 120.71022088881276), (false, false, 116.64203128033625)] {
+            for upper in [limit, limit.nextUp] {
+                var options = NormalCapability.Options(upper: upper)
+                options.estimator = .pooled
+                options.withinCorrection = correction
+                options.overallCorrection = correction
+                let fit = try NormalCapability.fit([col], grouping: .identifiers(groups), options: options)
+                let model = try XCTUnwrap(within ? fit.within : fit.overall)
+                XCTAssertNil(model.spread)
+                XCTAssertEqual(model.centered?.estimate, upper == limit ? 1.33.nextDown : 1.33)
+            }
+        }
+    }
+
+    func testWeightedCCPKUsesTargetAndRespectsHistoricalSigma() throws {
+        let x = Column(id: "C1", name: "X", kind: .numeric,
+                       values: (0..<8).flatMap { _ in [Cell.number(-1), .number(1)] })
+        for (method, limit, threshold) in [(NormalCapability.Estimator.ranges, 5.319148936170213, 1.0),
+                                           (.deviations, 7.072090865113009, 1.33)] {
+            // Moving the target by 0.5 changes CCPK but leaves Cpk tied to the mean.
+            for edge in [limit.nextDown, limit] {
+                var options = NormalCapability.Options(upper: edge + 0.5, target: 0.5)
+                options.estimator = method
+                let fitted = try NormalCapability.fit([x], grouping: .size(2), options: options)
+                XCTAssertEqual(try XCTUnwrap(fitted.ccpk) >= threshold, edge >= limit)
+                XCTAssertGreaterThan(try XCTUnwrap(fitted.within?.centered?.estimate), threshold)
+                options.historicalSigma = 2
+                let known = try NormalCapability.fit([x], grouping: .size(2), options: options)
+                XCTAssertEqual(known.ccpk, edge / 6)
+                XCTAssertEqual(known.within?.centered?.estimate, (edge + 0.5) / 6)
+            }
+        }
+    }
+
+    func testWeightedIndicesPreserveDecisionsAtTheLastRepresentableStep() throws {
+        for (method, limit, threshold) in [(NormalCapability.Estimator.ranges, 5.319148936170213, 1.0),
+                                           (.ranges, 7.074468085106383, 1.33),
+                                           (.deviations, 7.072090865113009, 1.33)] {
+            // A symmetric pair has range 2 and sample deviation sqrt(2).
+            // Corrected within sigma is 2 / 1.128 or sqrt(pi).
+            for scale in [0x1p-550, 1.0, 0x1p480] {
+                let x = Column(id: "C1", name: "X", kind: .numeric,
+                               values: (0..<8).flatMap { _ in [Cell.number(-scale), .number(scale)] })
+                for edge in [limit.nextDown, limit, limit.nextUp] {
+                    var options = NormalCapability.Options(lower: -edge * scale, upper: edge * scale, target: 0)
+                    options.estimator = method
+                    let fit = try NormalCapability.fit([x], grouping: .size(2), options: options)
+                    let model = try XCTUnwrap(fit.within)
+                    for value in [model.spread?.estimate, model.centered?.estimate, fit.ccpk] {
+                        XCTAssertEqual(try XCTUnwrap(value) >= threshold, edge >= limit)
+                    }
+                }
+            }
+        }
+    }
+
+    func testC4AwayFromSmallSubgroups() {
+        for (df, expected) in [(255, 0.9990200907808635), (256, 0.9990239166630329),
+                               (257, 0.9990277127865077), (91710, 0.9999972740196353),
+                               (100001, 0.9999975000281247), (500000, 0.999999500000125)] {
+            XCTAssertEqual(Statistics.c4(degreesOfFreedom: Double(df)), expected, "df=\(df)")
+        }
+    }
+
     func testCapabilityIndicesDoNotRoundUpAcrossOne() throws {
         // For the exact binary64 inputs, 0.03 / (3 × 0.01) rounds to 1.nextDown.
         // The next representable limit rounds to 1. Both distances used to give 1.
@@ -640,6 +754,99 @@ final class NormalCapabilityTests: XCTestCase {
                 XCTAssertEqual(fit.subgroups, 3)
                 XCTAssertEqual(try XCTUnwrap(fit.within?.centered?.estimate), index, accuracy: 1e-12)
                 XCTAssertNotNil(fit.within?.spread?.upper)
+            }
+        }
+    }
+
+    func testShiftedAutomaticHistogramKeepsRowsBelowWideBoundaries() throws {
+        for center in [1e13, -1e13, 1e15, -1e15] {
+            let offsets: [Double?] = [-12000000, -6000000, -2000000, 0, 2000000, 2499999, 8000000, 10000000,
+                                      nil, 2000000, 8000000, 2000000, -2000000, 6000000, 14000000, -8000000]
+            let cells = offsets.map { $0.map { Cell.number(center + $0) } ?? .missing }
+            let col = Column(id: "C1", name: "X", kind: .numeric, values: cells)
+            let book = Workbook(name: "Shift", sheets: [Worksheet(id: 1, name: "W", rowCount: cells.count, columns: [col])])
+            let output = try SessionCommands.execute("""
+                HISTOGRAM C1.
+                CAPA C1 1;
+                  USPEC \(center + 20000000).
+                DOTPLOT C1;
+                  NINTERVAL 4 8.
+                """, workbook: book, sheetID: 1)
+            XCTAssertNil(output.issue)
+            let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+            let runs = try SigmaProject.decode(project.encode()).runs
+            XCTAssertEqual(runs.count, 3)
+            let expected = [2, 1, 7, 1, 3, 1]
+            let capa = try XCTUnwrap(runs.dropFirst().first?.normalCapability)
+            XCTAssertEqual(runs.first?.histogram.map(\.count), expected)
+            XCTAssertEqual(capa.bins.map(\.count), expected)
+            let plot = try XCTUnwrap(runs.last?.minitabTables?.first.flatMap(DotPlot.init(table:)))
+            let bin = try XCTUnwrap(plot.groups.first?.bins.first { $0.center == center })
+            XCTAssertEqual(bin.observationRows, [3, 4, 5, 6, 10, 12, 13])
+        }
+    }
+
+    func testEqualWidthHistogramRoundsWeightedEndpointsOnlyOnce() throws {
+        // Halfway cases at subnormal and normal magnitudes, on both sides of zero.
+        let u = Double.leastNonzeroMagnitude, one = 1.0
+        for sign in [1.0, -1.0] {
+            let data = [0.0, 3 * u].map { Optional(sign * $0) }
+            let bins = try Statistics.histogram(data)
+            XCTAssertEqual(bins.map(\.count), [1, 1])
+            XCTAssertEqual(bins[0].upper, sign * 2 * u)
+            let near = [one.nextUp, one.nextUp.nextUp.nextUp.nextUp].map { Optional(sign * $0) }
+            let middle = try XCTUnwrap(Statistics.histogram(near).first?.upper)
+            XCTAssertEqual(middle, sign * one.nextUp.nextUp)
+        }
+        let max = Double.greatestFiniteMagnitude
+        let wide = try Statistics.histogram([max / 2, max, max, max / 2])
+        XCTAssertEqual(wide.map(\.count), [2, 0, 2])
+        XCTAssertEqual(wide[0].lower, max / 2)
+        XCTAssertEqual(wide[2].upper, max)
+    }
+
+    func testTTestHistogramKeepsBoundaryTiesWhenUnitsChangeAndAfterReopen() throws {
+        for unit in ["", "e-5"] {
+            let rows = [21, 16, 11, 6, 1, -4, -9, 6].map { String($0) + unit }
+            let input = (["X"] + rows + ["*"]).joined(separator: "\n")
+            let book = try DelimitedWorkbook.read(Data(input.utf8), name: "EqualWidth")
+            let result = try SessionCommands.execute("ONET C1.\nONET C1;\nGHISTOGRAM.",
+                                                     workbook: book, sheetID: book.sheets[0].id)
+            XCTAssertNil(result.issue)
+            let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+            let saved = try SigmaProject.decode(project.encode())
+            XCTAssertEqual(saved, project)
+            XCTAssertEqual(saved.runs.count, 2)
+            XCTAssertEqual(saved.runs.first?.metrics, saved.runs.last?.metrics)
+            let bins = try XCTUnwrap(saved.runs.last?.tTestPlots?.samples.first?.bins)
+            XCTAssertEqual(bins.map(\.count), [2, 1, 3, 2])
+            XCTAssertEqual(bins[1].upper, unit.isEmpty ? 6 : 6e-5)
+        }
+    }
+
+    func testAutomaticHistogramResolvesAdjacentRepresentableValues() throws {
+        // For 16 responses Sturges asks for five bins. Near zero that
+        // width can round to zero or carry the fourth edge past the maximum.
+        let unit = Double.leastNonzeroMagnitude
+        for start in [0.0, -8*unit, 1e15, -1e15] {
+            for steps in [1, 2, 3, 5, 9] {
+                let x = (0..<16).map { start + Double($0 % (steps+1)) * start.ulp }
+                let data = x.map(Optional.some) + [nil]
+                let cutpoints = (0...steps).map { start + Double($0) * start.ulp }
+                for bins in [try Statistics.histogram(data), try HistogramAnalysis.automaticHistogram(data),
+                             try Statistics.histogram(data, cutpoints: cutpoints)] {
+                    XCTAssertLessThanOrEqual(try XCTUnwrap(bins.first?.lower), try XCTUnwrap(x.min()))
+                    XCTAssertGreaterThanOrEqual(try XCTUnwrap(bins.last?.upper), try XCTUnwrap(x.max()))
+                    XCTAssertEqual(bins.map(\.count).reduce(0,+), x.count)
+                    for (i, bin) in bins.enumerated() {
+                        XCTAssertLessThan(bin.lower, bin.upper)
+                        if i > 0 { XCTAssertEqual(bins[i-1].upper, bin.lower) }
+                        let members = x.filter {
+                            $0 >= bin.lower && ($0 < bin.upper || (i == bins.count-1 && $0 == bin.upper))
+                        }
+                        XCTAssertEqual(bin.count, members.count)
+                    }
+                }
             }
         }
     }

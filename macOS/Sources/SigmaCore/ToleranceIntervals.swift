@@ -187,11 +187,12 @@ public enum ToleranceIntervals {
         guard let fittedScale = model[.scale] else { throw Statistics.rangeError }
         let weibull = model.distribution == .weibull
         let flip = model.distribution == .largestExtreme
-        let logged = weibull || model.distribution == .loglogistic
-        let center = weibull ? log(fittedScale) : (model[.location] ?? 0) * (flip ? -1 : 1)
+        let logged = model.distribution == .loglogistic
+        let center = (model[.location] ?? 0) * (flip ? -1 : 1)
         let scale = weibull ? 1 / (model[.shape] ?? 1) : fittedScale
         let standardized = values.map {
-            ((logged ? log($0) : flip ? -$0 : $0) - center) / scale
+            if weibull { return model.weibullLogRatio($0, scale: fittedScale) / scale }
+            return ((logged ? log($0) : flip ? -$0 : $0) - center) / scale
         }
         let mappedSide = flip ? (Side(rawValue: -side.rawValue) ?? .both) : side
         let factors: (Double?, Double?)
@@ -203,6 +204,7 @@ public enum ToleranceIntervals {
                                                   side: mappedSide, cancellation: cancellation)
         }
         func inverse(_ factor: Double) -> Double {
+            if weibull { return model.weibullValue(scale * factor, scale: fittedScale) }
             let bound = center + scale * factor
             return logged ? exp(bound) : flip ? -bound : bound
         }

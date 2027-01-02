@@ -229,16 +229,7 @@ public enum RankTests {
 
     // Resolve a near-integer cutoff without rounding the normal quantile.
     static func coversNormalRank(square: Decimal, confidence: Double, alternative: Alternative) throws -> Bool {
-        // (2Φ(z) - 1)² = 2/π · z² · exp(-z²) · (1 + z²/3 + z⁴/15 + …)².
-        // z < 8.3 even for the largest binary64 confidence below 1.
-        var sum = Decimal(1), term = sum
-        for i in 1...180 {
-            term *= square / Decimal(2 * i + 1)
-            let next = sum + term
-            if next == sum { break }
-            sum = next
-        }
-        let area = 2 * square * EqualVariances.exponential(-square) * sum * sum / EqualVariances.pi
+        let area = Statistics.squaredNormalArea(square)
         let level = EqualVariances.decimal(confidence)
         let target = alternative == .twoSided ? level : 2 * level - 1
         guard !area.isNaN else { throw Statistics.rangeError }

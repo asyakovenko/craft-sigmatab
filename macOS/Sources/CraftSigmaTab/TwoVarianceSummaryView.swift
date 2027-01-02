@@ -17,7 +17,9 @@ struct TwoVarianceSummaryView: View {
                 ForEach(summary.ratios.indices, id: \.self) { index in
                     let row = summary.ratios[index]
                     if let p = row.p {
-                        Text("\(row.label) · p = \(p.formatted(.number.precision(.significantDigits(4))))")
+                        let value = summary.probabilityText(p)
+                        let sign = value.hasPrefix("<") || value.hasPrefix(">") ? "" : "= "
+                        Text("\(row.label) · p \(sign)\(value)")
                             .font(isPrinting ? .custom("Helvetica", size: 11) : .caption).monospacedDigit()
                     }
                 }

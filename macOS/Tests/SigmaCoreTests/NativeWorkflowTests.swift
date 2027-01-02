@@ -1802,6 +1802,116 @@ final class NativeWorkflowTests: XCTestCase {
         XCTAssertEqual(reopened.runs.map(\.histogram), saved)
     }
 
+    func testManualCutpointsDistinguishWholeUnitsAtLargeOffsets() throws {
+        for center in [1e13, -1e13] {
+            let edges = [center - 2e6, center, center + 2e6]
+            let values = [edges[0], center - 1, center, center + 1, edges[2]]
+            let sheet = Worksheet(id: 1, name: "W", rowCount: 5, columns: [
+                Column(id: "C1", name: "X", kind: .numeric, values: values.map(Cell.number)),
+                Column(id: "C2", name: "Cuts", kind: .numeric, values: edges.map(Cell.number) + [.missing, .missing]),
+                Column(id: "C3", name: "Group", kind: .text, values: ["A", "B", "A", "B", "B"].map(Cell.text))
+            ])
+            let book = Workbook(name: "W", sheets: [sheet])
+            let cuts = edges.map { String($0) }.joined(separator: " ")
+            let cmd = "HIST C1;\nCUTPOINT \(cuts).\nHIST C1;\nCUTPOINT C2;\nSEPARATE C3."
+            let output = try SessionCommands.execute(cmd, workbook: book, sheetID: 1)
+            XCTAssertNil(output.issue, cmd)
+            let saved = SigmaProject(workbook: book, runs: output.reports)
+            let restored = try SigmaProject.decode(saved.encode())
+            XCTAssertEqual(restored.runs.map(\.histogram), saved.runs.map(\.histogram))
+            XCTAssertEqual(restored.runs.map { $0.histogram.map(\.count) }, [[2, 3], [1, 1], [1, 2]])
+            let single = SigmaProject(workbook: book, runs: [try XCTUnwrap(restored.runs.first)])
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mpx")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try checkedLegacyGraphFixture(single).write(to: file)
+            let legacy = try WorkbookReading.openProject(file)
+            let histogram = try XCTUnwrap(legacy.runs.first?.minitabGraphs?.first?.histograms?.first)
+            XCTAssertEqual(histogram.panels.first?.bins, single.runs[0].histogram)
+            let fit = try HistogramAnalysis.reports(in: sheet, columns: [sheet.columns[0]], groups: [sheet.columns[2]],
+                                                    binning: .column(sheet.columns[1]), normalFit: .init())
+            let table = try XCTUnwrap(fit.first?.minitabTables?.first)
+            XCTAssertEqual(table.rows.map { $0[4].number }, [1, 1, 1, 2])
+            for outside in [edges[0] - 1, edges[2] + 1] {
+                var changed = sheet
+                changed.columns[0].values[1] = .number(outside)
+                let rejected = try SessionCommands.execute("HIST C1;\nCUTPOINT C2.",
+                    workbook: Workbook(name: "W", sheets: [changed]), sheetID: 1)
+                XCTAssertNotNil(rejected.issue)
+                XCTAssertTrue(rejected.reports.isEmpty)
+            }
+        }
+    }
+
+    func testDecimalCutpointRangeDoesNotLoseLastStepAtLargeOffset() throws {
+        for base in [1e13, -1e13] {
+            let ticks = [base, base + 0.1, base + 0.2]
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: ticks.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "W", rowCount: 3, columns: [column])
+            let cmd = "HIST C1;\nCUTPOINT \(base):\(base + 0.2)/0.1."
+            let output = try SessionCommands.execute(cmd, workbook: Workbook(name: "W", sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue, cmd)
+            XCTAssertEqual(output.reports.first?.histogram.map(\.upper), Array(ticks.dropFirst()), cmd)
+            XCTAssertEqual(output.reports.first?.histogram.map(\.count), [1, 2], cmd)
+        }
+    }
+
+    func testManualCutpointsTreatOnlyAdjacentRoundingAsATie() throws {
+        let cut = 0.3
+        let values = [cut.nextDown.nextDown, cut.nextDown, cut, cut.nextUp]
+        let column = Column(id: "C1", name: "X", kind: .numeric, values: values.map(Cell.number))
+        let sheet = Worksheet(id: 1, name: "W", rowCount: values.count, columns: [column])
+        let reports = try HistogramAnalysis.reports(in: sheet, columns: [column], binning: .boundaries([0, cut, 0.6]))
+        XCTAssertEqual(reports.first?.histogram.map(\.count), [1, 3])
+    }
+
+    func testDecimalCutpointRangeUsesTheStepScaleAcrossZero() throws {
+        for exponent in [-300, -150, -130, 128, 150, 280] {
+            let ticks = try (-3...3).map { try XCTUnwrap(Double("\($0)e\(exponent)")) }
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: ticks.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "W", rowCount: 7, columns: [column])
+            let cmd = "HIST C1;\nCUTPOINT -3e\(exponent):3e\(exponent)/1e\(exponent)."
+            let output = try SessionCommands.execute(cmd, workbook: Workbook(name: "W", sheets: [sheet]), sheetID: 1)
+            XCTAssertNil(output.issue, cmd)
+            let bins = try XCTUnwrap(output.reports.first?.histogram)
+            XCTAssertEqual(bins.map(\.lower), Array(ticks.dropLast()), cmd)
+            XCTAssertEqual(bins.map(\.count), [1, 1, 1, 1, 1, 2], cmd)
+        }
+    }
+
+    func testDecimalCutpointRangeCrossingZeroMatchesWrittenList() throws {
+        let data = "X\n-0.3\n-0.2\n-0.1\n0\n0.1\n0.2\n0.3"
+        let book = try DelimitedWorkbook.read(Data(data.utf8), name: "W")
+        for cuts in ["-0.3 -0.2 -0.1 0 0.1 0.2 0.3", "-0.3:0.3/0.1"] {
+            let output = try SessionCommands.execute("HIST C1;\nCUTPOINT \(cuts).", workbook: book, sheetID: 0)
+            XCTAssertNil(output.issue)
+            let bins = try XCTUnwrap(output.reports.first?.histogram)
+            XCTAssertEqual(bins.map(\.lower), [-0.3, -0.2, -0.1, 0, 0.1, 0.2], cuts)
+            XCTAssertEqual(bins.map(\.count), [1, 1, 1, 1, 1, 2], cuts)
+        }
+    }
+
+    func testSeparateHistogramsKeepTheUnsplitBoundaryRule() throws {
+        let unit = 0x1p-995
+        let sample = [0.0, 1, 3, 5, 4, 4, 2, 1, 5, 3, 0, 4, 1, 2, 0].map { $0 * unit }
+            + [(2 * unit).nextDown]
+        let groups = sample.indices.map { Cell.text($0.isMultiple(of: 2) ? "A" : "B") }
+        let sheet = Worksheet(id: 1, name: "W", rowCount: sample.count, columns: [
+            Column(id: "C1", name: "X", kind: .numeric, values: sample.map(Cell.number)),
+            Column(id: "C2", name: "Group", kind: .text, values: groups)
+        ])
+        let result = try SessionCommands.execute("""
+            HIST C1.
+            HIST C1;
+              SEPARATE C2.
+            """, workbook: Workbook(name: "W", sheets: [sheet]), sheetID: 1)
+        XCTAssertNil(result.issue)
+        let project = SigmaProject(workbook: result.workbook, runs: result.reports)
+        let saved = try SigmaProject.decode(project.encode())
+        XCTAssertEqual(saved.runs.map { $0.histogram.map(\.count) }, [
+            [3, 4, 2, 2, 5], [3, 1, 1, 1, 2], [0, 3, 1, 1, 3]
+        ])
+    }
+
     func testSessionHistogramCountsBoundaryValuesAndMissingGroups() throws {
         let sheet = Worksheet(id: 1, name: "Test", rowCount: 3, columns: [
             Column(id: "C1", name: "Samples", kind: .numeric, values: [.number(0), .number(1), .number(2)]),
@@ -2302,6 +2412,112 @@ final class NativeWorkflowTests: XCTestCase {
             for (sample, factor) in zip(samples, [1.0, 2.0]) {
                 XCTAssertEqual(try XCTUnwrap(sample.lower) / scale, factor * (1 - margin), accuracy: 1e-11)
                 XCTAssertEqual(try XCTUnwrap(sample.upper) / scale, factor * (1 + margin), accuracy: 1e-11)
+            }
+        }
+    }
+
+    func testShiftedMeanDifferenceIsTestedBeforeRoundingToWorksheetUnits() throws {
+        for offset in [-0x1p47, 0x1p49, -0x1p52, 0x1p52] {
+            let first: [Double?] = [offset-1, nil, offset, offset+1]
+            for mean in [-2.26953125, -2.265625, 2.26953125, 2.265625] {
+                let second: [Double?] = [mean-1, nil, mean, mean+1]
+                for pooled in [false, true] {
+                    let baseline = try Statistics.twoSample([-1, nil, 0, 1], second, equalVariance: pooled)
+                    let raw = try Statistics.twoSample(first, second, null: offset, equalVariance: pooled)
+                    let summary = try Statistics.twoSample((3,offset,1), (3,mean,1), null: offset,
+                                                           equalVariance: pooled, confidence: 0.95, alternative: .twoSided)
+                    for result in [raw,summary] {
+                        XCTAssertEqual(result.statistic, -mean / sqrt(2.0/3), accuracy: 1e-13)
+                        XCTAssertEqual(result.p, baseline.p, accuracy: 1e-14)
+                        XCTAssertEqual(result.p < 0.05, abs(mean) > 2.2669579355275196)
+                    }
+                    XCTAssertEqual(raw.missing, 2)
+                }
+            }
+        }
+    }
+
+    func testPairedDecisionKeepsSubtractionTailsAtFivePercent() throws {
+        // For three equally spaced differences the one-sided p is below
+        // 0.05 precisely when 19 * distance² > 54.
+        let cutoff = 1.6858544608470492
+        for offset in [0.0, 0x1p40, 0x1p49, 0x1p51] {
+            for sign in [-1.0, 1.0] {
+                let origin = sign * offset
+                let first: [Double?] = [origin-1, nil, origin, origin+1]
+                for x in [cutoff.nextDown, cutoff, cutoff.nextUp] {
+                    let y = -sign*x
+                    let result = try Statistics.paired(first, [y, 4, y, y], null: origin,
+                                                       alternative: sign > 0 ? .greater : .less)
+                    XCTAssertEqual(result.p < 0.05, x >= cutoff)
+                    if x == cutoff { XCTAssertEqual(result.p, 0.05.nextDown) }
+                    XCTAssertEqual(result.missing, 1)
+                }
+            }
+        }
+    }
+
+    func testPairShiftRetainsSmallDifferencesAndAlignedObservations() throws {
+        for offset in [-0x1p47, 0x1p49, -0x1p52, 0x1p52] {
+            let first: [Double?] = [offset-1, nil, offset, offset+1]
+            for mean in [-2.48046875, -2.48828125, 2.48046875, 2.48828125] {
+                let second: [Double?] = [mean, 9, mean, mean]
+                let direct = try Statistics.paired(first, second, null: offset)
+                let pair = try Statistics.pairedAnalysis(first, second, null: offset, confidence: 0.95, alternative: .twoSided)
+                XCTAssertEqual(pair.differences, first.map { $0.map { $0 - mean } })
+                XCTAssertEqual(pair.result.missing, 1)
+                XCTAssertEqual(pair.result.p, direct.p)
+                XCTAssertEqual(direct.statistic, -mean * sqrt(3), accuracy: 1e-13)
+                XCTAssertEqual(direct.p, 1 - abs(mean) / sqrt(mean*mean + 2.0/3), accuracy: 1e-14)
+            }
+        }
+        let huge = 0x1p52
+        let tiny: [Double?] = [0.0625, 0.125, 0.1875]
+        let same = [Double?](repeating: huge, count: 3)
+        let paired = try Statistics.paired(same, tiny, null: huge)
+        XCTAssertEqual(paired.statistic, -2 * sqrt(3), accuracy: 1e-12)
+        XCTAssertThrowsError(try Statistics.paired(same, [0.125,0.125,0.125], null: huge))
+    }
+
+    func testTDecisionsAcrossRoundedLimitsAndMeasurementUnits() throws {
+        for exponent in [-560, 0, 511] {
+            let unit = Double(sign: .plus, exponent: exponent, significand: 1)
+            let x: [Double?] = [-unit, nil, 0, unit]
+            // df = 2 gives the two-sided probability 1 - t / sqrt(2 + t²).
+            // The exact limit rounds up to this binary64 number.
+            let bound = 2.484137711750331 * unit
+            for mu in [bound.nextDown, bound, bound.nextUp] {
+                let one = try Statistics.oneSample(x, null: -mu)
+                let pair = try Statistics.paired(x, [0, 9, 0, 0], null: -mu)
+                let summary = try Statistics.oneSample((3, 0, unit), null: -mu, confidence: 0.95, alternative: .twoSided)
+                for result in [one, pair, summary] {
+                    XCTAssertEqual(result.p < 0.05, mu >= bound)
+                    XCTAssertEqual(result.lower, -bound)
+                    XCTAssertEqual(result.upper, bound)
+                }
+            }
+            let a = (3, 0.0, unit)
+            for pooled in [true, false] {
+                let cutoff = 2.2669579355275196 * unit
+                let result = try Statistics.twoSample(a, a, null: -cutoff, equalVariance: pooled,
+                                                      confidence: 0.95, alternative: .twoSided)
+                XCTAssertGreaterThanOrEqual(result.p, 0.05)
+                XCTAssertEqual(result.df, 4)
+                XCTAssertEqual(result.upper, cutoff)
+            }
+        }
+    }
+
+    func testWelchPreservesFractionalDegreesAndBothOneSidedLimits() throws {
+        let bound = 2.4597419921179124
+        for sign in [-1.0, 1.0] {
+            for mu in [bound.nextDown, bound, bound.nextUp] {
+                let result = try Statistics.twoSample((2,0,1), (3,0,1), null: mu * sign, equalVariance: false,
+                                                      confidence: 0.95, alternative: sign > 0 ? .less : .greater)
+                XCTAssertEqual(result.df, 25.0 / 11)
+                XCTAssertEqual(result.p < 0.05, mu >= bound)
+                XCTAssertEqual(result.lower, sign > 0 ? nil : -bound)
+                XCTAssertEqual(result.upper, sign > 0 ? bound : nil)
             }
         }
     }

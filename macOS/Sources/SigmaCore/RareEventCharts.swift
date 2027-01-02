@@ -455,7 +455,7 @@ extension ControlCharts {
         // log(-log(1-Phi(z))) at half-sigma steps from -3 to 3, then log(2).
         // Each component is the rounded residual after the preceding ones.
         // Generated from the Gaussian integral in verify.py.
-        private static let logHazard = [
+        fileprivate static let logHazard = [
             [-0x1.a6d9ebfca2739p+2, -0x1.a0949d3a6124ep-53, 0x1.05957bc1d6ecap-108],
             [-0x1.4506b9437e841p+2, -0x1.c71e0add7970dp-52, -0x1.275aafc6912aep-106],
             [-0x1.e2c71055c5e0fp+1, -0x1.efa38e1fc2ebep-53, -0x1.8aa1fac4b2639p-109],
@@ -472,9 +472,11 @@ extension ControlCharts {
         ]
         private static let ln2 = [0x1.62e42fefa39efp-1, 0x1.abc9e3b39803fp-56, 0x1.7b57a079a1934p-111]
 
-        static func weibull(halfSteps: Int, shape: Double, scale: Double) -> Self {
-            let hazard = logHazard[halfSteps + 6]
-            let x = hazard[0] / shape
+        static func weibull(halfSteps: Int?, shape: Double, scale: Double, logMean: [Double], shapeResidual: Double) -> Self {
+            let hazard = halfSteps.map { logHazard[$0 + 6] } ?? [0]
+            var logValue = Statistics.Expansion()
+            for part in hazard + logMean { logValue.add(part) }
+            let x = logValue.parts.reduce(0, +) / shape
             if x < -1500 { return .init(value: 0, remainder: 1) }
             if x > 1500 { return .init(value: .infinity, remainder: 0) }
             if abs(x) < 0x1p-56 { return .init(value: scale, remainder: x) }
@@ -485,18 +487,17 @@ extension ControlCharts {
             let exponent = Int(k) + scale.exponent
             if exponent < -1076 { return .init(value: 0, remainder: 1) }
             typealias Sum = Statistics.Expansion
-            func divide(_ numerator: Sum, by divisor: Double) -> Sum {
+            func divide(_ numerator: Sum, by divisor: Double, residual: Double = 0) -> Sum {
                 var rest = numerator, quotient = Sum()
                 for _ in 0..<4 {
                     let part = rest.parts.reduce(0, +) / divisor
                     quotient.add(part)
                     rest.addProduct(-part, divisor)
+                    if residual != 0 { rest.addProduct(-part, residual) }
                 }
                 return quotient
             }
-            var logValue = Sum()
-            for part in hazard { logValue.add(part) }
-            var r = divide(logValue, by: shape)
+            var r = divide(logValue, by: shape, residual: shapeResidual)
             for part in ln2 { r.addProduct(-k, part) }
             var sum = Sum()
             sum.add(1)
@@ -543,6 +544,85 @@ extension ControlCharts {
         var untilCounts: [Double?]?
     }
 
+    // With a fixed Weibull shape k, scale^k is the mean of x^k.
+    // Carry log(mean((x / peak)^k)) into the quantile before rounding.
+    private static func fittedPower(_ values: [Double], peak: Double, shape: Double) throws -> [Double] {
+        let base = EqualVariances.decimal(peak.significand)
+        let k = EqualVariances.decimal(min(shape, 0x1p60))
+        let halves = Int(exactly: shape * 2)
+        var sum = Decimal(0)
+        for value in values {
+            if value == peak { sum += 1; continue }
+            // Even the closest smaller binary64 number has negligible mass here.
+            if shape > 0x1p60 { continue }
+            let shift = value.exponent - peak.exponent
+            if Double(shift + 1) * shape < -110 { continue }
+            let ratio = EqualVariances.decimal(value.significand) / base
+            if let halves, halves <= 32 {
+                // Integer and half-integer powers need no logarithm per observation.
+                let x = EqualVariances.scaled(ratio, by: shift)
+                var power = pow(x, halves / 2)
+                if !halves.isMultiple(of: 2) {
+                    let root = EqualVariances.decimal(sqrt(value / peak))
+                    power *= (root + x / root) / 2
+                }
+                sum += power
+            } else {
+                let power = try EqualVariances.logarithm(ratio, shift: shift) * k
+                if power > -76 { sum += EqualVariances.exponential(power) }
+            }
+        }
+        let logMean = try EqualVariances.logarithm(sum / Decimal(values.count), shift: 0)
+        guard let high = Double(logMean.description),
+              let low = Double((logMean - EqualVariances.decimal(high)).description) else { throw Statistics.rangeError }
+        return [high, low]
+    }
+
+    // At a rule boundary, rounding the fitted shape can change the signal.
+    // Newton steps use t = k log(x / anchor) so the score remains of order one
+    // even for nearly equal readings. Keep the low parts for the quantiles.
+    private static func refineShape(_ values: [Double], anchor: Double, fixedScale: Bool,
+                                    initial: Double) throws -> (Double, Double, [Double]) {
+        let base = EqualVariances.decimal(anchor.significand)
+        let logs = try values.map { v -> Decimal in
+            if v == anchor { return 0 }
+            let ratio = EqualVariances.decimal(v.significand) / base
+            return try EqualVariances.logarithm(ratio, shift: v.exponent - anchor.exponent)
+        }
+        let count = Decimal(logs.count)
+        let mean = logs.reduce(0, +) / count
+        var k = EqualVariances.decimal(initial)
+        var mass = Decimal(0)
+        for iteration in 0..<4 {
+            mass = 0
+            var first = Decimal(0), second = Decimal(0)
+            for x in logs {
+                let t = k * x
+                if t < -90 { continue }
+                guard t < 76 else { throw Statistics.rangeError }
+                let weight = t > 0 ? 1 / EqualVariances.exponential(-t) : EqualVariances.exponential(t)
+                let term = t * weight
+                mass += weight
+                first += term
+                second += t * term
+            }
+            let denominator = fixedScale ? count : mass
+            let weighted = first / denominator
+            let curvature = 1 + second / denominator - (fixedScale ? 0 : weighted * weighted)
+            let delta = (1 + k * mean - weighted) / curvature
+            guard !delta.isNaN else { throw Statistics.rangeError }
+            if abs(delta) < 1e-26 { break }
+            guard iteration < 3 else { throw Statistics.rangeError }
+            k += k * delta
+        }
+        let meanLogPower = fixedScale ? 0 : try EqualVariances.logarithm(mass / count, shift: 0)
+        guard let shape = Double(k.description), shape.isFinite, shape > 0,
+              let residual = Double((k - EqualVariances.decimal(shape)).description),
+              let high = Double(meanLogPower.description),
+              let low = Double((meanLogPower - EqualVariances.decimal(high)).description) else { throw Statistics.rangeError }
+        return (shape, residual, [high, low])
+    }
+
     public static func eventTime(_ data: [Double?], input: EventTimeInput, distribution: EventTimeDistribution = .weibull,
                                  shape: Double? = nil, scale: Double? = nil,
                                  options: ControlChartOptions = .init(tests: [1, 2]),
@@ -558,9 +638,46 @@ extension ControlCharts {
               distribution == .weibull || shape == nil || shape == 1 else {
             throw SigmaError.invalid("Параметры распределения должны быть положительными. Для экспоненциального закона форма равна 1.")
         }
-        let fitted = try fitEventTime(actual, shape: distribution == .exponential ? 1 : shape, scale: scale)
-        func standard(_ z: Int) -> EventLimit {
-            EventLimit.weibull(halfSteps: z, shape: fitted.shape, scale: fitted.scale)
+        let knownShape = distribution == .exponential ? 1 : shape
+        var fitted = try fitEventTime(actual, shape: knownShape, scale: scale)
+        var anchor = fitted.scale
+        var logMean = [Double]()
+        var shapeResidual = 0.0
+        func standard(_ z: Int?) -> EventLimit {
+            EventLimit.weibull(halfSteps: z, shape: fitted.shape, scale: anchor, logMean: logMean, shapeResidual: shapeResidual)
+        }
+        if (scale == nil || knownShape == nil), !actual.contains(0), let peak = actual.max() {
+            // Proximity triggers recomputation, never a comparison tolerance.
+            var steps = [-4, -2, 0, 2, 4]
+            if let z = Int(exactly: 2 * options.limitWidth), (1...6).contains(z) {
+                steps += [-z, z]
+            }
+            if knownShape == nil {
+                // In nearly constant samples, distinct quantiles round to the same
+                // reading. Check proximity on the log-hazard scale instead.
+                anchor = scale ?? peak
+                let t = actual.map { fitted.shape * TwoSampleEquivalence.Sample.logRatio($0, anchor) }
+                let offset = scale == nil ? log(try Statistics.center(t.map { exp($0) })) : 0
+                logMean = [offset]
+                let levels = steps.map { EventLimit.logHazard[$0 + 6][0] + offset }
+                if t.contains(where: { x in levels.contains { abs(x - $0) < 1e-8 } }) {
+                    (fitted.shape, shapeResidual, logMean) = try refineShape(actual, anchor: anchor,
+                                                                           fixedScale: scale != nil, initial: fitted.shape)
+                }
+                if scale == nil { fitted.scale = standard(nil).value }
+            } else {
+                let levels = steps.map { standard($0).value }
+                if actual.contains(where: { x in levels.contains { abs(x - $0) <= 1e-8 * x } }) {
+                    if fitted.shape == 1, fitted.scale.isNormal {
+                        let mean = try Statistics.sampleCenter(actual)
+                        logMean = [log1p(mean.residual / mean.mean)]
+                    } else {
+                        anchor = peak
+                        logMean = try fittedPower(actual, peak: peak, shape: fitted.shape)
+                        fitted.scale = standard(nil).value
+                    }
+                }
+            }
         }
         let center = standard(0)
         func quantile(logSurvival: Double) -> Double {
@@ -627,25 +744,24 @@ extension ControlCharts {
         if values.contains(0) {
             result = try fitWithZeroIntervals(values, shape: shape, scale: scale)
         } else {
-            let logs = values.map(log)
+            // Keep even adjacent readings distinct when units change by a large factor.
+            guard let anchor = scale ?? values.max() else { throw constantIntervalError }
+            let ratios = values.map { TwoSampleEquivalence.Sample.logRatio($0, anchor) }
             let fittedShape: Double
             if let shape {
                 fittedShape = shape
-            } else if let scale {
-                let ratios = logs.map { $0 - log(scale) }
+            } else if scale != nil {
                 let average = try Statistics.center(ratios)
                 guard ratios.contains(where: { $0 != 0 }) else { throw constantIntervalError }
                 fittedShape = try solveShape { k in
                     1 / k + average - ratios.reduce(0) { $0 + $1 * exp(k * $1) } / Double(ratios.count)
                 }
             } else {
-                let least = logs.min(), most = logs.max()
-                guard let least, let most, least < most else { throw constantIntervalError }
-                let shifted = logs.map { $0 - most }
-                let average = try Statistics.center(shifted)
+                guard ratios.contains(where: { $0 != 0 }) else { throw constantIntervalError }
+                let average = try Statistics.center(ratios)
                 fittedShape = try solveShape { k in
                     var numerator = 0.0, denominator = 0.0
-                    for x in shifted {
+                    for x in ratios {
                         let weight = exp(x * k)
                         numerator += x * weight
                         denominator += weight
@@ -658,9 +774,10 @@ extension ControlCharts {
             } else if fittedShape == 1 {
                 result = (1, try Statistics.center(values))
             } else {
-                guard let anchor = logs.max() else { throw constantIntervalError }
-                let meanPower = logs.reduce(0) { $0 + exp(fittedShape * ($1 - anchor)) } / Double(logs.count)
-                result = (fittedShape, exp(anchor + log(meanPower) / fittedShape))
+                let meanPower = ratios.reduce(0) { $0 + exp(fittedShape * $1) } / Double(ratios.count)
+                let offset = log(meanPower) / fittedShape
+                let factor = exp(offset)
+                result = (fittedShape, factor.isNormal ? anchor * factor : exp(log(anchor) + offset))
             }
         }
         guard result.shape > 0, result.shape.isFinite, result.scale > 0, result.scale.isFinite else {
@@ -671,7 +788,7 @@ extension ControlCharts {
 
     private static func solveShape(_ score: (Double) -> Double) throws -> Double {
         var upper = 1.0
-        while score(upper) > 0, upper < 0x1p60 { upper *= 2 }
+        while score(upper) > 0, upper < 0x1p120 { upper *= 2 }
         guard score(upper) <= 0 else { throw constantIntervalError }
         var lower = 0.0
         for _ in 0..<100 {

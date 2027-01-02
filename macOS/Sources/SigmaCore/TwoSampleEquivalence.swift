@@ -11,7 +11,7 @@ public enum TwoSampleEquivalence {
         let label: String
         let count: Int
         let mean: Double
-        fileprivate let meanResidual: Double
+        let meanResidual: Double
         let deviation: Double
         let values: [Double]
 
@@ -35,6 +35,10 @@ public enum TwoSampleEquivalence {
             let deviation = try Statistics.sampleDeviation(values, center: mean, residual: residual)
             self.init(label: label, count: values.count, mean: mean,
                       deviation: deviation, values: values, meanResidual: residual)
+        }
+
+        func squares(_ unit: Double) throws -> Decimal {
+            try OneSampleEquivalence.squares(values, count: count, deviation: deviation, unit: unit)
         }
 
         func centered(_ value: Double) -> Double {
@@ -91,8 +95,19 @@ public enum TwoSampleEquivalence {
 
         func pairedDifference(from other: Self, label: String, logarithmic: Bool, origin: Double) throws -> Self {
             // Each pair may have a very different magnitude from its neighbours.
-            let delta = zip(values, other.values).map { logarithmic ? Self.logRatio($0, $1, divisor: origin) : $0 - $1 }
-            return try Self(label: label, observations: delta)
+            let pairs = zip(values, other.values)
+            if logarithmic {
+                return try Self(label: label, observations: pairs.map { Self.logRatio($0, $1, divisor: origin) })
+            }
+            var delta = pairs.map { $0 - $1 }
+            guard delta.allSatisfy(\.isFinite) else { throw Statistics.rangeError }
+            let base = try Statistics.centerPairs(&delta, from: pairs)
+            let (mean, residual) = try Statistics.sampleCenter(delta)
+            let sd = try Statistics.sampleDeviation(delta, center: mean, residual: residual)
+            let estimate = base + mean
+            guard estimate.isFinite else { throw Statistics.rangeError }
+            return Self(label: label, count: delta.count, mean: estimate, deviation: sd,
+                        meanResidual: (base - estimate) + mean + residual)
         }
     }
 
@@ -143,6 +158,24 @@ public enum TwoSampleEquivalence {
         let lower = shift > 0 ? -small : (shift - radius) / quadratic
         let upper = shift < 0 ? small : (shift + radius) / quadratic
         return (estimate + (correction + lower), estimate + (correction + upper))
+    }
+
+    // Welch TOST uses integer degrees. Near an integer compare the
+    // unreduced ratio with the integer before taking its floor.
+    private static func welchDegrees(_ a: Sample, _ b: Sample, weight: Double) throws -> Double {
+        let raw = 1 / (weight * weight / Double(a.count-1) + (1-weight) * (1-weight) / Double(b.count-1))
+        let candidate = raw.rounded()
+        guard candidate > 1, abs(raw - candidate) <= 1e-12 * raw else { return max(1, floor(raw)) }
+        let unit = max(a.deviation, b.deviation).binade
+        let n = Decimal(a.count), m = Decimal(b.count)
+        let x = try a.squares(unit) * m * (m-1)
+        let y = try b.squares(unit) * n * (n-1)
+        let k = Decimal(candidate)
+        // At the maximum, even a one-bit difference in variance matters.
+        // Compare the factors directly rather than squaring the tiny gap.
+        let reaches = k == n+m-2 ? x*(m-1) == y*(n-1)
+            : (x+y)*(x+y)*(n-1)*(m-1) >= k*(x*x*(m-1) + y*y*(n-1))
+        return reaches ? candidate : candidate - 1
     }
 
     static func report(sheet: Worksheet, test: Sample, reference: Sample, sources: [Column],
@@ -197,10 +230,11 @@ public enum TwoSampleEquivalence {
             throw SigmaError.invalid("Для TOST нужна ненулевая стандартная ошибка.")
         }
         let weight = pow(seA / standardError, 2)
-        let df = paired ? n1 - 1 : pooled ? n1 + n2 - 2
-            : max(1, floor(1 / (pow(weight, 2) / (n1 - 1) + pow(1 - weight, 2) / (n2 - 1))))
+        let df = try paired ? n1 - 1 : pooled ? n1 + n2 - 2 : welchDegrees(a, b, weight: weight)
         let critical = try StudentT.inverseSurvival(options.alpha, df: df)
-        let offset = pairedDifference?.mean ?? a.contrast(with: b)
+        let contrast = NormalCapability.distance(a.mean, b.mean, a.meanResidual - b.meanResidual)
+        let offset = pairedDifference?.mean ?? (scale == .difference && contrast.shift == 0 ? contrast.high : a.contrast(with: b))
+        let residual = pairedDifference?.meanResidual ?? contrast.low
         func logContrast(at bound: Double) -> Double {
             offset + (paired ? Sample.logRatio(origin, bound) : Sample.logRatio(xOrigin, yOrigin, divisor: bound))
         }
@@ -208,7 +242,7 @@ public enum TwoSampleEquivalence {
         let estimate = scale == .ratio ? a.mean / b.mean
             : (scale == .logarithmic ? Sample.ratioEstimate(difference, contrast: logContrast) : difference)
         guard estimate.isFinite else { throw Statistics.rangeError }
-        let ci: (Double, Double)?
+        var ci: (Double, Double)?
         if scale == .ratio && paired {
             ci = a.mean > critical * seA
                 ? try pairedInterval([(a, b)], estimate: estimate, referenceMean: b.mean,
@@ -225,16 +259,7 @@ public enum TwoSampleEquivalence {
             ci = scale == .logarithmic
                 ? (Sample.ratioEstimate(difference, margin: -radius, contrast: logContrast),
                    Sample.ratioEstimate(difference, margin: radius, contrast: logContrast))
-                : (difference - radius, difference + radius)
-        }
-        let midpoint = lower.flatMap { lo in upper.map { hi in
-            scale == .logarithmic ? exp(log(lo) / 2 + log(hi) / 2) : lo / 2 + hi / 2
-        } }
-        var ciLower = lower.flatMap { _ in ci?.0 }.flatMap { $0.isFinite ? $0 : nil }
-        var ciUpper = upper.flatMap { _ in ci?.1 }.flatMap { $0.isFinite ? $0 : nil }
-        if !alternate, let midpoint, let lo = ciLower, let hi = ciUpper {
-            ciLower = min(midpoint, lo)
-            ciUpper = max(midpoint, hi)
+                : (difference + (residual - radius), difference + (residual + radius))
         }
 
         let symbol = ratio ? "ρ" : "Δ"
@@ -252,16 +277,41 @@ public enum TwoSampleEquivalence {
                     statistic = orientation * a.contrast(with: b, multiplier: bound) / hypot(seA, bound * seB)
                 }
             } else {
-                statistic = (scale == .logarithmic ? logContrast(at: bound) : difference - bound) / standardError
+                statistic = (scale == .logarithmic ? logContrast(at: bound) : (difference - bound) + residual) / standardError
             }
             guard statistic.isFinite else { throw Statistics.rangeError }
-            let p = try StudentT.survival(isLower ? statistic : -statistic, df: df)
-            let value = Cell.number(bound).text
+            let p: Double
+            if scale == .difference {
+                p = try OneSampleEquivalence.differenceTail(statistic, lower: isLower, df: df, alpha: options.alpha,
+                    distance: difference, residual: residual, limit: bound, error: standardError,
+                    critical: critical, interval: &ci) { unit in
+                    let n = Decimal(a.count), m = Decimal(b.count)
+                    if paired {
+                        let pair = try Statistics.pairedMoments(zip(a.values, b.values), count: a.count, null: bound, scale: unit)
+                        return (pair.squares / (n-1) / n, pair.mean)
+                    }
+                    let x = try a.squares(unit), y = try b.squares(unit)
+                    if pooled { return ((x+y) / (n+m-2) * (1/n + 1/m), nil) }
+                    return (x / (n-1) / n + y / (m-1) / m, nil)
+                }
+            } else {
+                p = try StudentT.survival(isLower ? statistic : -statistic, df: df)
+            }
+            let value = AnalysisMetric.reportText(bound, precise: true)
             let null = symbol + (isLower ? " ≤ " : " ≥ ") + value
             nulls.append(null)
             alternatives.append(symbol + (isLower ? " > " : " < ") + value)
             testRows.append([.text(null), .number(df), .number(statistic), .number(p)])
             pValues.append(p)
+        }
+        let midpoint = lower.flatMap { lo in upper.map { hi in
+            scale == .logarithmic ? exp(log(lo) / 2 + log(hi) / 2) : lo / 2 + hi / 2
+        } }
+        var ciLower = lower.flatMap { _ in ci?.0 }.flatMap { $0.isFinite ? $0 : nil }
+        var ciUpper = upper.flatMap { _ in ci?.1 }.flatMap { $0.isFinite ? $0 : nil }
+        if !alternate, let midpoint, let lo = ciLower, let hi = ciUpper {
+            ciLower = min(midpoint, lo)
+            ciUpper = max(midpoint, hi)
         }
         let p = pValues.max() ?? 1
         let passed = p <= options.alpha

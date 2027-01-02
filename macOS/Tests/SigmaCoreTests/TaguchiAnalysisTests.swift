@@ -85,6 +85,79 @@ final class TaguchiAnalysisTests: XCTestCase {
         }
     }
 
+    func testReusedTaguchiOutputsKeepOnlyTheNewFitCurrentAfterReopening() throws {
+        guard let root = ProcessInfo.processInfo.environment["MINITAB_SAMPLES"] else {
+            throw XCTSkip("MINITAB_SAMPLES is not set")
+        }
+        let url = URL(fileURLWithPath: root).appendingPathComponent("releases/20261218_TAGUCHI_ACCEPTANCE/A5-Storage-native.MPX")
+        let original = try WorkbookReading.openProject(url)
+        let id = try XCTUnwrap(original.workbook.sheets.first?.id)
+        let main = "ROBUST C5 C6 = C1-C4 C1*C2;\n"
+        let first = try SessionCommands.execute(main + "HIGHER;\nTSN;\nSNRATIO C30.", workbook: original.workbook, sheetID: id)
+        XCTAssertNil(first.issue)
+        XCTAssertEqual(TaguchiAnalysis.importedInputs(in: first.worksheet)?.settings.goal, .larger)
+        var edited = first.workbook
+        try edited.sheets[0].editCell(row: 0, columnID: "C5", text: "248")
+        let command = main + "LOWER;\nTSN;\nASN;\nAMEANS;\nDOE;\nSNRATIO C30."
+        let second = try SessionCommands.execute(command, workbook: edited, sheetID: id)
+        XCTAssertNil(second.issue)
+        let project = SigmaProject(workbook: second.workbook, runs: first.reports + second.reports)
+        let saved = try SigmaProject.decode(project.encode())
+        let sheet = try XCTUnwrap(saved.workbook.sheets.first)
+        let current = try XCTUnwrap(saved.runs.last)
+        XCTAssertTrue(saved.isOutdated(try XCTUnwrap(saved.runs.first)))
+        XCTAssertFalse(saved.isOutdated(current))
+        XCTAssertEqual(TaguchiAnalysis.importedInputs(in: sheet)?.settings.goal, .smaller)
+        XCTAssertNotEqual(sheet.minitabIdentity?.taguchiSettings?.compatibleRevision, sheet.dataRevision)
+        XCTAssertEqual(try XCTUnwrap(sheet.columns.first { $0.id == "C30" }?.values[0].number), -47.64924812861643, accuracy: 1e-11)
+        let levels: [String: Cell] = ["C1": .text("Liquid"), "C2": .number(118), "C3": .number(392), "C4": .number(0.06)]
+        let output = try TaguchiAnalysis.predict(XCTUnwrap(current.taguchiModels), levels: levels, in: sheet)
+        XCTAssertEqual(try XCTUnwrap(output.minitabTables?.first?.rows.first?.last?.number), 276.3875, accuracy: 1e-10)
+    }
+
+    func testTaguchiOutputCannotRefreshAChangedAnalysisInput() throws {
+        let book = try sample("GolfBall")
+        let id = try XCTUnwrap(book.sheets.first?.id)
+        let first = try SessionCommands.execute("ROBUST C5 C6 = C1-C4 C1*C2;\nHIGHER;\nSNRATIO C30.", workbook: book, sheetID: id)
+        XCTAssertNil(first.issue)
+        for target in ["C5", "C2", "C30;\nGORDER C30", "C30;\nGVARIABLE C30", "C30"] {
+            var input = first.workbook
+            if target == "C30" {
+                let formula = try SessionCommands.execute("FORMULA C5 = C30 + 1.", workbook: input, sheetID: id)
+                XCTAssertNil(formula.issue)
+                input = formula.workbook
+            }
+            let command = "ROBUST C5 C6 = C1-C4 C1*C2;\nLOWER;\nTSN;\nASN;\nAMEANS;\nDOE;\nSNRATIO " + target + "."
+            let result = try SessionCommands.execute(command, workbook: input, sheetID: id)
+            XCTAssertNil(result.issue, target)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: result.workbook, runs: result.reports).encode())
+            XCTAssertTrue(saved.isOutdated(try XCTUnwrap(saved.runs.last)), target)
+            XCTAssertNil(TaguchiAnalysis.importedInputs(in: saved.workbook.sheets[0]), target)
+        }
+    }
+
+    func testReusedSlopeDestinationDistinguishesOutputFromSignal() throws {
+        let book = try sample("BasilGrowth")
+        let id = try XCTUnwrap(book.sheets.first?.id)
+        let main = "ROBUST C7-C10 = C1-C5;\nDYNAMIC C6;\n"
+        let first = try SessionCommands.execute(main + "SREF 7;\nSLOPES C30.", workbook: book, sheetID: id)
+        XCTAssertNil(first.issue)
+        for column in ["C30", "C6"] {
+            let second = try SessionCommands.execute(main + "NOREF;\nSLOPES \(column).", workbook: first.workbook, sheetID: id)
+            XCTAssertNil(second.issue)
+            let saved = try SigmaProject.decode(SigmaProject(workbook: second.workbook, runs: first.reports + second.reports).encode())
+            XCTAssertTrue(saved.isOutdated(try XCTUnwrap(saved.runs.first)))
+            XCTAssertEqual(saved.isOutdated(try XCTUnwrap(saved.runs.last)), column == "C6")
+            let inputs = TaguchiAnalysis.importedInputs(in: saved.workbook.sheets[0])
+            if column == "C6" {
+                XCTAssertNil(inputs)
+            } else {
+                XCTAssertEqual(inputs?.settings.reference, .free)
+                XCTAssertEqual(inputs?.signalID, "C6")
+            }
+        }
+    }
+
     func testImportedGolfBallRestoresSelectedModelsAfterReopen() throws {
         let book = try sample("GolfBall")
         let sheet = try XCTUnwrap(book.sheets.first)

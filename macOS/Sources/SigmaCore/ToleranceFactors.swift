@@ -217,19 +217,38 @@ enum ToleranceFactors {
         while try logWeight(high).weight > limit { high *= 2 }
         let left = try mode == 0 ? 0 : bisect(0, mode) { try logWeight($0).weight >= limit }
         let right = try bisect(mode, high) { try logWeight($0).weight <= limit }
-        let grid = try (nodes(left, mode) + nodes(mode, right)).filter { $0.1 > 0 }.map { t, w in
+        // The gamma transition can be much narrower than the weight near
+        // either tail. For very small samples it approaches t = 0.
+        func panels(_ a: Double, _ b: Double) -> [(Double, Double)] {
+            guard b > a else { return [] }
+            if n > 6 {
+                let step = (b - a) / 4
+                return (0..<4).flatMap { i in nodes(a + Double(i) * step, a + Double(i + 1) * step) }
+            }
+            var points = [(Double, Double)](), end = b
+            while end > a {
+                let start = end <= (1 - confidence) / 8 ? a : max(a, end / 2)
+                points += nodes(start, end)
+                end = start
+            }
+            return points
+        }
+        let grid = try (panels(left, mode) + panels(mode, right)).filter { $0.1 > 0 }.map { t, w in
             let observed = try logWeight(t)
             return (t: t, weight: w * exp(observed.weight - peak), logSum: observed.logSum)
         }
         let normalization = grid.reduce(0) { $0 + $1.weight }
         guard normalization.isFinite, normalization > 0 else { throw Statistics.rangeError }
-        func bound(_ probability: Double, _ target: Double) throws -> Double {
-            let lambda = log(-log(probability))
+        func bound(_ logProbability: Double, _ alpha: Double, upper: Bool) throws -> Double {
+            // Sum the relevant gamma tail directly, avoiding 1 - alpha near one.
+            let target = upper ? alpha : -alpha
+            let lambda = log(-logProbability)
             func tail(_ x: Double) throws -> Double {
                 try cancellation()
                 return try grid.reduce(0) { sum, point in
                     let value = exp(lambda - x * point.t + point.logSum)
-                    return sum + point.weight * (try ChiSquare.gammaTails(value, shape: n)).lower
+                    let pair = try ChiSquare.gammaTails(value, shape: n)
+                    return sum + point.weight * (upper ? pair.lower : -pair.upper)
                 } / normalization
             }
             var low = -1.0, high = 1.0
@@ -237,10 +256,11 @@ enum ToleranceFactors {
             while try tail(high) > target { high *= 2 }
             return try bisect(low, high) { try tail($0) <= target }
         }
-        let p = side == .both ? (1 + coverage) / 2 : coverage
+        let tail = (1 - coverage) / 2
         let alpha = (1 - confidence) / (side == .both ? 2 : 1)
-        return (side == .upper ? nil : try bound(p, 1 - alpha),
-                side == .lower ? nil : try bound(1 - p, alpha))
+        guard alpha < 1 else { throw Statistics.rangeError }
+        return (side == .upper ? nil : try bound(side == .both ? log1p(-tail) : log(coverage), alpha, upper: false),
+                side == .lower ? nil : try bound(side == .both ? log(tail) : log1p(-coverage), alpha, upper: true))
     }
 
     static func logistic(standardized z: [Double], coverage: Double, confidence: Double,

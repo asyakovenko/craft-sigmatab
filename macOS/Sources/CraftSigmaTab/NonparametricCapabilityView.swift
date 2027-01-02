@@ -178,7 +178,7 @@ struct NonparametricCapabilityReport: View {
     }
 
     private func number(_ value: Double?) -> String {
-        value?.formatted(.number.precision(.fractionLength(0...5))) ?? "—"
+        NormalCapabilityReport.display(value, digits: 6)
     }
 
     private struct Reference: Identifiable {

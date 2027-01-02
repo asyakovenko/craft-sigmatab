@@ -259,7 +259,7 @@ extension TaguchiAnalysis {
     }
 
     public static func importedInputs(in sheet: Worksheet) -> ImportedInputs? {
-        guard let original = sheet.compatibleTaguchiSettings,
+        guard let original = sheet.taguchiSettings(forDialog: true),
               let settings = try? JSONDecoder().decode(NativeAnalysisInputs.self, from: original.localAnalysis ?? original.document),
               let responses = settings.responseColumns(in: sheet) else { return nil }
 
@@ -310,15 +310,17 @@ extension Worksheet {
         let groupingIDs = reduced ? factors : nil
         let imported = compatibleTaguchiSettings.map { $0.columnIDs == nil } ?? false
         var tables = options.tables ?? []
+        var graphs = options.graphs
         if imported {
             minitabIdentity?.taguchiSettings?.localAnalysis = nil
             minitabIdentity?.taguchiSettings?.residualOrderID = nil
             minitabIdentity?.taguchiSettings?.groupingIDs = nil
             updateImportedTaguchiOutputs(storage, plots: plotLayout, responses: responses, factors: factors, signal: signal, terms: terms)
             if !reduced && !residuals.fourPack && !residuals.plots.contains(.order) {
-                guard !options.models.isEmpty else { return }
-                // ROBUST can request a model without replacing the imported table selection.
-                if tables.isEmpty { tables = TaguchiAnalysis.importedInputs(in: self)?.settings.tables ?? [] }
+                // Retain implicit selections, but remember the goal and reference used in Craft.
+                let past = TaguchiAnalysis.importedInputs(in: self)?.settings
+                if tables.isEmpty { tables = past?.tables ?? [] }
+                if options.models.isEmpty && graphs.isEmpty { graphs = past?.graphs ?? [] }
             }
         }
         guard let layout = taguchiPlan, signal == nil || signal == layout.signal,
@@ -365,7 +367,7 @@ extension Worksheet {
         let outputs: [(Set<TaguchiAnalysis.Characteristic>, [(String, TaguchiAnalysis.Characteristic)])] = [
             (tables, [("TSN", .sn), ("TMeans", .mean), ("TSlopes", .slope), ("TStdDev", .deviation)]),
             (options.models, [("ASN", .sn), ("AMeans", .mean), ("ASlopes", .slope), ("AStdDev", .deviation)]),
-            (options.graphs, [("GSN", .sn), ("GMeans", .mean), ("GSlope", .slope), ("GStdDev", .deviation)])
+            (graphs, [("GSN", .sn), ("GMeans", .mean), ("GSlope", .slope), ("GStdDev", .deviation)])
         ]
         for (selection, keys) in outputs {
             for (key, statistic) in keys { fields[key] = selection.contains(statistic) }
@@ -617,9 +619,13 @@ private struct NativeAnalysisInputs: Decodable {
 }
 
 private extension Worksheet {
-    var compatibleTaguchiSettings: ImportedTaguchiSettings? {
+    var compatibleTaguchiSettings: ImportedTaguchiSettings? { taguchiSettings(forDialog: false) }
+
+    func taguchiSettings(forDialog: Bool) -> ImportedTaguchiSettings? {
         guard let identity = minitabIdentity, let original = identity.taguchiSettings,
-              dataRevision == original.compatibleRevision, rowCount == original.rowCount,
+              dataRevision == original.compatibleRevision
+                || (forDialog && dataRevision != nil && dataRevision == original.localRevision),
+              rowCount == original.rowCount,
               taguchiPlan == original.layout else { return nil }
         let originalColumns = columns.prefix(original.columnNames.count)
         guard originalColumns.map(\.id) == (original.columnIDs ?? identity.columnOrder),

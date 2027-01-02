@@ -100,18 +100,18 @@ struct NormalCapabilityFields: View {
     var sixpack = false
 
     var body: some View {
-        TextField("Нижняя граница (LSL)", text: $form.lower, prompt: Text("Не задана"))
+        AnalysisTextField.labeled("Нижняя граница (LSL)", text: $form.lower, hint: "Не задана")
         if !form.lower.isEmpty { Toggle("LSL — физическая граница", isOn: $form.lowerBoundary) }
-        TextField("Верхняя граница (USL)", text: $form.upper, prompt: Text("Не задана"))
+        AnalysisTextField.labeled("Верхняя граница (USL)", text: $form.upper, hint: "Не задана")
         if !form.upper.isEmpty { Toggle("USL — физическая граница", isOn: $form.upperBoundary) }
-        TextField("Цель", text: $form.target, prompt: Text("Не задана"))
+        AnalysisTextField.labeled("Цель", text: $form.target, hint: "Не задана")
         Picker("Преобразование", selection: $form.transformation) {
             ForEach(Transformation.allCases.filter { !betweenWithin || $0 != .johnson }, id: \.self) { Text($0.rawValue).tag($0) }
         }
         if form.transformation == .boxCox {
-            TextField("λ", text: $form.lambda, prompt: Text("Оценить"))
+            AnalysisTextField.labeled("λ", text: $form.lambda, hint: "Оценить")
         } else if form.transformation == .johnson {
-            TextField("Порог p", text: $form.criterion, prompt: Text("0,10"))
+            AnalysisTextField.labeled("Порог p", text: $form.criterion, hint: "0,10")
         }
         DisclosureGroup("Оценка вариации") {
             if form.transformation != .johnson {
@@ -125,15 +125,15 @@ struct NormalCapabilityFields: View {
                 if betweenWithin { Picker("σ между подгруппами", selection: $form.betweenEstimator) { movingMethods } }
                 let moving = betweenWithin ? form.betweenEstimator : form.estimator
                 if sixpack || moving == .averageMovingRange || moving == .medianMovingRange {
-                    TextField("Длина скользящего размаха", text: $form.span, prompt: Text("2"))
+                    AnalysisTextField.labeled("Длина скользящего размаха", text: $form.span, hint: "2")
                 }
                 Toggle(betweenWithin ? "Поправка для σ подгрупп" : "Поправка для внутригруппового σ", isOn: $form.withinCorrection)
             }
             Toggle("Поправка для общего σ", isOn: $form.overallCorrection)
             if form.transformation == .none {
-                TextField("Историческое среднее", text: $form.historicalMean, prompt: Text("Оценить"))
-                TextField("Историческое внутригрупповое σ", text: $form.historicalSigma, prompt: Text("Оценить"))
-                if betweenWithin { TextField("Историческое σ между подгруппами", text: $form.historicalBetween, prompt: Text("Оценить")) }
+                AnalysisTextField.labeled("Историческое среднее", text: $form.historicalMean, hint: "Оценить")
+                AnalysisTextField.labeled("Историческое внутригрупповое σ", text: $form.historicalSigma, hint: "Оценить")
+                if betweenWithin { AnalysisTextField.labeled("Историческое σ между подгруппами", text: $form.historicalBetween, hint: "Оценить") }
             }
         }
         if sixpack {
@@ -158,9 +158,9 @@ struct NormalCapabilityFields: View {
                     Text("Средний скользящий размах").tag(NormalCapability.Estimator.averageMovingRange)
                     Text("Медианный скользящий размах").tag(NormalCapability.Estimator.medianMovingRange)
                 }
-                TextField("Номера тестов (1–8)", text: $form.chartTestList, prompt: Text("1 2"))
+                AnalysisTextField.labeled("Номера тестов (1–8)", text: $form.chartTestList, hint: "1 2")
                 if !betweenWithin {
-                    TextField("Последние группы или строки", text: $form.breakout, prompt: Text("25"))
+                    AnalysisTextField.labeled("Последние группы или строки", text: $form.breakout, hint: "25")
                 }
             }
         }
@@ -176,7 +176,7 @@ struct NormalCapabilityFields: View {
                     }
                 }
             }
-            TextField("Допуск, σ", text: $form.tolerance, prompt: Text("6"))
+            AnalysisTextField.labeled("Допуск, σ", text: $form.tolerance, hint: "6")
             Picker("Индексы", selection: $form.naming) {
                 ForEach(NonparametricCapability.Naming.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -194,10 +194,10 @@ struct NormalCapabilityFields: View {
                 Picker("Доверительные интервалы", selection: $form.confidence) {
                     ForEach(NormalCapability.Confidence.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                if form.confidence != .none { TextField("Уровень доверия, %", text: $form.confidenceLevel, prompt: Text("95")) }
+                if form.confidence != .none { AnalysisTextField.labeled("Уровень доверия, %", text: $form.confidenceLevel, hint: "95") }
                 Toggle("Показать гистограмму", isOn: $form.showGraph)
             }
-            if sixpack || form.showGraph { TextField(sixpack ? "Заголовок отчёта" : "Заголовок графика", text: $form.title) }
+            if sixpack || form.showGraph { AnalysisTextField.labeled(sixpack ? "Заголовок отчёта" : "Заголовок графика", text: $form.title) }
         }
     }
 
@@ -389,7 +389,8 @@ struct NormalCapabilityReport: View {
     static func display(_ value: Double?, digits: Int) -> String {
         guard let value, value.isFinite else { return "—" }
         if value == 0 { return 0.formatted() }
-        if abs(value) < 1e-6 || abs(value) >= 1e12 {
+        if abs(value) >= 1e9 { return AnalysisMetric.reportText(value, precise: true) }
+        if abs(value) < 1e-6 {
             return value.formatted(.number.notation(.scientific).precision(.significantDigits(1...8)))
         }
         return value.formatted(.number.precision(.fractionLength(0...digits)))

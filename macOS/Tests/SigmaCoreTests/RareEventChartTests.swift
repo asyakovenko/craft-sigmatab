@@ -2,6 +2,29 @@ import XCTest
 @testable import SigmaCore
 
 final class RareEventChartTests: XCTestCase {
+    func testEstimatedWeibullShapeAtAdjacentReadingsAndLimits() throws {
+        for u in [0x1p-510, 1.0, 0x1p510] {
+            let close = try ControlCharts.eventTime([u, u.nextUp, u.nextUp, u], input: .days)
+            XCTAssertEqual(close.shape / 1.0805744554458148e16, 1, accuracy: 5e-12)
+            XCTAssertEqual(close.scale, u.nextUp)
+            XCTAssertTrue(close.series.signals.isEmpty)
+            let sparse = try ControlCharts.eventTime([u.nextDown] + Array(repeating: u, count: 255),
+                                                     input: .days, options: .init(tests: [1]))
+            XCTAssertGreaterThan(sparse.shape, 0x1p60)
+            XCTAssertEqual(sparse.series.signals.map(\.index), [1])
+
+            // Both first readings round to a control limit. Only the second
+            // series crosses it when the unrounded shape is used.
+            let low = [0.19171167599577232, 0.10187150413936873] + Array(repeating: 1.033922744300161, count: 14)
+            let high = [3.5212864889736486, 0.026694028365172262] + Array(repeating: 1.0, count: 14)
+            let free = try ControlCharts.eventTime(low.map { $0 * u }, input: .hours, options: .init(tests: [1]))
+            let fixed = try ControlCharts.eventTime(high.map { $0 * u }, input: .hours, scale: u, options: .init(tests: [1]))
+            XCTAssertEqual(free.series.signals.map(\.index), [2])
+            XCTAssertEqual(fixed.series.signals.map(\.index), [1])
+        }
+        XCTAssertThrowsError(try ControlCharts.eventTime([1, 1, 1], input: .days, scale: 1))
+    }
+
     func testRareEventHistoricalParametersByStage() throws {
         let base = stagedEvents([1, 2, 3, 10, 20, 30, 2, 4, 6])
         let shapes = Column(id: "C3", name: "Shape", kind: .numeric,
@@ -799,6 +822,38 @@ final class RareEventChartTests: XCTestCase {
             XCTAssertEqual(series.points.first?.limits?.center, edges[3])
             XCTAssertEqual(series.points.first?.limits?.upper, edges[6])
             XCTAssertNil(series.rareEventDisplayLines)
+        }
+    }
+
+    func testEstimatedTimeScalePreservesSignalsAndStoredRowsAcrossUnits() throws {
+        // For fixed k, compare x^k to the hazard times the mean of x^k.
+        // The first three readings round to their respective control limits.
+        for (k, n, x, outside) in [(1.0, 16, 10.552917819500982, true),
+                                   (0.75, 8, 106.79901539809305, true),
+                                   (1.5, 8, 0.011180222090701195, true),
+                                   (2.0, 8, 0.034382529401730345, false)] {
+            for unit in [0x1p-510, 1.0, 0x1p510] {
+                let values = [Cell.number(x * unit)] + Array(repeating: Cell.number(unit), count: n - 1)
+                let time = Column(id: "C1", name: "Time", kind: .numeric, values: values)
+                let book = Workbook(name: "T", sheets: [Worksheet(id: 1, name: "W", rowCount: n, columns: [time])])
+                let output = try SessionCommands.execute("""
+                    TCHART C1;
+                      WSHAPE \(k);
+                      TEST 1;
+                      TRESULTS C2;
+                      CONLIMITS C3 C4.
+                    """, workbook: book, sheetID: 1)
+                XCTAssertNil(output.issue)
+                let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+                let saved = try SigmaProject.decode(project.encode())
+                let chart = try XCTUnwrap(saved.runs.first?.controlCharts?.first)
+                XCTAssertEqual(chart.signals.map(\.index), outside ? [1] : [])
+                let limits = try XCTUnwrap(chart.points.first?.limits)
+                let sheet = try XCTUnwrap(saved.workbook.sheets.first)
+                for (id, value) in [("C2", outside ? 1.0 : 0.0), ("C3", limits.lower), ("C4", limits.upper)] {
+                    XCTAssertEqual(sheet.columns.first { $0.id == id }?.values.first, .number(value))
+                }
+            }
         }
     }
 

@@ -1,5 +1,20 @@
 import Foundation
 
+extension AnalysisMetric {
+    public var reportText: String {
+        // Preserve distinct estimates, endpoints and adjacent p-values after a large shift.
+        let precise = name == "Оценка" || name == "Нижняя граница ДИ" || name == "Верхняя граница ДИ" || name == "p-value"
+        return Self.reportText(value, precise: precise)
+    }
+
+    public static func reportText(_ value: Double, precise: Bool) -> String {
+        let scientific = value != 0 && (abs(value) < 0.001 || abs(value) >= 1e17)
+        let digits = precise ? 17 : (scientific ? 8 : 10)
+        let style = FloatingPointFormatStyle<Double>.number.precision(.significantDigits(1...digits))
+        return value.formatted(scientific ? style.notation(.scientific) : style)
+    }
+}
+
 public enum ResultOutputExport {
     public static let tablesHeading = "Таблицы результата"
 
@@ -53,7 +68,7 @@ public enum ResultOutputExport {
         var lines: [String] = []
         func appendTable(_ table: MinitabProjectTable, missing: String = "—",
                          hidesUpperTriangle: Bool = false) throws {
-            for block in try ResultTableExport.blocks(for: table, missing: missing,
+            for block in try ResultTableExport.blocks(for: run.inferenceDisplayTable(table), missing: missing,
                                                       hidesUpperTriangle: hidesUpperTriangle) {
                 switch block {
                 case .text(let text), .preformatted(let text):
@@ -82,10 +97,7 @@ public enum ResultOutputExport {
                 try appendTable(table)
             case .metrics(let metrics):
                 for metric in metrics {
-                    let value = metric.value != 0 && abs(metric.value) < 0.001
-                        ? metric.value.formatted(.number.notation(.scientific).precision(.significantDigits(1...8)))
-                        : metric.value.formatted(.number.precision(.significantDigits(1...10)))
-                    lines.append([metric.name, value].joined(separator: "\t"))
+                    lines.append([metric.name, metric.reportText].joined(separator: "\t"))
                 }
             default:
                 break
@@ -594,9 +606,11 @@ public enum ResultOutputExport {
         let tTestTables = tables.filter { !TTestPlots.isPlotTable($0) }
         let plotData = tables.filter(TTestPlots.isPlotTable)
         let validPlot = run.tTestPlots.map { (try? $0.validate()) != nil } ?? true
-        let isTTest = tTestVerbs.contains { title, command in
+        let commandTTest = tTestVerbs.contains { title, command in
             run.title == title && verb.count >= 4 && command.hasPrefix(verb)
-        } && !run.metrics.isEmpty && run.metrics.allSatisfy { $0.value.isFinite }
+        }
+        let isTTest = (commandTTest || TTestReport.isInspectorResult(run, tables: tables))
+            && !run.metrics.isEmpty && run.metrics.allSatisfy { $0.value.isFinite }
             && validPlot && (plotData.isEmpty || (run.tTestPlots != nil && TTestPlots.restore(tables: plotData) == run.tTestPlots))
             && tTestTables.allSatisfy { $0.section == nil && ["Описательная статистика", "Оценка парной разности"].contains($0.title ?? "") }
         let isSplitPlot = run.title == SplitPlotANOVA.title && (run.minitabCommandLines == nil || verb == "SPFACTORIAL" || verb == "SPFA")
@@ -677,7 +691,7 @@ public enum ResultOutputExport {
         let tables = run.minitabTables ?? []
         for table in tables { try table.validate() }
         let plotTables = tables.filter(TwoVarianceSummary.isPlotTable)
-        let summary = plotTables.isEmpty ? nil : TwoVarianceSummary(tables: plotTables)
+        let summary = plotTables.isEmpty ? nil : TwoVarianceSummary(tables: tables)
         guard plotTables.isEmpty || (summary != nil && summary?.samples.map(\.label) == run.inputs
               && plotTables.allSatisfy({ table in table.rows.allSatisfy { row in
                   row.count == 8 && [2, 3, 4, 7].allSatisfy { row[$0] == .missing || row[$0].number?.isFinite == true }

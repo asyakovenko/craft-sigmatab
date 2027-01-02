@@ -99,7 +99,8 @@ struct ProjectReportView<AnalysisContent: View>: View {
     @MainActor
     func printDocument() throws -> PDFDocument {
         func needsPagination(_ run: AnalysisRun) -> Bool {
-            run.fullyNestedANOVA != nil || WorkspacePrinting.standaloneMatrixTables(run) != nil ||
+            run.controlCharts?.isEmpty == false || run.fullyNestedANOVA != nil ||
+            WorkspacePrinting.standaloneMatrixTables(run) != nil ||
             WorkspacePrinting.standaloneBinnedPanels(run) != nil ||
             WorkspacePrinting.standaloneParallelTables(run) != nil ||
             run.minitabGraphs?.contains(where: MinitabImportedGraphView.needsPagination) == true
@@ -129,9 +130,9 @@ struct ProjectReportView<AnalysisContent: View>: View {
                 if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
                 if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
             } else if case .output(let id, .table(let tableIndex), let caption) = item.content,
-               let tables = project.runs.first(where: { $0.id == id })?.minitabTables,
+               let run = project.runs.first(where: { $0.id == id }), let tables = run.minitabTables,
                tables.indices.contains(tableIndex) {
-                for table in tables[tableIndex].projectReportTables { parts.append(.table(table)) }
+                for table in run.inferenceDisplayTable(tables[tableIndex]).projectReportTables { parts.append(.table(table)) }
                 if !caption.isEmpty { parts.append(.view(AnyView(Text(caption).font(.custom("Helvetica", size: 12)).foregroundStyle(.secondary)), keepTogether: false)) }
                 if index < report.items.count - 1 { parts.append(.view(AnyView(Divider()), keepTogether: false)) }
             } else if case .output(let id, .graph(let graphIndex), let caption) = item.content,
@@ -371,8 +372,8 @@ struct ProjectReportView<AnalysisContent: View>: View {
     private func outputContent(_ selection: Item.Output, run: AnalysisRun?) -> some View {
         switch selection {
         case .table(let index):
-            if let tables = run?.minitabTables, tables.indices.contains(index) {
-                let parts = tables[index].projectReportTables
+            if let run, let tables = run.minitabTables, tables.indices.contains(index) {
+                let parts = run.inferenceDisplayTable(tables[index]).projectReportTables
                 ForEach(parts.indices, id: \.self) { part in
                     let table = parts[part]
                     if let title = table.title ?? table.section {

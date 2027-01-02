@@ -76,22 +76,22 @@ struct NonnormalCapabilityFields: View {
             ForEach(CapabilityDistribution.allCases, id: \.self) { Text($0.title).tag($0) }
         }
         .onChange(of: form.distribution) { _, _ in form.fixed = ""; form.threshold = "" }
-        TextField("Нижняя граница (LSL)", text: $form.lower, prompt: Text("Не задана"))
+        AnalysisTextField.labeled("Нижняя граница (LSL)", text: $form.lower, hint: "Не задана")
         if !sixpack && !form.lower.isEmpty { Toggle("LSL — физическая граница", isOn: $form.lowerBoundary) }
-        TextField("Верхняя граница (USL)", text: $form.upper, prompt: Text("Не задана"))
+        AnalysisTextField.labeled("Верхняя граница (USL)", text: $form.upper, hint: "Не задана")
         if !sixpack && !form.upper.isEmpty { Toggle("USL — физическая граница", isOn: $form.upperBoundary) }
         DisclosureGroup("Оценка параметров") {
             Toggle("Исторические параметры", isOn: $form.historical)
             if form.historical {
                 ForEach(form.distribution.parameters, id: \.self) { parameter in
-                    TextField(parameter.rawValue, text: Binding(
+                    AnalysisTextField.labeled(parameter.rawValue, text: Binding(
                         get: { form.parameters[parameter] ?? "" },
                         set: { form.parameters[parameter] = $0 }
                     ))
                 }
             } else {
-                TextField(form.distribution.adjustedParameter.rawValue, text: $form.fixed, prompt: Text("Оценить"))
-                if form.distribution.shifted { TextField("Порог", text: $form.threshold, prompt: Text("Оценить")) }
+                AnalysisTextField.labeled(form.distribution.adjustedParameter.rawValue, text: $form.fixed, hint: "Оценить")
+                if form.distribution.shifted { AnalysisTextField.labeled("Порог", text: $form.threshold, hint: "Оценить") }
             }
         }
         if sixpack {
@@ -104,7 +104,7 @@ struct NonnormalCapabilityFields: View {
                     Text("Средний скользящий размах").tag(NormalCapability.Estimator.averageMovingRange)
                     Text("Медианный скользящий размах").tag(NormalCapability.Estimator.medianMovingRange)
                 }
-                TextField("Длина скользящего размаха", text: $form.rangeSpan, prompt: Text("2"))
+                AnalysisTextField.labeled("Длина скользящего размаха", text: $form.rangeSpan, hint: "2")
                 Picker("Размер подгрупп 2–8", selection: $form.diagnostics.charts.smallSubgroups) {
                     Text("Средний размах").tag(NormalCapability.Estimator.ranges)
                     Text("Среднее стандартное отклонение").tag(NormalCapability.Estimator.deviations)
@@ -115,12 +115,12 @@ struct NonnormalCapabilityFields: View {
                     Text("Объединённая оценка").tag(NormalCapability.Estimator.pooled)
                 }
                 Toggle("Поправка на смещение", isOn: $form.diagnostics.withinCorrection)
-                TextField("Последние группы или строки", text: $form.breakout, prompt: Text("25"))
+                AnalysisTextField.labeled("Последние группы или строки", text: $form.breakout, hint: "25")
             }
         }
         DisclosureGroup("Отчёт") {
-            if !sixpack { TextField("Цель", text: $form.target, prompt: Text("Не задана")) }
-            TextField("Допуск, σ", text: $form.tolerance, prompt: Text("6"))
+            if !sixpack { AnalysisTextField.labeled("Цель", text: $form.target, hint: "Не задана") }
+            AnalysisTextField.labeled("Допуск, σ", text: $form.tolerance, hint: "6")
             Picker("Метод", selection: $form.method) {
                 ForEach(NonnormalCapability.Method.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -135,7 +135,7 @@ struct NonnormalCapabilityFields: View {
                 Toggle("Показать гистограмму", isOn: $form.showGraph)
             }
             Toggle("Показать Z.Bench", isOn: $form.benchmark)
-            if sixpack || form.showGraph { TextField("Заголовок графика", text: $form.title) }
+            if sixpack || form.showGraph { AnalysisTextField.labeled("Заголовок графика", text: $form.title) }
         }
     }
 }
@@ -231,7 +231,7 @@ struct NonnormalCapabilityReport: View {
                 }
             }
             if result.sixpack != nil || compactSummary {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 240), spacing: 14, alignment: .topLeading)], spacing: 14) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: forExport ? 320 : 240), spacing: 14, alignment: .topLeading)], spacing: 14) {
                     model
                     indices
                     outsideSpecification
@@ -317,6 +317,7 @@ struct NonnormalCapabilityReport: View {
                 }
             }
             .chartXScale(domain: domain)
+            .chartXAxis { CapabilityHistogram.labels(domain.lowerBound, domain.upperBound) }
             .chartXAxisLabel(result.histogramScale == nil && result.inputs.count == 1 ? result.inputs[0] : "Измерение")
             .chartYAxisLabel("Частота")
             .frame(height: height)
@@ -324,7 +325,7 @@ struct NonnormalCapabilityReport: View {
             HStack {
                 Label("Подогнанная модель", systemImage: "waveform").foregroundStyle(.pink)
                 ForEach(references) { reference in
-                    Label("\(reference.name) \(number(reference.value))", systemImage: "line.horizontal.3")
+                    Label("\(reference.name) \(AnalysisMetric.reportText(reference.value, precise: true))", systemImage: "line.horizontal.3")
                         .foregroundStyle(reference.color)
                 }
             }.font(.caption)
@@ -380,7 +381,7 @@ struct NonnormalCapabilityReport: View {
     }
 
     private func number(_ value: Double?) -> String {
-        value?.formatted(.number.precision(.fractionLength(0...5))) ?? "—"
+        NormalCapabilityReport.display(value, digits: 6)
     }
 
     private struct Reference: Identifiable {
@@ -409,10 +410,10 @@ struct NonnormalProbabilityPlotView: View {
         }
         let labels = Dictionary(axis, uniquingKeysWith: { first, _ in first })
         let ad = plot.statistic?.formatted(.number.precision(.fractionLength(3))) ?? "—"
-        let p = plot.pValue?.formatted(.number.precision(.fractionLength(3))) ?? "—"
+        let p = NormalityTest.probabilityLabel(plot.pValue, bound: plot.pBound)
         return VStack(alignment: .leading, spacing: 8) {
             Text(title ?? "Вероятностный график · \(model.distribution.title)").font(.headline)
-            Text("AD \(ad)  ·  p \(plot.pBound.map { $0.rawValue + " " } ?? "")\(p)")
+            Text("AD \(ad)  ·  p \(p)")
                 .font(.caption).monospacedDigit().foregroundStyle(.secondary)
             if plot.thresholdFixedForIntervals == true {
                 Text("Порог зафиксирован для интервалов").font(.caption).foregroundStyle(.secondary)
@@ -435,15 +436,8 @@ struct NonnormalProbabilityPlotView: View {
             .chartXScale(domain: .automatic(includesZero: false))
             .chartYScale(domain: .automatic(includesZero: false))
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 5)) { value in
-                    AxisGridLine()
-                    AxisTick()
-                    AxisValueLabel {
-                        if let x = value.as(Double.self) {
-                            let measurement = plot.logOrigin.map { $0 + exp(x) } ?? x
-                            Text(measurement.formatted(.number.precision(.significantDigits(1...3))))
-                        }
-                    }
+                CapabilityHistogram.labels(plot.quantiles.first?.value ?? 0, plot.quantiles.last?.value ?? 1) { x in
+                    plot.logOrigin.map { $0 + exp(x) } ?? x
                 }
             }
             .chartYAxis {

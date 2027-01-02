@@ -18,7 +18,7 @@ struct OneSampleNonparametricView: View {
     private func median(_ result: OneSampleNonparametrics.MedianResult) -> some View {
         Text("Выборка").font(.headline)
         AnalysisResultsTable(header: ["N", result.method == .sign ? "Медиана" : "Оценка медианы Уолша"],
-                             rows: [[String(result.count), number(result.estimate)]])
+                             rows: [[String(result.count), AnalysisMetric.reportText(result.estimate, precise: true)]])
         switch result.outcome {
         case .sign(let statistics):
             Text("Проверка гипотезы").font(.headline)
@@ -36,7 +36,8 @@ struct OneSampleNonparametricView: View {
                                  rows: intervals.map { interval in
                 let bounds = interval.bounds
                 let positions = [interval.lowerRank, interval.upperRank].compactMap { $0 }
-                return [number(bounds.lower), number(bounds.upper),
+                return [AnalysisMetric.reportText(bounds.lower, precise: true),
+                        AnalysisMetric.reportText(bounds.upper, precise: true),
                         bounds.confidence.formatted(.percent.precision(.fractionLength(0...2))),
                         positions.isEmpty ? "—" : positions.map(String.init).joined(separator: " и ")]
             })
@@ -48,7 +49,7 @@ struct OneSampleNonparametricView: View {
     private func runs(_ result: OneSampleNonparametrics.RunsResult) -> some View {
         Text("Разбиение наблюдений").font(.headline)
         AnalysisResultsTable(header: ["N", "Порог K", "N ≤ K", "N > K"],
-                             rows: [[String(result.above + result.atOrBelow), number(result.cutoff),
+                             rows: [[String(result.above + result.atOrBelow), AnalysisMetric.reportText(result.cutoff, precise: true),
                                      String(result.atOrBelow), String(result.above)]])
         note(result.usesMean ? "Порог равен среднему выборки." : "Порог задан в настройках анализа.")
         Text("Проверка гипотезы").font(.headline)

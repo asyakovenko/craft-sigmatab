@@ -123,11 +123,27 @@ extension ControlCharts {
             return estimate + residual / totalExposure
         }
         let isU = kind == .u || kind == .laneyU
-        let center = isU ? expectedEvents(1) : options.historicalMean ?? (totalCount / totalExposure)
+        let center = isU || laney ? expectedEvents(1) : options.historicalMean ?? (totalCount / totalExposure)
         guard totalCount.isFinite, totalExposure.isFinite, center.isFinite else { throw Statistics.rangeError }
         let variance = binomial ? center * (1 - center) : center
         let base = sqrt(variance)
-        let adjusted = try laney ? options.historicalSigma ?? estimateSigmaZ(estimationRows, center: center, base: base) : 1
+        // Keep the fitted rate c/d in count units. Distinct rates may share
+        // one plotted coordinate, including the center of the chart.
+        let fixed = options.historicalMean != nil
+        let scale = fixed ? 1 : totalExposure.binade
+        let c = fixed ? [center] : [totalCount / scale, countError / scale]
+        let d = fixed ? [1.0] : [totalExposure / scale, exposureError / scale]
+        func deviation(_ row: AttributeObservation, _ size: Double) -> Statistics.Expansion {
+            var delta = Statistics.Expansion()
+            for part in d { delta.addProduct(row.count, part) }
+            for part in c { delta.addProduct(-size, part) }
+            return delta
+        }
+        let rateDivisor = d.reduce(0, +)
+        let centerError = laney ? -deviation(.init(count: center, exposure: 1), 1).leading / rateDivisor : 0
+        let adjusted = try laney ? options.historicalSigma ?? estimateSigmaZ(estimationRows, base: base) { row in
+            deviation(row, row.exposure).leading / rateDivisor
+        } : 1
         // Cancel integer factors before multiplying the fitted rate by the
         // subgroup size. The count limits may be exact even when the unreduced
         // products exceed binary64's integer precision.
@@ -139,6 +155,51 @@ extension ControlCharts {
         let factor = !isU && options.historicalMean == nil ? commonFactor(totalCount, totalExposure) : 1
         let count = options.historicalMean ?? (totalCount / factor)
         let denominator = options.historicalMean == nil ? totalExposure / factor : 1
+        // An observation can round to the same coordinate as a limit it exceeds.
+        // Keep the fitted rate c/d as two sums and compare in count units:
+        // m*(k*d - n*c)^2 > (width*σZ)^2 * n²*c * (binomial ? d-c : d).
+        // NP plots counts against m; the rate charts keep the actual n.
+        func outsideInCounts(_ row: AttributeObservation, limitSize m: Double) -> Bool? {
+            let n = kind == .np ? m : row.exposure
+            let delta = deviation(row, n)
+            var expected = Statistics.Expansion(), factor = Statistics.Expansion(), variance = Statistics.Expansion()
+            for part in d { factor.add(part) }
+            for part in c {
+                expected.addProduct(n, part)
+                if binomial { factor.add(-part) }
+            }
+            for term in expected.parts {
+                for part in factor.parts { variance.addProduct(term, part) }
+            }
+            func scaled(_ value: Statistics.Expansion, by scale: Double) -> Statistics.Expansion {
+                var product = Statistics.Expansion()
+                for part in value.parts { product.addProduct(part, scale) }
+                return product
+            }
+            var difference = Statistics.Expansion(), widthSquared = Statistics.Expansion()
+            widthSquared.addProduct(options.limitWidth, options.limitWidth)
+            if adjusted != 1 {
+                widthSquared = scaled(scaled(widthSquared, by: adjusted), by: adjusted)
+            }
+            // Cancel m when the sizes agree. Otherwise scale both sides by
+            // the same power of two before introducing the extra factors.
+            let common = max(n, m).binade
+            let weighted = n == m ? delta : scaled(delta, by: m / common)
+            if n != m { variance = scaled(variance, by: n / common) }
+            for x in delta.parts {
+                for y in weighted.parts { difference.addProduct(x, y) }
+            }
+            for x in variance.parts {
+                for y in widthSquared.parts { difference.addProduct(-x, y) }
+            }
+            return difference.leading.isFinite ? difference.leading > 0 : nil
+        }
+        let sideNeeded = options.orderedTests.contains(2)
+        let directionNeeded = kind != .np && kind != .c && options.orderedTests.contains { $0 == 3 || $0 == 4 }
+        func sign(_ value: Double) -> Int8? {
+            guard value.isFinite else { return nil }
+            return value == 0 ? 0 : (value > 0 ? 1 : -1)
+        }
         let points = try rows.enumerated().map { index, row -> Sample in
             let label = stampLabel(stamps, row: firstRow + index)
             guard let row else { return Sample(label: label, size: 0) }
@@ -168,7 +229,15 @@ extension ControlCharts {
             let radius = sqrt(squared) * options.limitWidth * adjusted
             let limits: ControlLimits
             let upper = (numerator + radius) / divisor
-            if divisor.isNormal, numerator.isNormal, squared.isNormal, radius.isNormal, upper.isFinite {
+            if laney, sd * options.limitWidth <= center * Double.ulpOfOne.squareRoot() {
+                // Add narrow limits to the same center, retaining the low part
+                // until the final rounding. A separate count ratio can swap
+                // the order of the limits when σZ is very small.
+                let offset = sd * options.limitWidth
+                let high = center + (centerError + offset)
+                limits = ControlLimits(lower: center + (centerError - offset), center: center,
+                                       upper: maximum.map { min($0, high) } ?? high)
+            } else if divisor.isNormal, numerator.isNormal, squared.isNormal, radius.isNormal, upper.isFinite {
                 limits = ControlLimits(lower: max(0, (numerator - radius) / divisor),
                                        center: kind == .np ? numerator / divisor : center,
                                        upper: maximum.map { min($0, upper) } ?? upper)
@@ -178,7 +247,22 @@ extension ControlCharts {
             let value = kind == .np ? row.count : row.rate
             let exposure = kind == .c ? nil : row.exposure
             let sampleSize = exposure.flatMap(Int.init(exactly:)) ?? 0
-            return Sample(value: value, label: label, size: sampleSize, exposure: exposure, limits: limits, sd: sd)
+            let tied = value == limits.lower || value == limits.upper
+            let signal = tied
+                ? outsideInCounts(row, limitSize: limitSize) : nil
+            var point = Sample(value: value, label: label, size: sampleSize, exposure: exposure,
+                               limits: limits, sd: sd, ruleOne: signal)
+            if sideNeeded {
+                point.sideOfCenter = sign(deviation(row, kind == .np ? limitSize : row.exposure).leading)
+            }
+            if directionNeeded, index > 0, let previous = rows[index - 1], previous.rate == value {
+                let scale = max(row.exposure, previous.exposure).binade
+                var change = Statistics.Expansion()
+                change.addProduct(row.count, previous.exposure / scale)
+                change.addProduct(-previous.count, row.exposure / scale)
+                point.directionFromPrevious = sign(change.leading)
+            }
+            return point
         }
         var chart = series(kind, points, tests: options.orderedTests, testLengths: testLengths)
         if let stage {
@@ -222,9 +306,10 @@ extension ControlCharts {
         var rate: Double { count / exposure }
     }
 
-    private static func estimateSigmaZ(_ rows: [AttributeObservation?], center: Double, base: Double) throws -> Double {
+    private static func estimateSigmaZ(_ rows: [AttributeObservation?], base: Double,
+                                       deviation: (AttributeObservation) -> Double) throws -> Double {
         guard base > 0 else { throw SigmaError.invalid("Для оценки σZ нужна ненулевая вариация.") }
-        let scores = rows.map { row in row.map { ($0.rate - center) / (base / sqrt($0.exposure)) } }
+        let scores = rows.map { row in row.map { deviation($0) / sqrt($0.exposure) / base } }
         let movingRanges = zip(scores, scores.dropFirst()).compactMap { a, b -> Double? in
             guard let a, let b else { return nil }
             return abs(b - a)

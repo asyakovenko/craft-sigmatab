@@ -420,7 +420,7 @@ public struct LinearRegressionModel: Codable, Equatable, Sendable {
         }
     }
 
-    private func fittedParts(_ design: [Double], raw: [Double]) -> (Double, Double) {
+    fileprivate func fittedParts(_ design: [Double], raw: [Double]) -> (Double, Double) {
         if let refinement { return refinement.projection(design, subtractionTail(raw), coefficients, refinement.coefficients) }
         var sum = yCenter
         var low = 0.0
@@ -1041,9 +1041,9 @@ public enum LinearRegression {
             ? try productOrigins(design, columns: predictors, rows: rows, sequential: sequentialSS, cancellation: cancellation) : [:]
         let shifts = predictors.map { origins[$0.id] ?? 0 }
         let sourceDesign = design, shifted = !origins.isEmpty
-        func encodedRow(_ row: Int) throws -> [Double] {
+        func encodedRow(_ row: Int, worksheet: Bool = false) throws -> [Double] {
             var encoded = try sourceDesign.encode(predictors.map { $0.values[row] })
-            if shifted {
+            if shifted && !worksheet {
                 for i in encoded.indices { encoded[i][0] -= shifts[i] }
             }
             return sourceDesign.row(encoded)
@@ -1073,52 +1073,56 @@ public enum LinearRegression {
             }
         }
         let sourceRows = rows, sourceWeights = activeWeights, sourceColumns = columns, sourceY = weightedY
-        let numeric = !shifted && !factors.contains(true) && design.groups.allSatisfy { $0.predictors.count == 1 }
-        var previous: (indices: [Int], fit: RegressionRefinement?)?
-        func refinement(_ indices: [Int], _ training: [Int]?, _ factor: QRFactor? = nil) throws -> RegressionRefinement? {
-            guard numeric, indices.count >= constantCount + 2, sourceRows.count > indices.count else { return nil }
-            if let previous, previous.indices == indices, training == nil { return previous.fit }
-            if includeConstant, indices.count == 3 {
-                guard RegressionRefinement.needed(sourceColumns[indices[1]], sourceColumns[indices[2]],
-                                                  intercept: sourceColumns[0]) else { return nil }
-            } else {
-                // A column can be close to a linear combination without being
-                // close to any single predictor. Inspect the normalized QR pivots.
-                let qr = try factor ?? qrFactor(indices.map { sourceColumns[$0] }, rhs: sourceY, cancellation: cancellation)
-                guard qr.rank < indices.count || indices.indices.contains(where: { abs(qr.columns[$0][$0]) < 0x1p-7 })
-                else { return nil }
-            }
-            guard partition == nil else { throw RegressionRefinement.unreliable }
-            let terms = indices.dropFirst(constantCount)
-            var raw = Array(repeating: [Double](), count: terms.count)
-            for (i, row) in sourceRows.enumerated() {
-                if i.isMultiple(of: 256) { try cancellation() }
-                let d = try encodedRow(row)
-                for (j, index) in terms.enumerated() { raw[j].append(d[index]) }
-            }
-            raw.append(y)
-            let fit = try RegressionRefinement.fit(raw, includeConstant: includeConstant, weights: sourceWeights,
-                                                   responseScale: responseScale, cancellation: cancellation)
-            if fit == nil, selection == nil { throw collinearityError }
-            previous = (indices, fit)
-            return fit
+        // A factor contrast multiplies the covariate by 0 or ±1. The
+        // encoded columns are just as exact as ordinary numeric inputs.
+        let exactColumns = design.groups.allSatisfy { group in
+            group.predictors.filter { !factors[$0] }.count <= 1
         }
-        func preciseSquares(_ order: [Int], _ training: [Int]?) throws -> SumsOfSquares? {
+        func sample(_ order: [Int], _ training: [Int]?, worksheet: Bool = false) throws -> (columns: [[Double]], weights: [Double]?) {
             var raw = Array(repeating: [Double](), count: order.count + 1)
             for i in 0..<(training?.count ?? sourceRows.count) {
                 if i.isMultiple(of: 256) { try cancellation() }
                 let index = training?[i] ?? i
-                let designRow = try encodedRow(sourceRows[index])
+                let designRow = try encodedRow(sourceRows[index], worksheet: worksheet)
                 for j in order.indices { raw[j].append(designRow[order[j]]) }
                 raw[order.count].append(y[index])
             }
             let w = sourceWeights.map { weights in training.map { $0.map { weights[$0] } } ?? weights }
-            return try crossProducts(raw, weights: w, cancellation: cancellation)
+            return (raw, w)
+        }
+        var previous: (indices: [Int], training: [Int]?, fit: RegressionRefinement?)?
+        func refinement(_ indices: [Int], _ training: [Int]?, _ factor: QRFactor? = nil) throws -> RegressionRefinement? {
+            guard exactColumns, indices.count >= constantCount + 2, (training?.count ?? sourceRows.count) > indices.count else { return nil }
+            if let previous, previous.indices == indices, previous.training == training { return previous.fit }
+            // Only the complete design has unit column norms. A training fold
+            // can be nearly singular even when the full design is well separated.
+            if includeConstant, indices.count == 3, training == nil {
+                guard RegressionRefinement.needed(sourceColumns[indices[1]], sourceColumns[indices[2]],
+                                                  intercept: sourceColumns[0]) else { return nil }
+            } else {
+                let qr = try factor ?? qrFactor(indices.map { j in
+                    training.map { $0.map { sourceColumns[j][$0] } } ?? sourceColumns[j]
+                }, rhs: training.map { $0.map { sourceY[$0] } } ?? sourceY, cancellation: cancellation)
+                guard shifted || qr.rank < indices.count || indices.indices.contains(where: { abs(qr.columns[$0][$0]) < 0x1p-7 })
+                else { return nil }
+            }
+            // Test conditioning in the centered basis but refine and store
+            // the original columns, including unshifted factor contrasts.
+            let data = try sample(Array(indices.dropFirst(constantCount)), training, worksheet: true)
+            let fit = try RegressionRefinement.fit(data.columns, includeConstant: includeConstant, weights: data.weights,
+                                                   responseScale: responseScale, cancellation: cancellation)
+            if fit == nil, selection == nil { throw collinearityError }
+            previous = (indices, training, fit)
+            return fit
+        }
+        func preciseSquares(_ order: [Int], _ training: [Int]?) throws -> SumsOfSquares? {
+            let data = try sample(order, training)
+            return try crossProducts(data.columns, weights: data.weights, cancellation: cancellation)
         }
         func boundary(_ indices: [Int], _ tested: [Int], _ training: [Int]?, sequential: Bool = false) throws -> Contrast? {
             guard !tested.isEmpty else { return nil }
             if tested.count == 1, let term = tested.first, !sequential || term == indices.last,
-               let i = indices.firstIndex(of: term), i >= constantCount,
+               let i = indices.firstIndex(of: term),
                let refined = try refinement(indices, training) {
                 let t = refined.estimates[i] / refined.errors[i]
                 let df = refined.residuals.count - indices.count
@@ -1126,15 +1130,22 @@ public enum LinearRegression {
                 return try contrast(sums, tested: [0], cancellation: cancellation)
             }
             guard includeConstant, !tested.contains(0), indices.first == 0 else { return nil }
+            let group = Set(tested)
+            let order = sequential ? Array(indices.dropFirst()) : indices.filter { $0 != 0 && !group.contains($0) } + tested
+            let positions = order.indices.filter { group.contains(order[$0]) }
+            if tested.count > 1, let fit = try refinement([0] + order, training) {
+                // In a poorly conditioned design the centered Gram matrix
+                // can lose the entire contrast. Use the orthogonal projections.
+                let sums = SumsOfSquares(terms: Array(fit.projectionSS.dropFirst()), error: fit.errorSS,
+                                         df: fit.residuals.count - indices.count, unit: 1)
+                return try contrast(sums, tested: positions, cancellation: cancellation)
+            }
             // Translating a product's parents leaves the highest-order
             // coefficient unchanged but can change the main effects.
             if shifted, !sequential, sourceDesign.groups.contains(where: {
                 $0.predictors.count == 1 && tested.contains(where: $0.range.contains)
             }) { return nil }
-            let group = Set(tested)
-            let order = sequential ? Array(indices.dropFirst()) : indices.filter { $0 != 0 && !group.contains($0) } + tested
             guard let sums = try preciseSquares(order, training) else { return nil }
-            let positions = order.indices.filter { group.contains(order[$0]) }
             return try contrast(sums, tested: positions, cancellation: cancellation)
         }
         let sourceCenters = centers, sourceScales = scales, sourceRoots = roots
@@ -1182,6 +1193,19 @@ public enum LinearRegression {
             }
             return (fit, rhs, nil)
         }
+        func stepModel(_ indices: [Int], _ values: [Double], _ inverse: [[Double]], _ s: Double,
+                       _ refined: RegressionRefinement?) -> LinearRegressionModel {
+            var model = LinearRegressionModel(response: response.name, predictors: [], confidence: confidence,
+                                              additionalTerms: nil, explicitTerms: nil, weightColumn: nil,
+                                              yCenter: refined == nil ? yCenter : 0,
+                                              centers: refined?.centers ?? indices.map { centers[$0] },
+                                              scales: refined?.scales ?? indices.map { scales[$0] },
+                                              coefficients: coefficients(values),
+                                              inverse: inverse, s: s, critical: 0)
+            model.refinement = refined?.correction
+            model.omitsConstant = includeConstant ? nil : true
+            return model
+        }
         var finalIndices = Array(columns.indices)
         var finalTraining: [Int]?
         var selectionReport: SelectionReport?
@@ -1191,7 +1215,20 @@ public enum LinearRegression {
             let result = try select(selection, design: design, columns: columns, rhs: weightedY, total: total,
                                     weights: activeWeights, roots: roots, validation: partition, responseScale: responseScale,
                                     refinedFit: { try refinement($0, $1, $2)?.sse },
-                                    refinedSSE: { indices, training, inputs, targets, sampleTotal in
+                                     refinedErrors: { indices, training, factor, testing in
+                guard let fit = try refinement(indices, training, factor) else { return nil }
+                let model = stepModel(indices, fit.coefficients, fit.inverse, 0, fit)
+                // Score the same projection as the saved model. A fresh back
+                // substitution can lose the entire difference between two slopes.
+                return try testing.enumerated().map { pos, row in
+                    if pos.isMultiple(of: 256) { try cancellation() }
+                    let data = try encodedRow(sourceRows[row], worksheet: true)
+                    let raw = indices.map { data[$0] }
+                    let scaled = raw.indices.map { (raw[$0] - model.centers[$0]) / model.scales[$0] }
+                    let (high, low) = model.fittedParts(scaled, raw: raw)
+                    return ((y[row] - high) - low) * sourceRoots[row] * responseScale
+                }
+            }, refinedSSE: { indices, training, inputs, targets, sampleTotal in
                 try solve(indices, training, inputs, targets, total: sampleTotal).fit.sse
             }, boundary: { indices, tested, training in
                 try boundary(indices, tested, training)?.p
@@ -1199,16 +1236,8 @@ public enum LinearRegression {
                 let inputs = indices.map { index in training.map { $0.map { columns[index][$0] } } ?? columns[index] }
                 let targets = training.map { $0.map { weightedY[$0] } } ?? weightedY
                 let (fit, _, refined) = try solve(indices, training, inputs, targets, total: sampleTotal)
-                var model = LinearRegressionModel(response: response.name, predictors: [], confidence: confidence,
-                                                  additionalTerms: nil, explicitTerms: nil, weightColumn: nil,
-                                                  yCenter: refined == nil ? yCenter : 0,
-                                                  centers: refined?.centers ?? indices.map { centers[$0] },
-                                                  scales: refined?.scales ?? indices.map { scales[$0] },
-                                                  coefficients: coefficients(fit.coefficients),
-                                                  inverse: fit.inverse, s: s, critical: 0)
-                model.refinement = refined?.correction
-                model.omitsConstant = includeConstant ? nil : true
-                if !origins.isEmpty && indices.count > 1 {
+                var model = stepModel(indices, fit.coefficients, fit.inverse, s, refined)
+                if refined == nil && !origins.isEmpty && indices.count > 1 {
                     // Show the coefficients in worksheet units, including interim steps.
                     let active = Set(indices)
                     let terms = design.groups.filter { active.contains($0.range.lowerBound) }.map { group in
@@ -1278,7 +1307,7 @@ public enum LinearRegression {
             }
             if !averages.isEmpty { model.comparisonCovariateMeans = averages }
         }
-        if !origins.isEmpty { model.surfaceCoding = origins.mapValues { .init(origin: $0) } }
+        if refined == nil && !origins.isEmpty { model.surfaceCoding = origins.mapValues { .init(origin: $0) } }
         let parameters = try worksheetParameters(model, design: design, columns: columns, cancellation: cancellation)
         var partial: [Int: Double] = [:]
         var refinedBounds: [(Double,Double)]?
@@ -1291,7 +1320,8 @@ public enum LinearRegression {
             partial[i] = result?.p
             return result
         }
-        let checked = try observations(rows, y: refined == nil ? centeredY : y, roots: roots, columns: columns, model: model,
+        let observedY = refined == nil ? centeredY : finalTraining.map { $0.map { y[$0] } } ?? y
+        let checked = try observations(rows, y: observedY, roots: roots, columns: columns, model: model,
                                        residuals: residuals, refinedLeverage: refined?.leverage,
                                        pressScale: responseScale, cancellation: cancellation)
         let modelSource = factorCoding == .effects ? "Модель" : "Регрессия"
@@ -1322,8 +1352,26 @@ public enum LinearRegression {
         }
         for term in design.groups {
             let seq = contributions[term.range].reduce(0, +)
-            let ss = sequentialSS ? seq
-                : try adjustedSS(Array(term.range), coefficients: parameters.coefficients, inverse: parameters.inverse, scale: responseScale)
+            let ss: Double
+            if sequentialSS {
+                ss = seq
+            } else if let refined, term.range.count > 1 {
+                // With a nearly singular block even the Wald covariance can
+                // lose rank. Put the block last and sum its projections.
+                let last: RegressionRefinement
+                if term.range.upperBound == p {
+                    last = refined
+                } else {
+                    let order = finalIndices.indices.filter { !term.range.contains($0) } + Array(term.range)
+                    guard let reordered = try refinement(order.map { finalIndices[$0] }, finalTraining) else {
+                        throw RegressionRefinement.unreliable
+                    }
+                    last = reordered
+                }
+                ss = last.projected.suffix(term.range.count).reduce(0) { $0 + $1 * $1 }
+            } else {
+                ss = try adjustedSS(Array(term.range), coefficients: parameters.coefficients, inverse: parameters.inverse, scale: responseScale)
+            }
             let single = term.range.count == 1 && (!sequentialSS || term.range.upperBound == p)
             var row = try anovaRow(term.name, df: term.range.count, ss: ss, errorMS: mse, errorDF: errorDF,
                                    refined: single ? partial[term.range.lowerBound] : nil)
@@ -1728,7 +1776,8 @@ public enum LinearRegression {
             let margin = model.critical * se
             var lower = constant ? intercept(-margin) : estimate - margin
             var upper = constant ? intercept(margin) : estimate + margin
-            if !constant, let area = probability, abs(area - 0.05) < 5e-10, let test = try boundary(index) {
+            if !constant || refined != nil, let area = probability, abs(area - 0.05) < 5e-10,
+               let test = try boundary(index) {
                 probability = test.p
                 statistic = copysign(test.magnitude, estimate)
                 if model.critical > 0, model.confidence == 0.95, model.intervalKind == .twoSided {

@@ -276,6 +276,37 @@ final class MCPProjectAccessTests: XCTestCase {
         XCTAssertEqual(project.sessionHistory.count, 4)
     }
 
+    func testOneSamplePreviewDistinguishesAdjacentNullsWithoutPublishing() async throws {
+        let values = [Cell.number(-1), .missing, .number(0), .number(1)]
+        let column = Column(id: "C1", name: "Reading", kind: .numeric, values: values)
+        let sheet = Worksheet(id: 1, name: "T", rowCount: 4, columns: [column])
+        let project = SigmaProject(workbook: Workbook(name: "Book", sheets: [sheet]))
+        let id = UUID()
+        let access = MCPProjectAccess(projectID: id, sheetID: 1, canRun: true, canDescribe: true) {
+            (id, project)
+        } publish: { _, _ in XCTFail("Preview must not publish") }
+        var args: [String: Any] = ["projectId": id.uuidString, "sheetId": 1]
+        let snapshot = await access.call(try call("describe_project", args))
+        args["expectedRevision"] = try object(snapshot.body)["revision"]
+        args["mode"] = "preview"
+        args["method"] = "one_sample_t"
+        args["column"] = "C1"
+        let bound = 2.484137711750331
+        for (i, mu) in [bound.nextDown, bound].enumerated() {
+            args["requestId"] = "boundary-\(i)"
+            args["nullMean"] = -mu
+            let reply = await access.call(try call("run_analysis", args))
+            XCTAssertFalse(reply.isError)
+            // NSDecimalNumber.doubleValue can collapse the previous binary64
+            // neighbour onto 0.05. Check the actual numeric tokens on the wire.
+            struct Preview: Decodable { let pValue, lower: Double }
+            let result = try JSONDecoder().decode(Preview.self, from: reply.body)
+            XCTAssertEqual(result.pValue < 0.05, i == 1)
+            if i == 1 { XCTAssertEqual(result.pValue, (0.05).nextDown) }
+            XCTAssertEqual(result.lower, -bound)
+        }
+    }
+
     func testShiftedDataRetainsVariationAndSignificanceInPreview() async throws {
         let shift = Double(1 << 40)
         let values = (0..<16).map { Cell.number($0 < 9 ? shift : shift.nextUp) }

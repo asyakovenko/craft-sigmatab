@@ -69,16 +69,9 @@ public enum AssistantCapabilityComparison {
         }
         var run = report(in: sheet, reports: reports, rows: rows, charts: charts,
                          tests: [("Изменение среднего (Уэлч)", mean?.p), ("Снижение разброса (Бонетт)", bonett)], metrics: metrics)
-        let combined = raw.flatMap { $0 }
-        let edges: [Double]
-        if let automatic = HistogramAutomaticIntervals.cutpoints(for: combined) {
-            edges = automatic
-        } else {
-            let bins = try Statistics.histogram(data.flatMap { $0 })
-            edges = [bins[0].lower] + bins.map(\.upper)
-        }
+        let frequencies = try HistogramAnalysis.sharedFrequencies(raw.flatMap { $0 })
         let panels = try zip(stages, data).map { label, values in
-            MinitabProjectGraph.Histogram.Panel(label: label, bins: try Statistics.histogram(values, cutpoints: edges), fit: [])
+            MinitabProjectGraph.Histogram.Panel(label: label, bins: try frequencies(values), fit: [])
         }
         var graph = MinitabProjectGraph(title: "Распределение измерений до и после")
         graph.histograms = [.init(xAxis: "Измерение", yAxis: "Частота", panels: panels, sharedY: true)]

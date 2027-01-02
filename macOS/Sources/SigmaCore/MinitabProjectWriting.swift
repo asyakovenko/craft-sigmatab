@@ -552,9 +552,11 @@ public enum MinitabProjectWriting {
                 } ?? []
                 let grouped = run.minitabCommandLines?.contains { $0.hasPrefix("SEPARATE ") } == true
                 let cutpoints = [run.histogram[0].lower] + run.histogram.map(\.upper)
+                let manual = run.minitabCommandLines?.contains { $0.hasPrefix("CUTPOINT ") } == true
+                let match = manual ? Statistics.matchesCutpoint : HistogramAutomaticIntervals.matchesBoundary
                 let observations: Column?
                 if !grouped, !project.isOutdated(run), matches.count == 1, let candidate = matches.first,
-                   (try? Statistics.histogram(candidate.sampleNumbers, cutpoints: cutpoints)) == run.histogram {
+                   (try? Statistics.histogram(candidate.sampleNumbers, cutpoints: cutpoints, matchingBoundary: match)) == run.histogram {
                     observations = candidate
                     if record.minitabSourceColumns == nil { record.minitabSourceColumns = [candidate.id] }
                     if record.minitabCommandLines == nil { record.minitabCommandLines = ["HIST \(candidate.id)."] }

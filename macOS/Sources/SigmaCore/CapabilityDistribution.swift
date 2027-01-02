@@ -53,8 +53,25 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
     public struct Fit: Codable, Equatable, Sendable {
         public let distribution: CapabilityDistribution
         private let parameters: [Double]
+        // log(fitted scale / stored scale). A high shape can magnify the last
+        // bit of the scale into a different probability after reopening.
+        private let weibullScaleResidual: Double?
 
-        init(_ distribution: CapabilityDistribution, _ parameters: [Double]) {
+        // For a tight cluster, log(x) and the fitted location can round to
+        // the same number. Store the location relative to a sample value.
+        struct LogCenter: Codable, Equatable, Sendable {
+            let origin: Double
+            let offset: Double
+            var location: Double { log(origin) + offset }
+        }
+        let logCenter: LogCenter?
+        let locationResidual: Double?
+
+        init(_ distribution: CapabilityDistribution, _ parameters: [Double], logCenter: LogCenter? = nil,
+             locationResidual: Double? = nil, weibullScaleResidual: Double? = nil) {
+            self.locationResidual = locationResidual
+            self.logCenter = logCenter
+            self.weibullScaleResidual = weibullScaleResidual
             self.distribution = distribution
             self.parameters = parameters
         }
@@ -65,29 +82,74 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
 
         var valid: Bool {
             parameters.count == distribution.parameters.count
+                && (logCenter.map { center in
+                    guard [.lognormal, .loglogistic].contains(distribution.base), let location = self[.location],
+                          center.origin.isFinite, center.origin > 0, (0...0.125).contains(center.offset) else { return false }
+                    return abs(center.location - location) <= 2 * max(location.ulp, log(center.origin).ulp)
+                } ?? true)
+                && (locationResidual.map { low in
+                    guard [.logistic, .smallestExtreme, .largestExtreme].contains(distribution),
+                          let location = self[.location] else { return false }
+                    return low.isFinite && abs(low) <= location.ulp
+                } ?? true)
+                && (weibullScaleResidual.map { correction in
+                    guard distribution.base == .weibull, let scale = self[.scale], scale > 0 else { return false }
+                    return correction.isFinite && abs(correction) <= max(64 * Double.ulpOfOne, scale.ulp / scale)
+                } ?? true)
                 && parameters.allSatisfy(\.isFinite)
                 && self[.scale].map { $0 > 0 } == true && (self[.shape].map { $0 > 0 } ?? true)
                 && (distribution != .foldedNormal || (self[.location] ?? -.infinity) >= 0)
         }
 
+        func weibullValue(_ offset: Double, scale: Double) -> Double {
+            let z = offset + (weibullScaleResidual ?? 0)
+            if abs(z) < 0.5 { return scale.addingProduct(scale, expm1(z)) }
+            let factor = exp(z)
+            return factor.isNormal ? scale * factor : exp(log(scale) + z)
+        }
+
+        func weibullLogRatio(_ x: Double, scale: Double) -> Double {
+            TwoSampleEquivalence.Sample.logRatio(x, scale) - (weibullScaleResidual ?? 0)
+        }
+
+        private func logDistance(_ x: Double, location: Double) -> Double {
+            guard let logCenter, x.isFinite else { return log(x) - location }
+            return TwoSampleEquivalence.Sample.logRatio(x, logCenter.origin) - logCenter.offset
+        }
+
+        private func standardized(_ x: Double, location: Double, scale: Double) -> Double {
+            if distribution.base == .loglogistic { return logDistance(x, location: location) / scale }
+            if let locationResidual, (x - location).isFinite { return ((x - location) - locationResidual) / scale }
+            return ContinuousDistribution.standardize(x, location: location, scale: scale)
+        }
+
+        func locationScore(_ p: Double) -> Double {
+            switch distribution.base {
+            case .largestExtreme: return NonnormalProbabilityPlot.largestExtremeScore(p)
+            case .smallestExtreme: return NonnormalProbabilityPlot.smallestExtremeScore(p)
+            default: return NonnormalProbabilityPlot.logisticScore(p)
+            }
+        }
+
         public func tails(_ value: Double) throws -> (lower: Double, upper: Double) {
-            guard let scale = self[.scale], scale > 0 else { throw Statistics.rangeError }
+            guard let scale = self[.scale], scale > 0, scale.isFinite, !value.isNaN else { throw Statistics.rangeError }
             let x = value - (self[.threshold] ?? 0)
             let location = self[.location] ?? 0, shape = self[.shape] ?? 1
             switch distribution.base {
             case .weibull, .exponential, .smallestExtreme:
-                let power = distribution.base == .smallestExtreme ? exp(ContinuousDistribution.standardize(x, location: location, scale: scale))
-                    : x <= 0 ? 0 : exp(shape * (log(x) - log(scale)))
+                if x == .infinity { return (1, 0) }
+                let power = distribution.base == .smallestExtreme ? exp(standardized(x, location: location, scale: scale))
+                    : x <= 0 ? 0 : exp(shape * weibullLogRatio(x, scale: scale))
                 return (-expm1(-power), exp(-power))
             case .largestExtreme:
-                let power = exp(-ContinuousDistribution.standardize(x, location: location, scale: scale))
+                let power = exp(-standardized(x, location: location, scale: scale))
                 return (exp(-power), -expm1(-power))
             case .gamma:
                 if x <= 0 { return (0, 1) }
                 return try ChiSquare.gammaTails(x / scale, shape: shape)
             case .lognormal:
                 if x <= 0 { return (0, 1) }
-                let z = (log(x) - location) / scale / sqrt(2)
+                let z = logDistance(x, location: location) / scale / sqrt(2)
                 return (erfc(-z) / 2, erfc(z) / 2)
             case .foldedNormal:
                 if x <= 0 { return (0, 1) }
@@ -96,10 +158,39 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
                 return (max(0, lower), min(1, (erfc(left) + erfc(right)) / 2))
             default:
                 if distribution.base == .loglogistic, x <= 0 { return (0, 1) }
-                let y = distribution.base == .loglogistic ? log(x) : x
-                let z = (y - location) / scale
+                let z = standardized(x, location: location, scale: scale)
                 return (1 / (1 + exp(-z)), 1 / (1 + exp(z)))
             }
+        }
+
+        // Recover an underflowed tail before converting the probability to Z.
+        // A true zero outside the support has no finite normal equivalent.
+        func logTail(_ value: Double, lower: Bool) -> Double? {
+            guard let pair = try? tails(value), let scale = self[.scale] else { return nil }
+            let p = lower ? pair.lower : pair.upper
+            if p >= Double.leastNormalMagnitude { return log(p) }
+            let x = value - (self[.threshold] ?? 0)
+            let location = self[.location] ?? 0
+            if distribution.strictlyPositive && x <= 0 { return -.infinity }
+            let logPower: Double
+            switch distribution.base {
+            case .lognormal:
+                let z = logDistance(x, location: location) / scale
+                return Statistics.logNormalCDF(lower ? z : -z)
+            case .logistic, .loglogistic:
+                let z = standardized(x, location: location, scale: scale)
+                return lower ? z : -z
+            case .largestExtreme, .smallestExtreme:
+                let z = standardized(x, location: location, scale: scale)
+                logPower = distribution.base == .largestExtreme ? -z : z
+            case .exponential, .weibull:
+                guard x > 0 else { return -.infinity }
+                logPower = (self[.shape] ?? 1) * weibullLogRatio(x, scale: scale)
+            default:
+                return p > 0 ? log(p) : nil
+            }
+            // At this scale log(1 - exp(-power)) and log(power) agree.
+            return lower == (distribution.base == .largestExtreme) ? -exp(logPower) : logPower
         }
 
         public func quantile(_ p: Double) throws -> Double {
@@ -112,6 +203,9 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
             if p == 1 { return .infinity }
             switch distribution.base {
             case .weibull, .exponential:
+                if weibullScaleResidual != nil {
+                    return threshold + weibullValue(log(-log1p(-p)) / shape, scale: scale)
+                }
                 return threshold + scale * pow(-log1p(-p), 1 / shape)
             case .gamma:
                 if shape == 1 { return threshold.addingProduct(-scale, log1p(-p)) }
@@ -129,11 +223,17 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
                     if try belowQuantile(Double(bitPattern: middle)) { low = middle } else { high = middle }
                 }
                 return threshold.addingProduct(scale, Double(bitPattern: high))
-            case .lognormal: return threshold + exp(location + scale * Statistics.normalQuantile(p))
-            case .largestExtreme: return location.addingProduct(-scale, log(-log(p)))
-            case .smallestExtreme: return location.addingProduct(scale, log(-log1p(-p)))
-            case .logistic: return location + scale * (log(p) - log1p(-p))
-            case .loglogistic: return threshold + exp(location + scale * (log(p) - log1p(-p)))
+            case .lognormal, .loglogistic:
+                let shift = scale * (distribution.base == .lognormal ? Statistics.normalQuantile(p) : locationScore(p))
+                if let logCenter, abs(logCenter.offset + shift) < 0.5 {
+                    let x = logCenter.origin
+                    return threshold + x.addingProduct(x, expm1(logCenter.offset + shift))
+                }
+                return threshold + exp(location + shift)
+            case .largestExtreme, .smallestExtreme, .logistic:
+                let score = locationScore(p)
+                if let locationResidual { return location + locationResidual.addingProduct(scale, score) }
+                return location.addingProduct(scale, score)
             default:
                 var low = 0.0, high = max(scale, location + scale, shape * scale)
                 while high.isFinite, try tails(threshold + high).lower < p { high *= 2 }
@@ -147,22 +247,23 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
         }
 
         func logDensity(_ value: Double) -> Double {
-            guard let scale = self[.scale], scale > 0, value.isFinite else { return -.infinity }
+            guard let scale = self[.scale], scale > 0, scale.isFinite, value.isFinite else { return -.infinity }
             let x = value - (self[.threshold] ?? 0)
             let location = self[.location] ?? 0, shape = self[.shape] ?? 1
             if distribution.strictlyPositive && x <= 0 { return -.infinity }
             let logScale = log(scale)
             switch distribution.base {
             case .weibull:
-                let z = log(x) - logScale
-                return log(shape) - logScale + (shape - 1) * z - exp(shape * z)
+                guard x.isFinite else { return -.infinity }
+                let z = weibullLogRatio(x, scale: scale)
+                return log(shape) - logScale - (weibullScaleResidual ?? 0) + (shape - 1) * z - exp(shape * z)
             case .exponential: return x < 0 ? -.infinity : -logScale - x / scale
             case .gamma: return (shape - 1) * (log(x) - logScale) - x / scale - lgamma(shape) - logScale
             case .lognormal:
-                let z = (log(x) - location) / scale
+                let z = logDistance(x, location: location) / scale
                 return -0.5 * (log(2 * Double.pi) + z * z) - logScale - log(x)
             case .largestExtreme, .smallestExtreme:
-                let z = ContinuousDistribution.standardize(x, location: location, scale: scale) * (distribution.base == .largestExtreme ? -1 : 1)
+                let z = standardized(x, location: location, scale: scale) * (distribution.base == .largestExtreme ? -1 : 1)
                 guard z.isFinite else { return -.infinity }
                 return z - exp(z) - logScale
             case .foldedNormal:
@@ -170,9 +271,8 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
                 let z = (x - location) / scale
                 return -0.5 * (log(2 * Double.pi) + z * z) - logScale + log1p(exp(-2 * (x / scale) * (location / scale)))
             default:
-                let y = distribution.base == .loglogistic ? log(x) : x
-                let z = abs((y - location) / scale)
-                return -z - 2 * log1p(exp(-z)) - logScale - (distribution.base == .loglogistic ? y : 0)
+                let z = abs(standardized(x, location: location, scale: scale))
+                return -z - 2 * log1p(exp(-z)) - logScale - (distribution.base == .loglogistic ? log(x) : 0)
             }
         }
 
@@ -194,10 +294,24 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
             guard supports(minimum - offset) else { throw error }
             let data = offset == 0 ? values : values.map { $0 - offset }
             let k: [Double]
+            var residual: Double?
+            var logCenter: Fit.LogCenter?
+            var locationResidual: Double?
+            func shiftedLocation(_ origin: Double, _ offset: Double) -> Double {
+                let (location, low) = Statistics.sumParts([origin, offset])
+                if low != 0 { locationResidual = low }
+                return location
+            }
             switch base {
             case .weibull:
                 let result = try ControlCharts.fitEventTime(data, shape: fixed, scale: nil)
                 k = [result.shape, result.scale]
+                if result.shape > 1, let peak = data.max() {
+                    let powers = data.map { exp(result.shape * TwoSampleEquivalence.Sample.logRatio($0, peak)) }
+                    let offset = log(try Statistics.center(powers)) / result.shape
+                    let correction = offset - TwoSampleEquivalence.Sample.logRatio(result.scale, peak)
+                    if correction != 0 { residual = correction }
+                }
             case .gamma:
                 let mean = try Statistics.center(data)
                 let gap = log(mean) - (try Statistics.center(data.map(log)))
@@ -206,11 +320,31 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
                 k = [shape, mean / shape]
             case .exponential:
                 k = [try fixed ?? Statistics.center(data)]
-            case .lognormal:
-                let logs = data.map(log)
-                let location = try Statistics.center(logs)
-                let scale = try fixed ?? sqrt(Statistics.sampleVariance(logs, center: location) * (1 - 1 / Double(logs.count)))
-                k = [location, scale]
+            case .lognormal, .loglogistic:
+                let origin = minimum - offset
+                if maximum - minimum <= origin / 8 {
+                    let logs = data.map { TwoSampleEquivalence.Sample.logRatio($0, origin) }
+                    let mean: Double, scale: Double
+                    if base == .loglogistic {
+                        let fit = try Self.logistic(logs, fixed: fixed, cancellation: cancellation)
+                        (mean, scale) = (fit[0], fit[1])
+                    } else {
+                        let sample = try Statistics.sampleCenter(logs)
+                        mean = sample.mean
+                        scale = try fixed ?? (Statistics.sampleDeviation(logs, center: mean, residual: sample.residual)
+                                              * sqrt(1 - 1 / Double(logs.count)))
+                    }
+                    let center = Fit.LogCenter(origin: origin, offset: mean)
+                    logCenter = center
+                    k = [center.location, scale]
+                } else if base == .loglogistic {
+                    k = try Self.logistic(data.map(log), fixed: fixed, cancellation: cancellation)
+                } else {
+                    let logs = data.map(log)
+                    let location = try Statistics.center(logs)
+                    let scale = try fixed ?? sqrt(Statistics.sampleVariance(logs, center: location) * (1 - 1 / Double(logs.count)))
+                    k = [location, scale]
+                }
             case .largestExtreme, .smallestExtreme:
                 let sign = base == .largestExtreme ? -1.0 : 1.0
                 let width = maximum - minimum
@@ -219,14 +353,17 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
                 guard (width > 0 || fixed != nil), unit.isFinite else { throw error }
                 let transformed = data.map { exp((sign * $0 - anchor) / unit) }
                 let result = try ControlCharts.fitEventTime(transformed, shape: fixed.map { unit / $0 }, scale: nil)
-                k = [sign * (anchor + unit * log(result.scale)), unit / result.shape]
+                k = [shiftedLocation(sign * anchor, sign * unit * log(result.scale)), unit / result.shape]
             case .foldedNormal:
                 k = try Self.foldedNormal(data, fixed: fixed, cancellation: cancellation)
             default:
-                let input = base == .loglogistic ? data.map(log) : data
-                k = try Self.logistic(input, fixed: fixed, cancellation: cancellation)
+                let origin = Statistics.origin(minimum: minimum, maximum: maximum)
+                let input = origin == 0 ? data : data.map { $0 - origin }
+                let fit = try Self.logistic(input, fixed: fixed, cancellation: cancellation)
+                k = [shiftedLocation(origin, fit[0]), fit[1]]
             }
-            let fit = Fit(self, shifted ? k + [offset] : k)
+            let fit = Fit(self, shifted ? k + [offset] : k, logCenter: logCenter,
+                          locationResidual: locationResidual, weibullScaleResidual: residual)
             guard fit.valid else { throw error }
             return fit
         }
@@ -320,17 +457,21 @@ public enum CapabilityDistribution: String, CaseIterable, Codable, Sendable {
             return center
         }
         if let fixed { return [location(fixed), fixed] }
-        let initial = sqrt(try Statistics.sampleVariance(data, center: average)) * sqrt(3) / .pi
-        guard initial > 0 else { throw Statistics.rangeError }
-        let logScale = try minimize(log(initial) - 5, log(initial) + 5) { candidate in
+        // Solve the scale score directly. Adjacent log likelihoods can
+        // round to the same value long before the fitted scale is accurate.
+        var low = 0.0, high = maximum - minimum
+        guard high > 0, high.isFinite else { throw Statistics.rangeError }
+        for _ in 0..<90 where low.nextUp < high {
             try cancellation()
-            let scale = exp(candidate), center = location(scale)
-            return candidate + data.reduce(0) { sum, x in
-                let z = abs((x - center) / scale)
-                return sum + z + 2 * log1p(exp(-z))
-            } / Double(data.count)
+            let scale = low + (high - low) / 2
+            let center = location(scale)
+            let score = data.reduce(0.0) { sum, x in
+                let z = (x - center) / scale
+                return sum + z * tanh(z / 2)
+            }
+            if score > Double(data.count) { low = scale } else { high = scale }
         }
-        return [location(exp(logScale)), exp(logScale)]
+        return [location(high), high]
     }
 
     private static func foldedNormal(_ data: [Double], fixed: Double?, cancellation: () throws -> Void) throws -> [Double] {

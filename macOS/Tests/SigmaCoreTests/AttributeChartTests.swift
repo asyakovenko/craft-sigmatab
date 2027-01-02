@@ -67,6 +67,99 @@ final class AttributeChartTests: XCTestCase {
         }
     }
 
+    func testAttributeRunsUseCountsBeforeRoundingRates() throws {
+        // k/(3k+1) is strictly increasing, including when two points plot together.
+        let counts = (0..<30).map { Double(100_000_000 + $0) }
+        let sizes = counts.map { 3 * $0 + 1 }
+        XCTAssertEqual(counts[0] / sizes[0], counts[1] / sizes[1])
+        for kind in [ControlChartKind.p, .u, .np, .laneyP, .laneyU] {
+            let chart = try ControlCharts.attributes(kind, counts: counts, sizes: sizes, options: .init(tests: [1, 2, 3]))
+            func indices(_ test: Int) -> [Int] {
+                chart.series.points.filter { $0.tests.contains(test) }.map(\.index)
+            }
+            XCTAssertEqual(indices(2), Array(9...15) + Array(24...30), kind.rawValue)
+            XCTAssertEqual(indices(3), Array(6...30), kind.rawValue)
+            if kind.isLaney {
+                XCTAssertEqual(indices(1), Array(1...12) + Array(19...30), kind.rawValue)
+                let point = chart.series.points[11]
+                XCTAssertEqual(point.value, point.limits?.lower)
+                let larger = (0..<30).map { 0x1p30 + Double($0) }
+                let narrow = try ControlCharts.attributes(kind, counts: larger, sizes: larger.map { 3 * $0 + 1 })
+                for limits in narrow.series.points.compactMap(\.limits) {
+                    XCTAssertEqual(limits.lower, limits.center)
+                    XCTAssertEqual(limits.upper, limits.center)
+                }
+            }
+        }
+        let alternating = (0..<14).map { counts[$0 % 2] }
+        let result = try ControlCharts.attributes(.p, counts: alternating, sizes: alternating.map { 3 * $0 + 1 },
+                                                  options: .init(tests: [4]))
+        XCTAssertEqual(result.series.signals.map(\.index), [14])
+    }
+
+    func testRuleOneUsesNominalSizeAndHistoricalLaneySigmaBeforeRounding() throws {
+        for (verb, m, rate, a, b) in [("PCHART", 81.0, 0.5, 27.0, 54.0),
+                                      ("UCHART", 200, 0.125, 10, 40),
+                                      ("PPRI", 81, 0.5, 27, 54),
+                                      ("UPRI", 30.25, 4, 88, 154)] {
+            let counts = [2*a-1, 2*a, 2*a+1, 2*b-1, 2*b, 2*b+1]
+            let col = Column(id: "C1", name: "Counts", kind: .numeric, values: counts.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "Study", rowCount: counts.count, columns: [col])
+            let parameter = verb.hasPrefix("P") ? "P" : "MU"
+            let laney = verb.hasSuffix("PRI")
+            for step in [-1, 0, 1] {
+                let r = laney ? rate : step < 0 ? rate.nextDown : step > 0 ? rate.nextUp : rate
+                let z = step < 0 ? 1.0.nextDown : step > 0 ? 1.0.nextUp : 1
+                let sigma = laney ? "ZSIGMA \(z);\n" : ""
+                let script = "\(verb) C1 \(2*m);\n\(parameter) \(r);\n\(sigma)SUBGROUP \(m);\nTEST 1."
+                let result = try SessionCommands.execute(script, workbook: Workbook(name: sheet.name, sheets: [sheet]),
+                                                         sheetID: 1)
+                XCTAssertNil(result.issue)
+                let chart = try XCTUnwrap(result.reports.first?.controlCharts?.first)
+                XCTAssertEqual(chart.points.first?.exposure, 2*m)
+                let expected = step < 0 ? (laney ? [1,2,5,6] : [1,5,6]) : step > 0 && !laney ? [1,2,6] : [1,6]
+                XCTAssertEqual(chart.signals.map(\.index), expected, script)
+            }
+        }
+    }
+
+    func testHistoricalAttributeSignalsBeforeRoundingOnReopen() throws {
+        for (kind, n, rate, low, high) in [(ControlChartKind.p, 81.0, 0.5, 27.0, 54.0),
+                                           (.np, 448, 0.875, 371, 413), (.c, 1, 25, 10, 40),
+                                           (.u, 30.25, 4, 88, 154)] {
+            let counts: [Double?] = [low-1, low, low+1, nil, high-1, high, high+1]
+            let data = counts.map { $0.map(Cell.number) ?? .missing }
+            let col = Column(id: "C1", name: "Counts", kind: .numeric, values: data)
+            let sheet = Worksheet(id: 1, name: "Bounds", rowCount: counts.count, columns: [col])
+            let command = try XCTUnwrap(kind.attributeCommand) + (kind == .c ? " C1" : " C1 \(n)")
+            let parameter = kind == .p || kind == .np ? "P" : "MU"
+            for (p, ids) in [(rate.nextDown, [1,6,7]), (rate, [1,7]), (rate.nextUp, [1,2,7])] {
+                let output = try SessionCommands.execute("\(command);\n\(parameter) \(p);\nTEST 1.",
+                                                         workbook: Workbook(name: sheet.name, sheets: [sheet]), sheetID: 1)
+                XCTAssertNil(output.issue, command)
+                let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+                let restored = try SigmaProject.decode(project.encode())
+                XCTAssertEqual(restored, project)
+                let chart = try XCTUnwrap(restored.runs.first?.controlCharts?.first)
+                XCTAssertEqual(chart.signals.map(\.index), ids, "\(kind) at \(p)")
+                XCTAssertNil(chart.points[3].value)
+            }
+        }
+    }
+
+    func testAttributeSignalsUseFittedRateIncludingSmallRemainders() throws {
+        let n = 0x1p53 - 16.0
+        for kind in [ControlChartKind.p, .np] {
+            for step in [-1.0, 0, 1] {
+                let counts: [Double?] = [370, 371, 372, nil, 412, 413, 414, n * 0.875 + step]
+                let sizes: [Double?] = [448, 448, 448, 448, 448, 448, 448, n]
+                let result = try ControlCharts.attributes(kind, counts: counts, sizes: sizes)
+                let ids = step < 0 ? [1,6,7] : step > 0 ? [1,2,7] : [1,7]
+                XCTAssertEqual(result.series.signals.map(\.index), ids)
+            }
+        }
+    }
+
     func testRuleOneDoesNotFlagExactIntegerControlLimits() throws {
         // Symmetric counts fix the estimated center. Both three-sigma limits
         // fall on the count grid. Only the two exterior neighbours signal.

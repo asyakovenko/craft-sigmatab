@@ -247,6 +247,46 @@ public struct Column: Codable, Equatable, Identifiable, Sendable {
     }
     public var numbers: [Double?] { values.map(\.number) }
     public var sampleNumbers: [Double?] { values.prefix(dataRowCount).map(\.number) }
+    // A row belongs to the pair if either column has data there, including
+    // an explicitly stored missing value. Ignore spare worksheet capacity.
+    public func pairedSampleNumbers(with other: Column) -> ([Double?], [Double?]) {
+        let count = max(dataRowCount, other.dataRowCount)
+        return (values.prefix(count).map(\.number), other.values.prefix(count).map(\.number))
+    }
+
+    // With two groups the first label defines the sign of a difference or
+    // the numerator of a ratio. Keep the worksheet order for manual selection
+    // among more than two groups.
+    public var testGroupLevels: [Cell] {
+        var seen = Set<Cell>()
+        let levels = values.filter { $0 != .missing && $0 != .text("") && seen.insert($0).inserted }
+        guard levels.count == 2 else { return levels }
+        guard let first = levelOrder?.first(where: seen.contains) else {
+            return levels.sorted(by: Cell.levelPrecedes)
+        }
+        return first == levels[0] ? levels : [levels[1], levels[0]]
+    }
+
+    func testSamples(groupedBy factor: Column, cancellation: () throws -> Void) throws
+        -> [(level: Cell, values: [Double?])] {
+        guard kind == .numeric, id != factor.id, values.count == factor.values.count else {
+            throw SigmaError.invalid("Выберите числовой отклик и отдельный столбец групп такой же длины.")
+        }
+        let levels = factor.testGroupLevels
+        guard levels.count == 2 else { throw SigmaError.invalid("Столбец групп должен содержать две группы.") }
+        guard levels.allSatisfy({ $0.number?.isFinite ?? true }) else { throw Statistics.rangeError }
+        var first: [Double?] = [], second: [Double?] = []
+        for (index, level) in factor.values.enumerated() {
+            if index.isMultiple(of: 1024) { try cancellation() }
+            if level == .missing || level == .text("") { continue }
+            let cell = values[index]
+            guard cell == .missing || cell.number?.isFinite == true else { throw Statistics.rangeError }
+            if level == levels[0] { first.append(cell.number) }
+            else { second.append(cell.number) }
+        }
+        return [(levels[0], first), (levels[1], second)]
+    }
+
     public internal(set) var storedRowCount: Int?
 
     public var dataRowCount: Int {
@@ -294,6 +334,7 @@ public struct Worksheet: Codable, Equatable, Identifiable, Sendable {
         var compatibleRevision: UUID?
         // Craft-only dialog state. The original OAAnalysis document remains available for export.
         var localAnalysis: Data? = nil
+        var localRevision: UUID? = nil
         var residualOrderID: String? = nil
         var groupingIDs: [String]? = nil
         var columnIDs: [String]? = nil

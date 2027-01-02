@@ -2,6 +2,48 @@ import XCTest
 @testable import SigmaCore
 
 final class DistributionIdentificationTests: XCTestCase {
+    func testCloseObservationsKeepNormalityDecisionAfterBoxCoxAndJohnson() throws {
+        for x in [10.0, 1e12, 1e-12] {
+            let offsets = [-3, -2, -1, -1, 0, 0, 1, 1, 2, 3, 4, 0]
+            let data = offsets.map { x + Double($0) * x.ulp }
+            let column = Column(id: "C1", name: "X", kind: .numeric, values: data.map(Cell.number))
+            let sheet = Worksheet(id: 1, name: "Process", rowCount: data.count, columns: [column])
+            let workbook = Workbook(name: sheet.name, sheets: [sheet])
+            let commands = ["DCAPA C1 3;\nBOXCOX 0;\nSTORE C2.", "DCAPA C1 3;\nBOXCOX -1;\nSTORE C2.",
+                            "ATCAPA C1 3;\nBOXCOX 0;\nUSPEC \(1.25*x).",
+                            "ATCAPA C1 3;\nJOHNSON 2 0 1 0;\nUSPEC \(1.25*x)."]
+            for command in commands {
+                let output = try SessionCommands.execute(command, workbook: workbook, sheetID: 1)
+                let detail = "\(command), x=\(x)"
+                XCTAssertNil(output.issue, detail)
+                guard output.issue == nil else { continue }
+                let project = SigmaProject(workbook: output.workbook, runs: output.reports)
+                let saved = try SigmaProject.decode(project.encode())
+                XCTAssertEqual(saved, project)
+                let report = try XCTUnwrap(saved.runs.first)
+                let test: (Double, Double)
+                if let dc = report.distributionIdentification {
+                    guard case .normal(let plot) = dc.candidates.first?.fit else {
+                        XCTFail("Missing transformed plot for \(detail)")
+                        continue
+                    }
+                    let negative = command.contains("BOXCOX -1")
+                    let expected = data.map { negative ? pow($0, -1) : log($0) }
+                    XCTAssertEqual(saved.workbook.sheets[0].columns[1].sampleNumbers.compactMap { $0 }, expected)
+                    XCTAssertEqual(plot.mean, negative ? 1 / x : log(x), accuracy: 3 * plot.mean.ulp, detail)
+                    test = (plot.test.statistic, plot.test.pValue)
+                } else {
+                    let chosen = try XCTUnwrap(report.automatedCapability?.selection)
+                    XCTAssertTrue(chosen.meets(0.05), detail)
+                    test = (try XCTUnwrap(chosen.statistic), try XCTUnwrap(chosen.pValue))
+                }
+                // Independent normal CDF sum on the standardized offsets.
+                XCTAssertEqual(test.0, 0.1899781811332133, accuracy: 1e-12, detail)
+                XCTAssertEqual(test.1, 0.8734340945685477, accuracy: 1e-12, detail)
+            }
+        }
+    }
+
     func testPublishedCalciumFitsAndStoredResults() throws {
         let folder = ProcessInfo.processInfo.environment["MINITAB_DCAPA_SAMPLES"]
             ?? NSHomeDirectory() + "/Documents/REA/Minitab-22/20261125-analysis-components/individual-distribution-identification"

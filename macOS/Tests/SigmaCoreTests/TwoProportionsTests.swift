@@ -3,6 +3,23 @@ import XCTest
 @testable import SigmaCore
 
 final class TwoProportionsTests: XCTestCase {
+    func testNonzeroDifferenceUsesUnroundedScoreAtFivePercent() throws {
+        let a = TwoProportions.Sample(label: "A", trials: 10, events: 2)
+        let b = TwoProportions.Sample(label: "B", trials: 10, events: 3)
+        let limit = 0.2770065998967162
+        for difference in [limit.nextDown, limit, limit.nextUp] {
+            for reverse in [false, true] {
+                var options = TwoProportions.Options()
+                options.difference = reverse ? -difference : difference
+                let result = try TwoProportions.test(reverse ? .summary(b,a) : .summary(a,b), options: options)
+                XCTAssertEqual(try XCTUnwrap(result.p) < 0.05, difference >= limit)
+                XCTAssertNil(result.fisherP)
+                options.pooled = true
+                XCTAssertThrowsError(try TwoProportions.test(.summary(a,b), options: options))
+            }
+        }
+    }
+
     func testNormalTailsRoundOnceAtTheSmallestDouble() throws {
         for (x,n,y,m) in [(1,1,1,39), (1,39,1,1), (0,1,38,39), (38,39,0,1)] {
             let a = TwoProportions.Sample(label: "A", trials: n, events: x)

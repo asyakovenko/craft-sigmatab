@@ -68,8 +68,11 @@ enum ResultDocumentExport {
                 blocks.append(contentsOf: try ResultGraphExport.pages(ResultGraphExport.twoVarianceSummary(summary)).map(ResultRTF.Block.image))
                 func rows(_ intervals: [TwoVarianceSummary.Interval]) -> [[String]] {
                     intervals.map { item in
-                        [item.label, Cell.number(item.estimate).text, item.lower.map { Cell.number($0).text } ?? "—",
-                         item.upper.map { Cell.number($0).text } ?? "—", item.p.map { Cell.number($0).text } ?? "—"]
+                        func bound(_ x: Double) -> String {
+                            item.label == "F-тест" ? AnalysisMetric.reportText(x, precise: true) : Cell.number(x).text
+                        }
+                        return [item.label, Cell.number(item.estimate).text, item.lower.map(bound) ?? "—",
+                                item.upper.map(bound) ?? "—", item.p.map(summary.probabilityText) ?? "—"]
                     }
                 }
                 blocks.append(.text("Интервалы отношения"))
@@ -146,14 +149,9 @@ enum ResultDocumentExport {
             case .normalityPlot(let result): blocks.append(.image(try ResultGraphExport.normality(result)))
             case .tTestPlots(let plots): blocks.append(.image(try ResultGraphExport.tTest(plots)))
             case .metrics(let metrics):
-                blocks.append(.table(metrics.map { metric in
-                    let value = metric.value != 0 && abs(metric.value) < 0.001
-                        ? metric.value.formatted(.number.notation(.scientific).precision(.significantDigits(1...8)))
-                        : metric.value.formatted(.number.precision(.significantDigits(1...10)))
-                    return [metric.name, value]
-                }))
+                blocks.append(.table(metrics.map { [$0.name, $0.reportText] }))
             case .stemTable(let table): blocks.append(contentsOf: try ResultTableExport.blocks(for: table, wrapsStemLeaves: true))
-            case .table(let table): blocks.append(contentsOf: try ResultTableExport.blocks(for: table))
+            case .table(let table): blocks.append(contentsOf: try ResultTableExport.blocks(for: run.inferenceDisplayTable(table)))
             case .displayedTable(let table): blocks.append(contentsOf: try ResultTableExport.blocks(for: table, missing: "*"))
             case .triangularTable(let table): blocks.append(contentsOf: try ResultTableExport.blocks(for: table, hidesUpperTriangle: true))
             }

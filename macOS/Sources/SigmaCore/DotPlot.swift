@@ -385,7 +385,10 @@ public struct DotPlot {
         var rowCells: [Cell] = []
         let matchesBoundary: (Double, Double) -> Bool = { value, edge in
             if date == .time || date == .dateTime { return abs(value - edge) <= 2 * max(value.ulp, edge.ulp) }
-            return HistogramAutomaticIntervals.matchesBoundary(value, edge)
+            switch options.bins {
+            case .cutpoints, .midpoints: return Statistics.matchesCutpoint(value, edge)
+            case .automatic, .intervals: return HistogramAutomaticIntervals.matchesBoundary(value, edge)
+            }
         }
         for (index, group) in groups.enumerated() {
             try cancellation()

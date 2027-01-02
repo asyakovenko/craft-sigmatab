@@ -177,13 +177,23 @@ public enum AssistantMonitoringCharts {
             // The plotted coordinates can be indistinguishable after rounding.
             // Keep the decisions made on the original measurements.
             if source.kind == .mean || (source.kind == .individuals && !fixed) { return source }
+            if !fixed, case .counts = input { return source }
             let limits = fixed ? settings.limits[index] : nil
             let tests = index == 0 ? [1, 2] : [1]
             let samples = source.points.map { point in
                 let bounds = point.value == nil ? nil : limits ?? point.limits
                 let sd = bounds.map { ($0.upper - $0.center) / 3 } ?? 0
-                return ControlCharts.Sample(value: point.value, label: point.label, size: point.size,
-                                            exposure: point.exposure, limits: bounds, sd: sd)
+                var sample = ControlCharts.Sample(value: point.value, label: point.label, size: point.size,
+                                                  exposure: point.exposure, limits: bounds, sd: sd)
+                if case .counts(let counts, _) = input, let limits, let n = point.exposure,
+                   let count = counts.values[point.index - 1].number {
+                    // FCLIMITS supplies rates. Compare k with n*limit in one
+                    // rounding, without first rounding the observed ratio.
+                    sample.ruleOne = count.addingProduct(-n, limits.lower) < 0 || count.addingProduct(-n, limits.upper) > 0
+                    let gap = count.addingProduct(-n, limits.center)
+                    sample.sideOfCenter = gap > 0 ? 1 : (gap < 0 ? -1 : 0)
+                }
+                return sample
             }
             var chart = ControlCharts.series(source.kind, samples, tests: tests)
             chart.axisLabel = source.axisLabel

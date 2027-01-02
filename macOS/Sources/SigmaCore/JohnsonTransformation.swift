@@ -126,7 +126,9 @@ public enum JohnsonTransformation {
         let sorted = try Statistics.observations(layout.data).sorted()
         let search = try search(sorted, criterion: criterion, cancellation: cancellation)
         let transformed = try search.best.map { best in
-            try NormalProbabilityPlot.fit(sorted: sorted.map(best.parameters.transformed), test: best.test)
+            let sample = try NormalCapability.probabilitySample(sorted, johnson: best.parameters)
+            return try NormalProbabilityPlot.fit(sorted: sample.values, test: best.test, displayOrigin: sample.origin,
+                                                 cancellation: cancellation)
         }
         let result = Result(inputs: columns.map(\.name), inputIDs: columns.map(\.id),
                             count: sorted.count, missing: layout.data.count - sorted.count,
@@ -152,7 +154,8 @@ public enum JohnsonTransformation {
             guard let parameters = parameters(for: z, sorted: sorted),
                   parameters.transformed(sorted[0]).isFinite, parameters.transformed(sorted[sorted.count - 1]).isFinite
             else { continue }
-            let test = try NormalProbabilityPlot.evaluate(sorted: sorted.map(parameters.transformed), cancellation: cancellation)
+            let sample = try NormalCapability.probabilitySample(sorted, johnson: parameters)
+            let test = try NormalProbabilityPlot.evaluate(sorted: sample.values, cancellation: cancellation)
             candidates.append(Candidate(z: z, family: parameters.family, pValue: test.pValue))
             if test.pValue > criterion, test.pValue > (best?.test.pValue ?? 0) {
                 best = Selection(z: z, parameters: parameters, test: test)

@@ -81,16 +81,9 @@ public enum AssistantGraphicalAnalysis {
             guard (1...32).contains(samples.count), samples.reduce(0, { $0 + $1.1.count }) <= WorkbookReading.maxCells else {
                 throw SigmaError.invalid("Для гистограммы нужны заполненные данные и не более 32 панелей.")
             }
-            let combined = samples.flatMap { $0.1 }
-            let edges: [Double]
-            if let automatic = HistogramAutomaticIntervals.cutpoints(for: combined) {
-                edges = automatic
-            } else {
-                let bins = try Statistics.histogram(combined.map(Optional.some))
-                edges = [bins[0].lower] + bins.map(\.upper)
-            }
+            let frequencies = try HistogramAnalysis.sharedFrequencies(samples.flatMap { $0.1 })
             let panels = try samples.map { label, values in
-                let bins = try Statistics.histogram(values.map(Optional.some), cutpoints: edges)
+                let bins = try frequencies(values.map(Optional.some))
                 let curve = try options.normalCurve ? normalCurve(values, bins: bins) : []
                 return MinitabProjectGraph.Histogram.Panel(label: label, bins: bins, fit: curve)
             }

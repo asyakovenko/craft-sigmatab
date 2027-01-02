@@ -16,21 +16,64 @@ public enum OneSampleEquivalence {
         case method = "TMETHOD", descriptive = "TDSTATISTICS", difference = "TDMEAN", test = "TTEST"
     }
 
+    // TOST accepts equality. Keep a tail strictly above alpha on that
+    // side even when rounding to binary64 would produce alpha itself.
+    static func differenceTail(_ statistic: Double, lower: Bool, df: Double, alpha: Double,
+                               distance: Double, residual: Double, limit: Double, error: Double,
+                               critical: Double, interval: inout (Double, Double)?,
+                               moments: (Double) throws -> (Decimal, Decimal?)) throws -> Double {
+        let p = try StudentT.survival(lower ? statistic : -statistic, df: df)
+        guard abs(p - alpha) <= 1e-8 * alpha, statistic != 0,
+              let level = Decimal(string: String(alpha), locale: Locale(identifier: "en_US_POSIX")) else { return p }
+        let unit = error.binade
+        let delta = NormalCapability.distance(distance, limit, residual)
+        let high = delta.high / unit, low = delta.low / unit
+        guard high.isFinite, low.isFinite else { throw Statistics.rangeError }
+        let (variance, pairDistance) = try moments(unit)
+        let difference = pairDistance ?? ((EqualVariances.decimal(high) + EqualVariances.decimal(low)) * Decimal(delta.shift == 0 ? 1 : 4))
+        let se = Statistics.decimalRoot(variance)
+        guard se > 0 else { throw Statistics.rangeError }
+        if difference == 0 { return 0.5 }
+        let area = try EqualVariances.tBoundary(abs(difference) / se, df: Decimal(df)).area / 2
+        let tail = lower == (difference > 0) ? area : 1 - area
+        guard let rounded = Double(tail.description), (0...1).contains(rounded) else { throw Statistics.rangeError }
+        // Use the same centered moments for the interval as for the near-threshold
+        // tail. The bound is the origin of the contrast, not a clamp on the result.
+        let origin = limit / unit
+        if critical > 0, abs(origin) <= 1e36 {
+            let margin = try Statistics.refinedTMargin(critical, error: se, df: Decimal(df), area: 2 * level)
+            let center = EqualVariances.decimal(origin) + difference
+            guard let lo = Double((center - margin).description), let hi = Double((center + margin).description) else { throw Statistics.rangeError }
+            interval = (lo * unit, hi * unit)
+        }
+        return rounded == alpha && tail > level ? alpha.nextUp : rounded
+    }
+
+    static func squares(_ values: [Double], count: Int, deviation: Double, unit: Double) throws -> Decimal {
+        if !values.isEmpty { return try EqualVariances.sumOfSquares(values, scale: unit, cancellation: {}) }
+        let sd = EqualVariances.decimal(deviation / unit)
+        return sd * sd * Decimal(count - 1)
+    }
+
     private struct Test {
         let lower: Bool
         let limit: Double
         let statistic: Double
         let p: Double
 
-        var null: String { "Δ " + (lower ? "≤ " : "≥ ") + Cell.number(limit).text }
-        var alternative: String { "Δ " + (lower ? "> " : "< ") + Cell.number(limit).text }
+        var null: String { "Δ " + (lower ? "≤ " : "≥ ") + AnalysisMetric.reportText(limit, precise: true) }
+        var alternative: String { "Δ " + (lower ? "> " : "< ") + AnalysisMetric.reportText(limit, precise: true) }
 
-        init(lower: Bool, limit: Double, difference: Double, error: Double, df: Double) throws {
+        init(lower: Bool, limit: Double, difference: Double, residual: Double, error: Double,
+             df: Double, alpha: Double, critical: Double, interval: inout (Double, Double)?,
+             variance: (Double) throws -> Decimal) throws {
             self.lower = lower
             self.limit = limit
-            statistic = (difference - limit) / error
+            statistic = ((difference - limit) + residual) / error
             guard statistic.isFinite else { throw Statistics.rangeError }
-            p = try StudentT.survival(lower ? statistic : -statistic, df: df)
+            p = try differenceTail(statistic, lower: lower, df: df, alpha: alpha, distance: difference,
+                                   residual: residual, limit: limit, error: error,
+                                   critical: critical, interval: &interval) { (try variance($0), nil) }
         }
     }
 
@@ -73,23 +116,35 @@ public enum OneSampleEquivalence {
             throw SigmaError.invalid(alternate ? "Для альтернативного интервала α должно быть в (0; 0,25]."
                 : "Уровень значимости α должен быть в (0; 0,5].")
         }
-        let difference = (sample.mean - target) + meanResidual
+        let contrast = NormalCapability.distance(sample.mean, target, meanResidual)
+        guard contrast.shift == 0 else { throw Statistics.rangeError }
+        let difference = contrast.high
         let standardError = sample.deviation / sqrt(Double(sample.count))
         guard difference.isFinite, standardError.isFinite, standardError > 0,
               lower?.isFinite != false, upper?.isFinite != false else { throw Statistics.rangeError }
         let df = Double(sample.count - 1)
-        let margin = try StudentT.inverseSurvival(options.alpha, df: df) * standardError
-        var ciLower = lower.map { _ in difference - margin }
-        var ciUpper = upper.map { _ in difference + margin }
+        let critical = try StudentT.inverseSurvival(options.alpha, df: df)
+        var interval: (Double, Double)?
+        let tests = try [(true, lower), (false, upper)].compactMap { isLower, bound -> Test? in
+            guard let bound else { return nil }
+            return try Test(lower: isLower, limit: bound, difference: difference, residual: contrast.low,
+                            error: standardError, df: df, alpha: options.alpha,
+                            critical: critical, interval: &interval) { unit in
+                try squares(values, count: sample.count, deviation: sample.deviation, unit: unit)
+                    / Decimal(sample.count - 1) / Decimal(sample.count)
+            }
+        }
+        let margin = critical * standardError
+        let (low, high) = interval ?? (difference + (contrast.low - margin), difference + (contrast.low + margin))
+        var ciLower = lower.map { _ in low }
+        var ciUpper = upper.map { _ in high }
         if !alternate, let lower, let upper {
             let midpoint = lower / 2 + upper / 2
-            ciLower = min(midpoint, difference - margin)
-            ciUpper = max(midpoint, difference + margin)
+            ciLower = min(midpoint, low)
+            ciUpper = max(midpoint, high)
         }
         guard ciLower?.isFinite != false, ciUpper?.isFinite != false else { throw Statistics.rangeError }
         let level = 1 - options.alpha * (alternate ? 2 : 1)
-        let tests = try [lower.map { try Test(lower: true, limit: $0, difference: difference, error: standardError, df: df) },
-                         upper.map { try Test(lower: false, limit: $0, difference: difference, error: standardError, df: df) }].compactMap { $0 }
         let p = tests.map(\.p).max() ?? 1
         let passed = p <= options.alpha
         let decision: String
@@ -150,7 +205,7 @@ public enum OneSampleEquivalence {
 
     private static func limitRow(_ label: String, entered: Double?, actual: Double, relative: Bool) -> [Cell] {
         guard relative, let entered else { return [.text(label), .number(actual)] }
-        return [.text(label + " (" + Cell.number(entered).text + " × цель)"), .number(actual)]
+        return [.text(label + " (" + AnalysisMetric.reportText(entered, precise: true) + " × цель)"), .number(actual)]
     }
 
     public struct Plot {

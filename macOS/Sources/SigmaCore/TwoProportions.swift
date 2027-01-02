@@ -140,7 +140,21 @@ public enum TwoProportions {
         let pooledVariance = rate * (Double(total - events) / Double(total)) * (1 / Double(first.trials) + 1 / Double(second.trials))
         let error = sqrt(options.pooled ? pooledVariance : confidenceVariance)
         let z = error > 0 ? (estimate - options.difference) / error : nil
-        let p = z.map { Statistics.normalTestProbability($0, alternative: options.alternative) }
+        let test = try z.map { value in
+            try Statistics.proportionTest(value, alternative: options.alternative, confidence: options.confidence) {
+                let x = Decimal(first.events), n = Decimal(first.trials)
+                let y = Decimal(second.events), m = Decimal(second.trials)
+                let variance: Decimal
+                if options.pooled {
+                    let p = Decimal(events) / Decimal(total)
+                    variance = p * (1 - p) * (1/n + 1/m)
+                } else {
+                    variance = x * (n-x) / (n*n*n) + y * (m-y) / (m*m*m)
+                }
+                let gap = (x*m - y*n) / (n*m) - EqualVariances.decimal(options.difference)
+                return gap / Statistics.decimalRoot(variance)
+            }
+        }
         let tails = options.alternative == .twoSided ? 2.0 : 1.0
         let margin = -Statistics.normalQuantile((1 - options.confidence) / tails) * sqrt(confidenceVariance)
         let fisher = options.difference == 0 ? try fisherP(first: first, second: second, alternative: options.alternative,
@@ -148,7 +162,7 @@ public enum TwoProportions {
         return Result(first: first, second: second, estimate: estimate,
                       lower: options.alternative == .less ? nil : min(1, max(-1, estimate - margin)),
                       upper: options.alternative == .greater ? nil : max(-1, min(1, estimate + margin)),
-                      z: z, p: p, fisherP: fisher, options: options)
+                      z: test?.z, p: test?.p, fisherP: fisher, options: options)
     }
 
     private static func samples(_ input: Input) throws -> (Sample, Sample) {

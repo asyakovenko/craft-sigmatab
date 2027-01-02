@@ -175,23 +175,39 @@ public enum OneProportion {
                     p = try binomial.upperTail(at: target)
                 } else {
                     let score = bisect(-39, 39) { binomial.approximateLower(z: $0, method: method) <= target }
-                    p = Statistics.normalTestProbability(score, alternative: options.alternative == .twoSided ? .twoSided : .greater)
+                    let tail: Alternative = options.alternative == .twoSided ? .twoSided : .greater
+                    p = try Statistics.proportionTest(score, alternative: tail, confidence: options.confidence) {
+                        binomial.agrestiScore(score, hypothesis: hypothesis, reflected: useUpper)
+                    }.p
                 }
             case .wald, .wilson:
                 let n = Double(sample.trials)
-                var difference = sample.proportion - hypothesis
+                // Subtract in counts. A proportion near one loses low bits
+                // before subtracting the null even with exactly integral counts.
+                var events = Double(sample.events)
                 if options.continuityCorrection {
-                    let halfObservation = 0.5 / n
                     switch options.alternative {
-                    case .twoSided: difference = max(0, abs(difference) - halfObservation)
-                    case .less: difference += halfObservation
-                    case .greater: difference -= halfObservation
+                    case .twoSided:
+                        let gap = events.addingProduct(-n, hypothesis)
+                        if abs(gap) <= 0.5 { return Estimate(sample: sample, lower: lower, upper: upper, z: nil, p: 1) }
+                        events -= copysign(0.5, gap)
+                    case .less: events += 0.5
+                    case .greater: events -= 0.5
                     }
                 }
-                let error = sqrt(hypothesis * (1 - hypothesis) / n)
+                let difference = events.addingProduct(-n, hypothesis)
+                let error = sqrt(n * hypothesis * (1 - hypothesis))
                 let score = error > 0 ? difference / error : (difference == 0 ? 0 : copysign(.infinity, difference))
-                if !options.continuityCorrection, score.isFinite { z = score }
-                p = Statistics.normalTestProbability(score, alternative: options.alternative)
+                let result = try Statistics.proportionTest(score, alternative: options.alternative,
+                                                           confidence: options.confidence) {
+                    guard error > 0 else { return 0 }
+                    let trials = Decimal(sample.trials)
+                    let target = EqualVariances.decimal(hypothesis)
+                    let gap = EqualVariances.decimal(events) - trials * target
+                    return gap / Statistics.decimalRoot(trials * target * (1 - target))
+                }
+                if !options.continuityCorrection, result.z.isFinite { z = result.z }
+                p = result.p
             }
         }
         return Estimate(sample: sample, lower: lower, upper: upper, z: z, p: p)
@@ -239,6 +255,28 @@ public enum OneProportion {
         func exactLower(tail: Double) throws -> Double {
             if x == 0 { return 0 }
             return try bisect(0, 1) { try upperTail(at: $0) >= tail }
+        }
+
+        // At an Agresti–Coull limit the adjusted count satisfies
+        // x + z²/2 - h(n + z²) = z√((n + z²) p̃(1 - p̃)).
+        // Refine the inverse with the original null before rounding 1 - h.
+        func agrestiScore(_ initial: Double, hypothesis: Double, reflected: Bool) -> Decimal {
+            let null = EqualVariances.decimal(hypothesis)
+            let h = reflected ? 1 - null : null
+            var z = EqualVariances.decimal(initial)
+            for _ in 0..<2 {
+                let t = Decimal(n) + z*z
+                let adjusted = Decimal(x) + z*z/2
+                let center = adjusted/t
+                let variance = center * (1 - center)
+                let scale = Statistics.decimalRoot(t * variance)
+                guard scale > 0 else { return .nan }
+                let gap = adjusted - h*t - z*scale
+                let slope = z*(1 - 2*h) - scale - z*z*(1 - 2*variance)/(2*scale)
+                guard slope != 0 else { return .nan }
+                z -= gap/slope
+            }
+            return z
         }
 
         func approximateLower(z: Double, method: Method, correction: Bool = false) -> Double {
@@ -311,7 +349,10 @@ public enum OneProportion {
             var high = x
             while high - low > 1 {
                 let mid = low + (high - low) / 2
-                if try cdf(mid, at: p) <= tail {
+                // The reflected tail at n-x crosses the observed tail at exactly 1/2.
+                // Comparing two rounded beta integrals can add an entire binomial mass.
+                let include = try mid == n - x ? p >= 0.5 : cdf(mid, at: p) <= tail
+                if include {
                     low = mid
                 } else {
                     high = mid
